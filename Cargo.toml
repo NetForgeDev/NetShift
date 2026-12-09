@@ -6,6 +6,10 @@ rust-version = "1.88"
 license = "GPL-3.0-only"
 authors = ["NetForgeDev"]
 repository = "https://github.com/NetForgeDev/NetShift"
+
+[[bin]]
+name = "NetShift"
+path = "src/main.rs"
 description = "Fast, native Windows network profile, DNS, and routing manager"
 
 [dependencies]

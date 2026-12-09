@@ -31,10 +31,10 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $msg = (git for-each-ref --format="%(contents)" "refs/tags/$tag" | Out-String).Trim()
-          $hash = (Get-FileHash "target\release\netshift.exe" -Algorithm SHA256).Hash
-          "$hash  netshift.exe" | Out-File -Encoding utf8 "netshift.exe.sha256"
+          $hash = (Get-FileHash "target\release\NetShift.exe" -Algorithm SHA256).Hash
+          "$hash  NetShift.exe" | Out-File -Encoding utf8 "SHA256SUMS.txt"
           $body = if ($msg) { "$msg`n`n" } else { "" }
-          $body += "**SHA-256 (``netshift.exe``):** ``$hash``"
+          $body += "**SHA-256 (``NetShift.exe``):** ``$hash``"
           $body | Out-File -Encoding utf8 "release_notes.md"
 
       - uses: softprops/action-gh-release@v2
@@ -42,5 +42,5 @@ jobs:
           body_path: release_notes.md
           generate_release_notes: true
           files: |
-            target/release/netshift.exe
-            netshift.exe.sha256
+            target/release/NetShift.exe
+            SHA256SUMS.txt
