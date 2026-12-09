@@ -1,0 +1,212 @@
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+
+use windows::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary};
+use windows::Win32::NetworkManagement::IpHelper::{
+    DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_IPV6,
+    DNS_SETTING_NAMESERVER, GetIpInterfaceEntry, InitializeIpInterfaceEntry, MIB_IPINTERFACE_ROW,
+    SetInterfaceDnsSettings, SetIpInterfaceEntry,
+};
+use windows::Win32::Networking::WinSock::AF_INET;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::core::{GUID, PCSTR, PCWSTR, PWSTR};
+
+use crate::domain::matcher::{AdapterKind, classify_adapter};
+use crate::domain::profile::{DnsPair, NetworkProfile, ProfileMode};
+use crate::platform::{AdapterSnapshot, PlatformError};
+use super::inspect::{WinAdapterInfo, list_adapters_with_luids};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn parse_guid(raw: &str) -> Option<GUID> {
+    let hex: String = raw.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if hex.len() != 32 {
+        return None;
+    }
+    let d1 = u32::from_str_radix(&hex[0..8], 16).ok()?;
+    let d2 = u16::from_str_radix(&hex[8..12], 16).ok()?;
+    let d3 = u16::from_str_radix(&hex[12..16], 16).ok()?;
+    let mut d4 = [0u8; 8];
+    for (i, slot) in d4.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[16 + i * 2..18 + i * 2], 16).ok()?;
+    }
+    Some(GUID { data1: d1, data2: d2, data3: d3, data4: d4 })
+}
+
+fn find_adapter(name: &str) -> Result<WinAdapterInfo, PlatformError> {
+    list_adapters_with_luids()?
+        .into_iter()
+        .find(|a| a.state.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| PlatformError::AdapterNotFound(name.to_string()))
+}
+
+fn run_netsh(args: &[&str]) -> Result<(), PlatformError> {
+    let out = Command::new("netsh").args(args).creation_flags(CREATE_NO_WINDOW).output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Err(PlatformError::CommandFailed {
+        command: format!("netsh {}", args.join(" ")),
+        details: if !stderr.is_empty() { stderr } else { stdout },
+    })
+}
+
+fn apply_dns_family(guid: GUID, servers: &[String], is_v6: bool) -> Result<(), PlatformError> {
+    let joined = servers.join(",");
+    let mut wide: Vec<u16> = joined.encode_utf16().chain(Some(0)).collect();
+    let settings = DNS_INTERFACE_SETTINGS {
+        Version: DNS_INTERFACE_SETTINGS_VERSION1,
+        Flags: u64::from(DNS_SETTING_NAMESERVER) | if is_v6 { u64::from(DNS_SETTING_IPV6) } else { 0 },
+        NameServer: PWSTR(wide.as_mut_ptr()),
+        ..Default::default()
+    };
+    let res = unsafe { SetInterfaceDnsSettings(guid, &settings) };
+    if res != ERROR_SUCCESS {
+        if res.0 == 5 {
+            return Err(PlatformError::ElevationRequired);
+        }
+        return Err(PlatformError::Win32 { context: "SetInterfaceDnsSettings", code: res.0 });
+    }
+    Ok(())
+}
+
+pub fn apply_dns(adapter_name: &str, dns4: DnsPair<Ipv4Addr>, dns6: DnsPair<Ipv6Addr>) -> Result<(), PlatformError> {
+    let info = find_adapter(adapter_name)?;
+    let guid = parse_guid(&info.guid).ok_or_else(|| PlatformError::AdapterNotFound(adapter_name.into()))?;
+    if !dns4.is_empty() {
+        let list: Vec<String> = dns4.servers().into_iter().map(|ip| ip.to_string()).collect();
+        apply_dns_family(guid, &list, false)?;
+    }
+    if !dns6.is_empty() {
+        let list: Vec<String> = dns6.servers().into_iter().map(|ip| ip.to_string()).collect();
+        apply_dns_family(guid, &list, true)?;
+    }
+    Ok(())
+}
+
+pub fn apply_profile(profile: &NetworkProfile, target_adapter: &str, skip_dns: bool) -> Result<(), PlatformError> {
+    if profile.mode == ProfileMode::StaticIpAndDns {
+        let name_arg = format!("name={target_adapter}");
+        if let Some(ip4) = profile.ipv4.address {
+            let mask = profile.ipv4.subnet_mask.unwrap_or(Ipv4Addr::new(255, 255, 255, 0));
+            let addr_arg = format!("address={ip4}");
+            let mask_arg = format!("mask={mask}");
+            let gw_arg = profile.ipv4.gateway.map_or_else(|| "gateway=none".into(), |g| format!("gateway={g}"));
+            let mut args = vec!["interface", "ipv4", "set", "address", &name_arg, "source=static", &addr_arg, &mask_arg, &gw_arg];
+            if profile.ipv4.gateway.is_some() {
+                args.push("gwmetric=1");
+            }
+            run_netsh(&args)?;
+        }
+        if let Some(ip6) = profile.ipv6.address {
+            let pfx = profile.ipv6.prefix_length.unwrap_or(64);
+            let iface_arg = format!("interface={target_adapter}");
+            let addr_arg = format!("address={ip6}/{pfx}");
+            if run_netsh(&["interface", "ipv6", "set", "address", &iface_arg, &addr_arg]).is_err() {
+                run_netsh(&["interface", "ipv6", "add", "address", &iface_arg, &addr_arg])?;
+            }
+            if let Some(gw6) = profile.ipv6.gateway {
+                let hop_arg = format!("nexthop={gw6}");
+                let _ = run_netsh(&["interface", "ipv6", "add", "route", "prefix=::/0", &iface_arg, &hop_arg]);
+            }
+        }
+    }
+    if !skip_dns {
+        apply_dns(target_adapter, profile.dns4, profile.dns6)?;
+    }
+    Ok(())
+}
+
+pub fn reset_adapter(target_adapter: &str, reset_ip: bool, reset_dns: bool) -> Result<(), PlatformError> {
+    let info = find_adapter(target_adapter)?;
+    let guid = parse_guid(&info.guid).ok_or_else(|| PlatformError::AdapterNotFound(target_adapter.into()))?;
+    if reset_ip {
+        let name_arg = format!("name={target_adapter}");
+        let iface_arg = format!("interface={target_adapter}");
+        run_netsh(&["interface", "ipv4", "set", "address", &name_arg, "source=dhcp"])?;
+        let _ = run_netsh(&["interface", "ipv6", "set", "address", &iface_arg, "source=dhcp"]);
+        let _ = run_netsh(&["interface", "ipv6", "set", "interface", &iface_arg, "routerdiscovery=enabled"]);
+        let _ = run_netsh(&["interface", "ipv6", "delete", "route", "prefix=::/0", &iface_arg]);
+    }
+    if reset_dns {
+        apply_dns_family(guid, &[], false)?;
+        apply_dns_family(guid, &[], true)?;
+    }
+    Ok(())
+}
+
+pub fn restore_snapshot(snapshot: &AdapterSnapshot) -> Result<(), PlatformError> {
+    let s = &snapshot.previous_state;
+    reset_adapter(&snapshot.adapter_name, s.dhcp_enabled, !s.dns4_static && !s.dns6_static)?;
+    if !s.dhcp_enabled {
+        let profile = NetworkProfile {
+            name: "__snapshot".into(),
+            mode: ProfileMode::StaticIpAndDns,
+            ipv4: crate::domain::profile::IpV4Config { address: s.ipv4, subnet_mask: s.subnet_mask, gateway: s.gateway },
+            ipv6: crate::domain::profile::IpV6Config { address: s.ipv6, prefix_length: s.prefix6, gateway: s.gateway6 },
+            ..Default::default()
+        };
+        apply_profile(&profile, &snapshot.adapter_name, true)?;
+    }
+    let dns4 = DnsPair { primary: s.dns4.first().copied(), secondary: s.dns4.get(1).copied() };
+    let dns6 = DnsPair { primary: s.dns6.first().copied(), secondary: s.dns6.get(1).copied() };
+    let info = find_adapter(&snapshot.adapter_name)?;
+    let guid = parse_guid(&info.guid).ok_or_else(|| PlatformError::AdapterNotFound(snapshot.adapter_name.clone()))?;
+    if s.dns4_static {
+        let list: Vec<String> = dns4.servers().into_iter().map(|ip| ip.to_string()).collect();
+        apply_dns_family(guid, &list, false)?;
+    }
+    if s.dns6_static {
+        let list: Vec<String> = dns6.servers().into_iter().map(|ip| ip.to_string()).collect();
+        apply_dns_family(guid, &list, true)?;
+    }
+    Ok(())
+}
+
+pub fn set_default_internet_metric(adapter: Option<&str>) -> Result<(), PlatformError> {
+    for info in list_adapters_with_luids()? {
+        if matches!(classify_adapter(&info.state.name), AdapterKind::Vpn | AdapterKind::Virtual) {
+            continue;
+        }
+        let mut row = MIB_IPINTERFACE_ROW::default();
+        unsafe { InitializeIpInterfaceEntry(&mut row) };
+        row.Family = AF_INET;
+        row.InterfaceLuid = info.luid;
+        if unsafe { GetIpInterfaceEntry(&mut row) } != ERROR_SUCCESS {
+            continue;
+        }
+        let is_target = adapter.is_some_and(|n| n.eq_ignore_ascii_case(&info.state.name));
+        row.UseAutomaticMetric = !is_target;
+        if is_target {
+            row.Metric = 1;
+        }
+        let res = unsafe { SetIpInterfaceEntry(&mut row) };
+        if is_target && res != ERROR_SUCCESS {
+            if res.0 == 5 {
+                return Err(PlatformError::ElevationRequired);
+            }
+            return Err(PlatformError::Win32 { context: "SetIpInterfaceEntry", code: res.0 });
+        }
+    }
+    Ok(())
+}
+
+pub fn flush_dns_cache() -> Result<(), PlatformError> {
+    let dll: Vec<u16> = "dnsapi.dll".encode_utf16().chain(Some(0)).collect();
+    let hmod = unsafe { LoadLibraryW(PCWSTR(dll.as_ptr())) }
+        .map_err(|e| PlatformError::Win32 { context: "LoadLibraryW(dnsapi.dll)", code: e.code().0 as u32 })?;
+    let proc = unsafe { GetProcAddress(hmod, PCSTR(c"DnsFlushResolverCache".as_ptr().cast())) };
+    let ok = proc.is_some_and(|f| {
+        let func: unsafe extern "system" fn() -> i32 = unsafe { std::mem::transmute(f) };
+        unsafe { func() != 0 }
+    });
+    let _ = unsafe { FreeLibrary(hmod) };
+    if ok {
+        Ok(())
+    } else {
+        Err(PlatformError::Win32 { context: "DnsFlushResolverCache", code: 0 })
+    }
+}

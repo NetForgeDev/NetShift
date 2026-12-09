@@ -1,0 +1,45 @@
+#[path = "src/ui/icon.rs"]
+mod icon;
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/ui/icon.rs");
+
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::path::Path;
+
+        let ico_path = Path::new("assets/netshift.ico");
+        if !ico_path.exists() {
+            icon::write_ico(ico_path).expect("failed to generate assets/netshift.ico");
+        }
+        println!("cargo:rerun-if-changed=assets/netshift.ico");
+
+        let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
+        let level = if is_release { "requireAdministrator" } else { "asInvoker" };
+        let manifest = format!(
+            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security><requestedPrivileges><requestedExecutionLevel level="{level}" uiAccess="false"/></requestedPrivileges></security>
+  </trustInfo>
+  <asmv3:application><asmv3:windowsSettings>
+    <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+    <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+  </asmv3:windowsSettings></asmv3:application>
+</assembly>"#
+        );
+
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/netshift.ico")
+            .set("ProductName", "NetShift")
+            .set("CompanyName", "NetForgeDev")
+            .set("LegalCopyright", "Copyright (c) 2026 NetForgeDev (GPL-3.0)")
+            .set("FileDescription", "NetShift Network Profile & DNS Manager")
+            .set_manifest(&manifest);
+        res.compile().expect("failed to compile Windows resources");
+    }
+}
