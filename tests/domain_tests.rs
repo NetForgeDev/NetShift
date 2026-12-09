@@ -84,8 +84,15 @@ fn dns_coexistence_and_fallback_planning() {
         name: "Wi-Fi".into(),
         ipv4: Some(Ipv4Addr::new(10, 0, 0, 10)),
         dns4: vec![Ipv4Addr::new(1, 1, 1, 1)],
+        dns4_static: true,
         ..Default::default()
     };
     assert!(matches_profile(&cf, &state));
     assert!(matches_profile(&office, &state));
+
+    let other_cf = NetworkProfile {
+        dns4: DnsPair { primary: Some(Ipv4Addr::new(1, 1, 1, 1)), secondary: Some(Ipv4Addr::new(8, 8, 8, 8)) },
+        ..cf
+    };
+    assert!(!matches_profile(&other_cf, &state));
 }

@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::NetworkManagement::WiFi::{
     WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanEnumInterfaces,
     WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, wlan_interface_state_connected,
@@ -70,4 +71,8 @@ pub fn relaunch_as_admin() -> Result<(), PlatformError> {
         return Err(PlatformError::Win32 { context: "ShellExecuteW(runas)", code: h.0 as u32 });
     }
     Ok(())
+}
+
+pub fn trim_working_set() {
+    let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
 }

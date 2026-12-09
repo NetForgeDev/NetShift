@@ -195,8 +195,7 @@ pub fn list_adapters_with_luids() -> Result<Vec<WinAdapterInfo>, PlatformError> 
     Ok(result)
 }
 
-pub fn default_active_adapter() -> Result<Option<String>, PlatformError> {
-    let adapters = list_adapters_with_luids()?;
+pub fn default_active_from(adapters: &[WinAdapterInfo]) -> Option<String> {
     let mut dst = SOCKADDR_IN { sin_family: AF_INET, sin_port: 80u16.to_be(), ..Default::default() };
     dst.sin_addr.S_un.S_addr = u32::from(Ipv4Addr::new(8, 8, 8, 8)).to_be();
     let mut best_idx = 0u32;
@@ -206,7 +205,7 @@ pub fn default_active_adapter() -> Result<Option<String>, PlatformError> {
         let kind = classify_adapter(&found.state.name);
         let tun_ip = found.state.ipv4.is_some_and(is_virtual_or_tun_ip);
         if !matches!(kind, AdapterKind::Vpn | AdapterKind::Virtual) && !tun_ip {
-            return Ok(Some(found.state.name.clone()));
+            return Some(found.state.name.clone());
         }
     }
     let physical = adapters.iter().find(|a| {
@@ -214,5 +213,10 @@ pub fn default_active_adapter() -> Result<Option<String>, PlatformError> {
             && !matches!(classify_adapter(&a.state.name), AdapterKind::Vpn | AdapterKind::Virtual)
             && a.state.ipv4.is_some_and(|ip| !is_virtual_or_tun_ip(ip))
     });
-    Ok(physical.or_else(|| adapters.first()).map(|a| a.state.name.clone()))
+    physical.or_else(|| adapters.first()).map(|a| a.state.name.clone())
+}
+
+pub fn default_active_adapter() -> Result<Option<String>, PlatformError> {
+    let adapters = list_adapters_with_luids()?;
+    Ok(default_active_from(&adapters))
 }

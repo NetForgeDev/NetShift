@@ -84,13 +84,27 @@ pub fn resolve_target_adapter<'a>(
 pub fn matches_profile(profile: &NetworkProfile, state: &AdapterState) -> bool {
     match profile.mode {
         ProfileMode::DnsOnly => {
-            let v4_match = profile.dns4.primary.is_some_and(|d| state.dns4.contains(&d));
-            let v6_match = profile.dns6.primary.is_some_and(|d| state.dns6.contains(&d));
+            let v4_match = state.dns4_static
+                && profile.dns4.primary.is_some_and(|d1| {
+                    state.dns4.first() == Some(&d1)
+                        && profile.dns4.secondary.is_none_or(|d2| state.dns4.get(1) == Some(&d2))
+                });
+            let v6_match = state.dns6_static
+                && profile.dns6.primary.is_some_and(|d1| {
+                    state.dns6.first() == Some(&d1)
+                        && profile.dns6.secondary.is_none_or(|d2| state.dns6.get(1) == Some(&d2))
+                });
             v4_match || v6_match
         }
         ProfileMode::StaticIpAndDns => {
-            let v4_match = profile.ipv4.address.is_some_and(|ip| state.ipv4 == Some(ip));
-            let v6_match = profile.ipv6.address.is_some_and(|ip| state.ipv6 == Some(ip));
+            let v4_match = profile.ipv4.address.is_some_and(|ip| {
+                state.ipv4 == Some(ip)
+                    && profile.ipv4.gateway.is_none_or(|gw| state.gateway == Some(gw))
+            });
+            let v6_match = profile.ipv6.address.is_some_and(|ip| {
+                state.ipv6 == Some(ip)
+                    && profile.ipv6.gateway.is_none_or(|gw| state.gateway6 == Some(gw))
+            });
             v4_match || v6_match
         }
     }

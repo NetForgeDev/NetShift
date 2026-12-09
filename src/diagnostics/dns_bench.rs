@@ -1,9 +1,5 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
-
-use tokio::net::{TcpStream, UdpSocket};
-use tokio::task::JoinSet;
-use tokio::time::timeout;
 
 use crate::domain::profile::NetworkProfile;
 
@@ -39,18 +35,19 @@ fn build_dns_query(tx_id: u16) -> Vec<u8> {
     pkt
 }
 
-pub async fn ping_dns_server(server: IpAddr) -> Option<u32> {
+pub fn ping_dns_server(server: IpAddr) -> Option<u32> {
     let bind_addr: SocketAddr = match server {
         IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
         IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
     };
-    let sock = UdpSocket::bind(bind_addr).await.ok()?;
-    sock.connect(SocketAddr::new(server, 53)).await.ok()?;
+    let sock = UdpSocket::bind(bind_addr).ok()?;
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(900)));
+    sock.connect(SocketAddr::new(server, 53)).ok()?;
     let tx_id = 0x4e53u16;
     let mut buf = [0u8; 512];
     let start = Instant::now();
-    sock.send(&build_dns_query(tx_id)).await.ok()?;
-    let n = timeout(Duration::from_millis(900), sock.recv(&mut buf)).await.ok()?.ok()?;
+    sock.send(&build_dns_query(tx_id)).ok()?;
+    let n = sock.recv(&mut buf).ok()?;
     (n >= 12 && buf[0] == (tx_id >> 8) as u8 && buf[1] == tx_id as u8)
         .then(|| start.elapsed().as_millis().max(1) as u32)
 }
@@ -74,35 +71,30 @@ pub fn ping_icmp_v4(ip: Ipv4Addr) -> Option<u32> {
 #[cfg(not(windows))]
 pub fn ping_icmp_v4(_ip: Ipv4Addr) -> Option<u32> { None }
 
-async fn probe_host(ip: IpAddr) -> Option<u32> {
-    if let IpAddr::V4(v4) = ip
-        && let Ok(Some(ms)) = tokio::task::spawn_blocking(move || ping_icmp_v4(v4)).await
-    {
+fn probe_host(ip: IpAddr) -> Option<u32> {
+    if let IpAddr::V4(v4) = ip && let Some(ms) = ping_icmp_v4(v4) {
         return Some(ms);
     }
     for port in [443u16, 80, 53] {
         let start = Instant::now();
-        if let Ok(Ok(_)) = timeout(Duration::from_millis(600), TcpStream::connect(SocketAddr::new(ip, port))).await {
+        if TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(600)).is_ok() {
             return Some(start.elapsed().as_millis().max(1) as u32);
         }
     }
     None
 }
 
-pub async fn benchmark_profiles(targets: Vec<ProfileBenchTarget>) -> Vec<(String, Option<u32>)> {
-    let mut set = JoinSet::new();
-    for t in targets {
-        set.spawn(async move {
-            let ms = match t.kind {
-                BenchKind::Dns(ip) => ping_dns_server(ip).await,
-                BenchKind::Host(ip) => probe_host(ip).await,
-            };
-            (t.profile_name, ms)
-        });
-    }
-    let mut results = Vec::new();
-    while let Some(Ok(item)) = set.join_next().await {
-        results.push(item);
-    }
-    results
+pub fn benchmark_profiles_sync(targets: Vec<ProfileBenchTarget>) -> Vec<(String, Option<u32>)> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = targets.into_iter().map(|t| {
+            scope.spawn(move || {
+                let ms = match t.kind {
+                    BenchKind::Dns(ip) => ping_dns_server(ip),
+                    BenchKind::Host(ip) => probe_host(ip),
+                };
+                (t.profile_name, ms)
+            })
+        }).collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    })
 }

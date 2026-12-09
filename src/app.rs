@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use iced::widget::{button, column, container, row, space, stack, text};
 use iced::{Alignment, Element, Length, Size, Subscription, Task, Theme, window};
 
 use crate::app_actions::{apply_profile_task, flush_dns_task, import_global_presets, quick_reset_task, reset_profile_task, resolve_target, save_editor_to_store, undo_task};
-use crate::app_ops::{check_update_task, install_update_task, load_network_snapshot, monitor_stream, run_profiles_bench_task, spawn_bg, toast_timeout_task};
+use crate::app_ops::{check_update_task, install_update_task, load_network_snapshot, monitor_stream, rollback_tick_stream, run_profiles_bench_task, spawn_bg, toast_timeout_task};
 use crate::domain::matcher::{AdapterState, matches_profile};
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
 use crate::platform::{AdapterSnapshot, NetworkBackend};
@@ -41,6 +40,7 @@ pub struct NetShiftApp {
     rule_ssid: String,
     rule_profile: String,
     last_auto_ssid: Option<String>,
+    trimmed_once: bool,
     busy: bool,
 }
 
@@ -77,6 +77,7 @@ impl NetShiftApp {
             toast: None, toast_seq: 0, latencies: HashMap::new(), benching: false, sort_by_ping: false,
             update_status: if auto_upd { UpdateStatus::Checking } else { UpdateStatus::Idle },
             rule_ssid: String::new(), rule_profile: String::new(), last_auto_ssid: None, busy: false,
+            trimmed_once: false,
         };
         let mut tasks = vec![Self::refresh_task()];
         if auto_upd { tasks.push(check_update_task()); }
@@ -85,7 +86,7 @@ impl NetShiftApp {
     }
 
     fn refresh_task() -> Task<Message> {
-        Task::perform(async { tokio::task::spawn_blocking(load_network_snapshot).await.unwrap_or_else(|e| Err(e.to_string())) }, Message::NetworkLoaded)
+        Task::perform(async { load_network_snapshot() }, Message::NetworkLoaded)
     }
 
     fn theme(&self) -> Theme { netshift_theme(self.store.settings.theme) }
@@ -94,7 +95,7 @@ impl NetShiftApp {
     fn subscription(&self) -> Subscription<Message> {
         let mon = Subscription::run(monitor_stream);
         if self.pending_rollback.is_some() {
-            Subscription::batch([mon, iced::time::every(Duration::from_secs(1)).map(|_| Message::RollbackTick)])
+            Subscription::batch([mon, Subscription::run(rollback_tick_stream)])
         } else {
             mon
         }
@@ -134,6 +135,10 @@ impl NetShiftApp {
                 if let AdapterChoice::Auto(_) = self.inspected { self.inspected = AdapterChoice::Auto(data.default_adapter.clone()); }
                 let ssid = data.current_ssid.clone();
                 self.snapshot = data;
+                if !self.trimmed_once {
+                    self.trimmed_once = true;
+                    extras::trim_working_set();
+                }
                 if ssid != self.last_auto_ssid {
                     self.last_auto_ssid = ssid.clone();
                     if let Some(s) = ssid && let Some(rule) = self.store.settings.auto_switch_rules.iter().find(|r| r.enabled && r.ssid.eq_ignore_ascii_case(&s)) {
