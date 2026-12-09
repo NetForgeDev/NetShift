@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::fmt;
 
 use iced::widget::{button, column, container, pick_list, row, scrollable, space, text, text_input};
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::domain::matcher::{AdapterKind, classify_adapter};
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
 use crate::domain::profile::{AdapterTarget, NetworkProfile, ProfileMode, mask_to_cidr};
 use crate::storage::ThemePreset;
-use super::components::{badge, editor_input, section_card};
+use super::components::{badge, editor_input};
 use super::messages::{AdapterChoice, ConfirmAction, EditorField, Message, ModeFilter, ProfileEditorState};
 use super::theme::{BtnTone, btn_style, card_style, input_style, pick_style, tokens};
 
@@ -143,7 +143,7 @@ pub fn view_profiles<'a>(props: ProfilesViewProps<'a, '_>) -> Element<'a, Messag
         })
     };
 
-    column![toolbar, action_bar, scrollable(list).height(Length::Fill)].spacing(10).into()
+    column![toolbar, action_bar, scrollable(container(list).padding(Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 })).height(Length::Fill)].spacing(10).into()
 }
 
 fn view_editor<'a>(preset: ThemePreset, ed: &'a ProfileEditorState, adapter_names: &[String], default_active: Option<String>) -> Element<'a, Message> {
@@ -167,28 +167,33 @@ fn view_editor<'a>(preset: ThemePreset, ed: &'a ProfileEditorState, adapter_name
         footer = footer.push(button(text("Delete").size(13)).padding([8, 16]).style(btn_style(preset, BtnTone::Danger)).on_press(Message::RequestConfirm(ConfirmAction::DeleteProfile(orig.clone()))));
     }
 
+    let card = |content: iced::widget::Column<'a, Message>| {
+        container(content).padding(10).width(Length::Fill).style(card_style(preset, false))
+    };
+    let ed_body = container(column![
+        card(column![
+            row![
+                editor_input(ed, "Profile Name", "e.g., Cloudflare DNS", EditorField::Name, true, preset),
+                column![text("Target Adapter").size(12).color(t.text_muted), pick_list(adapter_opts, Some(ed.target.clone()), Message::EditorTargetChanged).width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill),
+                column![text("Configuration Mode").size(12).color(t.text_muted), pick_list(modes, Some(ModeOption(ed.mode)), |m| Message::EditorModeChanged(m.0)).width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill),
+            ].spacing(8),
+            preset_chips,
+        ].spacing(8)),
+        card(column![
+            text("Static IP Configuration").size(13).color(if is_static { t.text_primary } else { t.text_dim }),
+            row![editor_input(ed, "IPv4 Address", "192.168.1.50", EditorField::Ip4, is_static, preset), editor_input(ed, "Subnet Mask (or /24)", "255.255.255.0", EditorField::Mask4, is_static, preset), editor_input(ed, "IPv4 Gateway", "192.168.1.1", EditorField::Gw4, is_static, preset)].spacing(8),
+            row![editor_input(ed, "IPv6 Address", "2001:db8::100", EditorField::Ip6, is_static, preset), editor_input(ed, "Prefix", "64", EditorField::Prefix6, is_static, preset), editor_input(ed, "IPv6 Gateway", "fe80::1", EditorField::Gw6, is_static, preset)].spacing(8),
+        ].spacing(6)),
+        card(column![
+            text("DNS Servers").size(13).color(t.text_primary),
+            row![editor_input(ed, "Primary DNS (IPv4)", "1.1.1.1", EditorField::Dns4Primary, true, preset), editor_input(ed, "Secondary DNS (IPv4)", "1.0.0.1", EditorField::Dns4Secondary, true, preset)].spacing(8),
+            row![editor_input(ed, "Primary DNS (IPv6)", "2606:4700:4700::1111", EditorField::Dns6Primary, true, preset), editor_input(ed, "Secondary DNS (IPv6)", "2606:4700:4700::1001", EditorField::Dns6Secondary, true, preset)].spacing(8),
+        ].spacing(6)),
+    ].spacing(8)).padding(Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 });
+
     column![
-        row![text(heading).size(18).color(t.text_primary), space().width(Length::Fill), button(text("← Back").size(13)).padding([6, 12]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::CloseEditor)].align_y(Alignment::Center),
-        scrollable(column![
-            section_card(preset, column![
-                editor_input(ed, "Profile Name", "e.g., Cloudflare DNS or Office Static", EditorField::Name, true, preset),
-                row![
-                    column![text("Target Adapter").size(12).color(t.text_muted), pick_list(adapter_opts, Some(ed.target.clone()), Message::EditorTargetChanged).width(Length::Fill).padding([7, 10]).text_size(13).style(pick_style(preset))].spacing(4).width(Length::Fill),
-                    column![text("Configuration Mode").size(12).color(t.text_muted), pick_list(modes, Some(ModeOption(ed.mode)), |m| Message::EditorModeChanged(m.0)).width(Length::Fill).padding([7, 10]).text_size(13).style(pick_style(preset))].spacing(4).width(Length::Fill),
-                ].spacing(10),
-                preset_chips,
-            ].spacing(10)),
-            section_card(preset, column![
-                text("Static IP Configuration").size(14).color(if is_static { t.text_primary } else { t.text_dim }),
-                row![editor_input(ed, "IPv4 Address", "192.168.1.50", EditorField::Ip4, is_static, preset), editor_input(ed, "Subnet Mask (or /24)", "255.255.255.0", EditorField::Mask4, is_static, preset), editor_input(ed, "IPv4 Gateway", "192.168.1.1", EditorField::Gw4, is_static, preset)].spacing(8),
-                row![editor_input(ed, "IPv6 Address", "2001:db8::100", EditorField::Ip6, is_static, preset), editor_input(ed, "Prefix", "64", EditorField::Prefix6, is_static, preset), editor_input(ed, "IPv6 Gateway", "fe80::1", EditorField::Gw6, is_static, preset)].spacing(8),
-            ].spacing(8)),
-            section_card(preset, column![
-                text("DNS Servers").size(14).color(t.text_primary),
-                row![editor_input(ed, "Primary DNS (IPv4)", "1.1.1.1", EditorField::Dns4Primary, true, preset), editor_input(ed, "Secondary DNS (IPv4)", "1.0.0.1", EditorField::Dns4Secondary, true, preset)].spacing(8),
-                row![editor_input(ed, "Primary DNS (IPv6)", "2606:4700:4700::1111", EditorField::Dns6Primary, true, preset), editor_input(ed, "Secondary DNS (IPv6)", "2606:4700:4700::1001", EditorField::Dns6Secondary, true, preset)].spacing(8),
-            ].spacing(8)),
-        ].spacing(10)).height(Length::Fill),
+        row![text(heading).size(17).color(t.text_primary), space().width(Length::Fill), button(text("← Back").size(13)).padding([5, 12]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::CloseEditor)].align_y(Alignment::Center),
+        scrollable(ed_body).height(Length::Fill),
         footer,
-    ].spacing(10).into()
+    ].spacing(8).into()
 }

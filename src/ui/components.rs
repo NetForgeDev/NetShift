@@ -19,7 +19,7 @@ pub fn badge<'a>(label: impl Into<String>, color: Color) -> Element<'a, Message>
 pub fn kv_row<'a>(label: &'a str, value: String, value_color: Color, label_color: Color) -> Element<'a, Message> {
     row![
         text(label).size(13).color(label_color).width(Length::Fixed(58.0)),
-        text(value).size(13).color(value_color),
+        text(value).size(13).color(value_color).width(Length::Fill).wrapping(text::Wrapping::WordOrGlyph),
     ]
     .spacing(8)
     .into()
@@ -35,11 +35,11 @@ pub fn editor_input<'a>(
 ) -> Element<'a, Message> {
     let t = tokens(preset);
     let valid = !enabled || editor.is_field_valid(field);
-    let mut input = text_input(placeholder, editor.value(field)).size(14).padding([8, 12]).style(input_style(preset, valid));
+    let mut input = text_input(placeholder, editor.value(field)).size(13).padding([6, 10]).style(input_style(preset, valid));
     if enabled {
         input = input.on_input(move |v| Message::EditorChanged(field, v));
     }
-    column![text(label).size(12).color(if enabled { t.text_muted } else { t.text_dim }), input].spacing(5).width(Length::Fill).into()
+    column![text(label).size(12).color(if enabled { t.text_muted } else { t.text_dim }), input].spacing(3).width(Length::Fill).into()
 }
 
 pub fn section_card<'a>(preset: ThemePreset, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

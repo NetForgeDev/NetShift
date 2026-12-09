@@ -1,5 +1,6 @@
 use iced::widget::{button, column, container, pick_list, row, scrollable, space, text};
 use iced::{Alignment, Element, Length};
+use iced::widget::text::Wrapping;
 
 use crate::domain::matcher::{AdapterKind, AdapterState, classify_adapter};
 use crate::domain::profile::mask_to_cidr;
@@ -19,7 +20,17 @@ pub struct SidebarProps<'a, 'b> {
     pub busy: bool,
 }
 
+fn format_ip6_compact(ip: std::net::Ipv6Addr, prefix: u8) -> String {
+    let full = format!("{ip}/{prefix}");
+    if full.len() <= 21 {
+        return full;
+    }
+    let s = ip.to_string();
+    format!("{}..{}/{prefix}", &s[..9], &s[s.len() - 6..])
+}
+
 fn kind_tag(kind: AdapterKind) -> &'static str {
+
     match kind {
         AdapterKind::Wifi => "WIFI",
         AdapterKind::Ethernet => "ETH",
@@ -54,10 +65,10 @@ pub fn view_sidebar<'a>(props: SidebarProps<'a, '_>) -> Element<'a, Message> {
         let ip4 = s.ipv4.map_or_else(|| "None".into(), |ip| format!("{ip}{cidr}"));
         let gw4 = s.gateway.map_or_else(|| "None".into(), |g| g.to_string());
         let dns4 = if s.dns4.is_empty() { if s.dhcp_enabled { "DHCP".into() } else { "None".into() } } else { s.dns4.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ") };
-        let ip6 = s.ipv6.map_or_else(|| "None".into(), |ip| format!("{ip}/{}", s.prefix6.unwrap_or(64)));
+        let ip6 = s.ipv6.map_or_else(|| "None".into(), |ip| format_ip6_compact(ip, s.prefix6.unwrap_or(64)));
         let speed = s.link_speed_mbps.map_or_else(|| if s.is_up { "Up".into() } else { "Down".into() }, |m| format!("{m} Mbps"));
         column![
-            row![text(status_txt).size(13).color(status_col), space().width(Length::Fill), badge(kind_tag(classify_adapter(&s.name)), t.accent)].align_y(Alignment::Center),
+            row![text(status_txt).size(13).color(status_col).width(Length::Fill).wrapping(Wrapping::WordOrGlyph), badge(kind_tag(classify_adapter(&s.name)), t.accent)].spacing(6).align_y(Alignment::Center),
             kv_row("IPv4", ip4, t.text_primary, t.text_dim),
             kv_row("GW", gw4, t.text_muted, t.text_dim),
             kv_row("DNS", dns4, t.text_primary, t.text_dim),
