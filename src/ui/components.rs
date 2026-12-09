@@ -5,10 +5,14 @@ use crate::storage::ThemePreset;
 use super::messages::{EditorField, Message, ProfileEditorState, ToastKind};
 use super::theme::{BtnTone, btn_style, card_style, input_style, tokens};
 
-pub fn badge<'a>(label: impl Into<String>, bg: Color, fg: Color) -> Element<'a, Message> {
-    container(text(label.into()).size(11).color(fg))
-        .padding([3, 8])
-        .style(move |_| container::Style::default().background(bg).border(Border { color: bg, width: 0.0, radius: 4.0.into() }))
+pub fn badge<'a>(label: impl Into<String>, color: Color) -> Element<'a, Message> {
+    container(text(label.into()).size(11).color(color))
+        .padding([2, 8])
+        .style(move |_| {
+            container::Style::default()
+                .background(Color::from_rgba(color.r, color.g, color.b, 0.14))
+                .border(Border { color: Color::from_rgba(color.r, color.g, color.b, 0.35), width: 1.0, radius: 5.0.into() })
+        })
         .into()
 }
 

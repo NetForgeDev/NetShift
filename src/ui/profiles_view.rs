@@ -119,13 +119,13 @@ pub fn view_profiles<'a>(props: ProfilesViewProps<'a, '_>) -> Element<'a, Messag
             let (tag, tag_col) = kind_badge(&p.target, preset);
             let mode_lbl = if p.mode == ProfileMode::DnsOnly { "DNS" } else { "STATIC" };
             let title = if is_active { format!("★ {}", p.name) } else { p.name.clone() };
-            let mut tags = row![text(title).size(14).color(if is_active { t.success } else { t.text_primary }), badge(tag, tag_col, Color::WHITE), badge(mode_lbl, t.bg_elevated, t.text_muted)].spacing(6).align_y(Alignment::Center);
+            let mut tags = row![text(title).size(14).color(if is_active { t.success } else { t.text_primary }), badge(tag, tag_col), badge(mode_lbl, t.text_muted)].spacing(6).align_y(Alignment::Center);
             if let Some(res) = latencies.get(&p.name) {
                 let (lbl, col_b) = match res {
-                    Some(ms) => (format!("{ms} ms"), if *ms < 45 { t.success } else if *ms < 110 { t.warning } else { t.danger }),
+                    Some(ms) => (format!("{ms} ms"), if *ms <= 65 { t.success } else if *ms <= 130 { t.warning } else { t.danger }),
                     None => ("Timeout".into(), t.danger),
                 };
-                tags = tags.push(badge(lbl, col_b, Color::WHITE));
+                tags = tags.push(badge(lbl, col_b));
             }
             let action = if is_active {
                 button(text("Reset").size(12)).padding([5, 12]).style(btn_style(preset, BtnTone::Danger)).on_press_maybe((!busy).then(|| Message::RequestConfirm(ConfirmAction::ResetProfile(p.name.clone()))))
@@ -136,7 +136,7 @@ pub fn view_profiles<'a>(props: ProfilesViewProps<'a, '_>) -> Element<'a, Messag
                 column![tags, text(profile_summary(p)).size(12).color(t.text_muted)].spacing(3).width(Length::Fill),
                 row![
                     button(text("Edit").size(12)).padding([5, 10]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::OpenEditEditor(p.name.clone())),
-                    button(text("Del").size(12)).padding([5, 10]).style(btn_style(preset, BtnTone::Danger)).on_press_maybe((!busy).then(|| Message::RequestConfirm(ConfirmAction::DeleteProfile(p.name.clone())))),
+                    button(text("Del").size(12)).padding([5, 10]).style(btn_style(preset, BtnTone::GhostDanger)).on_press_maybe((!busy).then(|| Message::RequestConfirm(ConfirmAction::DeleteProfile(p.name.clone())))),
                     action,
                 ].spacing(6).align_y(Alignment::Center),
             ].align_y(Alignment::Center)).padding([10, 12]).width(Length::Fill).style(card_style(preset, is_active)))

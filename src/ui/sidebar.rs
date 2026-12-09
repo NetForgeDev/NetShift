@@ -1,5 +1,5 @@
 use iced::widget::{button, column, container, pick_list, row, scrollable, space, text};
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Element, Length};
 
 use crate::domain::matcher::{AdapterKind, AdapterState, classify_adapter};
 use crate::domain::profile::mask_to_cidr;
@@ -57,7 +57,7 @@ pub fn view_sidebar<'a>(props: SidebarProps<'a, '_>) -> Element<'a, Message> {
         let ip6 = s.ipv6.map_or_else(|| "None".into(), |ip| format!("{ip}/{}", s.prefix6.unwrap_or(64)));
         let speed = s.link_speed_mbps.map_or_else(|| if s.is_up { "Up".into() } else { "Down".into() }, |m| format!("{m} Mbps"));
         column![
-            row![text(status_txt).size(13).color(status_col), space().width(Length::Fill), badge(kind_tag(classify_adapter(&s.name)), t.accent, Color::WHITE)].align_y(Alignment::Center),
+            row![text(status_txt).size(13).color(status_col), space().width(Length::Fill), badge(kind_tag(classify_adapter(&s.name)), t.accent)].align_y(Alignment::Center),
             kv_row("IPv4", ip4, t.text_primary, t.text_dim),
             kv_row("GW", gw4, t.text_muted, t.text_dim),
             kv_row("DNS", dns4, t.text_primary, t.text_dim),
@@ -80,7 +80,7 @@ pub fn view_sidebar<'a>(props: SidebarProps<'a, '_>) -> Element<'a, Message> {
     ].spacing(8));
 
     let role_pill: Element<'a, Message> = if snap.elevated {
-        badge("ADMIN", t.success, Color::WHITE)
+        badge("ADMIN", t.success)
     } else {
         button(text("USER ↗").size(11)).padding([3, 8]).style(btn_style(preset, BtnTone::Danger)).on_press(Message::RelaunchAsAdmin).into()
     };
