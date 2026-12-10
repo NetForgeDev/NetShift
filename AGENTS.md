@@ -11,8 +11,10 @@ Native Windows network profile, DNS, and routing manager written in Rust (`editi
 
 ## Architecture & Strict Layer Boundaries
 - `src/domain/`: Pure Rust business logic (`NetworkProfile`, validation, CIDR math, active-profile matching, DNS coexistence/fallback). **FORBIDDEN:** Never import `windows`, `iced`, `std::fs`, or OS-specific APIs here.
-- `src/storage/`: Atomic JSON persistence (`%APPDATA%\NetShift` with portable fallback) and import/export via `serde`.
-- `src/platform/windows/`: All Win32 API calls (`iphlpapi`, `NotifyIpInterfaceChange`, `NotifyRouteChange2`, `DnsFlushResolverCache`, `IcmpSendEcho`, WLAN). Isolate every `unsafe` block inside small, safe wrappers with explicit `thiserror` errors.
+- `src/storage.rs`: Atomic JSON persistence (`%ProgramData%\NetShift\config.json` shared with Windows Service, or portable `netshift.json` via `.portable` marker).
+- `src/dns_engine/`: Local dual-stack DNS proxy (`127.53.53.x:53` / `[::1]:53`), TTL cache, Hosts/Split-DNS router, and DoH/DoT/DoQ/SOCKS5/HTTP forwarders.
+- `src/platform/windows/`: Win32 APIs (`iphlpapi`, `NotifyIpInterfaceChange`, `RegNotifyChangeKeyValue`, `DnsFlushResolverCache`, `IcmpSendEcho`, WLAN, `supports_native_doh`, `service.rs`, `tray.rs`).
+- `installer/netshift.nsi`: NSIS Windows installer & uninstaller definition.
 - `src/diagnostics/`: Async UDP DNS query and Win32 ICMP latency benchmarker for all profile types.
 - `src/ui/`: `iced` Elm-architecture views, theme tokens, and reusable DRY widgets.
 - `src/updater.rs`: GitHub Releases semver check and atomic `.old` Windows self-update (no `.bat` scripts).

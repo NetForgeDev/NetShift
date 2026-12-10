@@ -1,6 +1,9 @@
 use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::NetworkManagement::WiFi::{
     WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanEnumInterfaces,
@@ -75,4 +78,47 @@ pub fn relaunch_as_admin() -> Result<(), PlatformError> {
 
 pub fn trim_working_set() {
     let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
+pub fn os_build_number() -> u32 {
+    let subkey: Vec<u16> = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion".encode_utf16().chain(Some(0)).collect();
+    let val: Vec<u16> = "CurrentBuildNumber".encode_utf16().chain(Some(0)).collect();
+    let mut bytes = 64u32;
+    let mut buf = vec![0u16; 32];
+    let err = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(subkey.as_ptr()), PCWSTR(val.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes)) };
+    if err != ERROR_SUCCESS { return 0; }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len]).trim().parse().unwrap_or(0)
+}
+
+pub fn is_windows_11() -> bool {
+    os_build_number() >= 22_000
+}
+
+pub fn supports_native_doh() -> bool {
+    static CAPABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAPABLE.get_or_init(|| {
+        if os_build_number() < 22_000 {
+            return false;
+        }
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("netsh")
+            .args(["dns", "show", "encryption"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+pub fn set_gui_autostart(enabled: bool) -> Result<(), PlatformError> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = if enabled {
+        let exe = std::env::current_exe()?;
+        let cmd = format!("\"{}\" --autostart", exe.display());
+        Command::new("schtasks").args(["/Create", "/TN", "NetShift", "/TR", &cmd, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"]).creation_flags(CREATE_NO_WINDOW).output()?
+    } else {
+        Command::new("schtasks").args(["/Delete", "/TN", "NetShift", "/F"]).creation_flags(CREATE_NO_WINDOW).output()?
+    };
+    if out.status.success() || (!enabled && out.status.code() == Some(1)) { return Ok(()); }
+    Err(PlatformError::CommandFailed { command: "schtasks".into(), details: String::from_utf8_lossy(&out.stderr).trim().to_string() })
 }

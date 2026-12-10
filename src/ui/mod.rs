@@ -1,7 +1,11 @@
 pub mod theme;
 pub mod components;
+pub mod editor_state;
+pub mod hosts_state;
+pub mod hosts_view;
 pub mod icon;
 pub mod messages;
 pub mod profiles_view;
 pub mod settings_view;
 pub mod sidebar;
+pub mod suggestions;

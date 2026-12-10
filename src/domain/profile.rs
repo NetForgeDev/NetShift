@@ -75,6 +75,67 @@ pub struct NetworkProfile {
     pub ipv6: IpV6Config,
     pub dns4: DnsPair<Ipv4Addr>,
     pub dns6: DnsPair<Ipv6Addr>,
+    pub transport: DnsTransport,
+    pub use_local_engine: bool,
+    pub auto_trigger: AutoTrigger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DnsTransport {
+    #[default]
+    Plain,
+    DoH {
+        url: String,
+    },
+    DoT {
+        host: String,
+        port: u16,
+    },
+    DoQ {
+        host: String,
+        port: u16,
+    },
+    Proxy {
+        proxy_url: String,
+        upstream: String,
+    },
+}
+
+impl DnsTransport {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Plain => "PLAIN",
+            Self::DoH { .. } => "DoH",
+            Self::DoT { .. } => "DoT",
+            Self::DoQ { .. } => "DoQ",
+            Self::Proxy { .. } => "PROXY",
+        }
+    }
+
+    pub fn requires_local_engine(&self, win11_native_doh: bool, use_local_engine: bool) -> bool {
+        if use_local_engine {
+            return true;
+        }
+        match self {
+            Self::Plain => false,
+            Self::DoH { .. } => !win11_native_doh,
+            Self::DoT { .. } | Self::DoQ { .. } | Self::Proxy { .. } => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutoTrigger {
+    #[default]
+    Manual,
+    OnAdapterConnect {
+        adapter: String,
+    },
+    OnWifiSsid {
+        ssid: String,
+    },
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -89,6 +150,8 @@ pub enum ProfileValidationError {
     InvalidSubnetMask(Ipv4Addr),
     #[error("Invalid IPv6 prefix length {0} (must be 0..=128)")]
     InvalidPrefixLength(u8),
+    #[error("Invalid DNS transport configuration: {0}")]
+    InvalidTransport(String),
 }
 
 impl NetworkProfile {
@@ -124,8 +187,28 @@ impl NetworkProfile {
                 }
             }
             ProfileMode::DnsOnly => {
-                if self.dns4.is_empty() && self.dns6.is_empty() {
+                if matches!(self.transport, DnsTransport::Plain) && !self.use_local_engine && self.dns4.is_empty() && self.dns6.is_empty() {
                     return Err(ProfileValidationError::MissingDnsServers);
+                }
+            }
+        }
+        match &self.transport {
+            DnsTransport::Plain => {}
+            DnsTransport::DoH { url } => {
+                let u = url.trim().to_ascii_lowercase();
+                if !u.starts_with("https://") || u.len() < 12 {
+                    return Err(ProfileValidationError::InvalidTransport("DoH URL must start with https://".into()));
+                }
+            }
+            DnsTransport::DoT { host, port } | DnsTransport::DoQ { host, port } => {
+                if host.trim().is_empty() || *port == 0 {
+                    return Err(ProfileValidationError::InvalidTransport("DoT/DoQ requires a valid host and port".into()));
+                }
+            }
+            DnsTransport::Proxy { proxy_url, upstream } => {
+                let p = proxy_url.trim().to_ascii_lowercase();
+                if !(p.starts_with("socks5://") || p.starts_with("http://") || p.starts_with("https://")) || upstream.trim().is_empty() {
+                    return Err(ProfileValidationError::InvalidTransport("Proxy must start with socks5:// or http:// with an upstream DNS".into()));
                 }
             }
         }

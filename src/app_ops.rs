@@ -1,13 +1,13 @@
 use std::time::Duration;
 
 use iced::Task;
-use iced::futures::Stream;
+use iced::futures::{Stream, StreamExt};
 use iced::futures::channel::mpsc;
 
 use crate::diagnostics::dns_bench::{benchmark_profiles_sync, target_for_profile};
 use crate::domain::matcher::{AdapterKind, classify_adapter};
 use crate::domain::profile::NetworkProfile;
-use crate::platform::windows::{extras, inspect, monitor::NetworkMonitor};
+use crate::platform::windows::{extras, inspect, monitor::NetworkMonitor, tray};
 use crate::ui::messages::{ActionFeedback, Message, NetworkSnapshotData};
 use crate::updater::{check_latest_release, download_and_apply_update};
 
@@ -42,6 +42,25 @@ pub fn rollback_tick_stream() -> impl Stream<Item = Message> {
     rx
 }
 
+pub fn tray_stream() -> impl Stream<Item = Message> {
+    let (tx, rx) = mpsc::channel(8);
+    tray::spawn_tray_thread(tx);
+    rx.map(Message::TrayEvent)
+}
+
+pub fn engine_stats_stream() -> impl Stream<Item = Message> {
+    let (mut tx, rx) = mpsc::channel(2);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if let Err(e) = tx.try_send(Message::EngineStatsTick) && e.is_disconnected() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
 pub fn load_network_snapshot() -> Result<NetworkSnapshotData, String> {
     let raw = inspect::list_adapters_with_luids().map_err(|e| e.to_string())?;
     let default_adapter = inspect::default_active_from(&raw);
@@ -50,7 +69,7 @@ pub fn load_network_snapshot() -> Result<NetworkSnapshotData, String> {
         .find(|a| !a.automatic_metric && a.metric == Some(1) && !matches!(classify_adapter(&a.name), AdapterKind::Vpn | AdapterKind::Virtual))
         .map(|a| a.name.clone());
     let current_ssid = extras::current_wifi_ssid();
-    Ok(NetworkSnapshotData { elevated: inspect::is_elevated(), default_adapter, adapters, default_metric_adapter, current_ssid })
+    Ok(NetworkSnapshotData { elevated: inspect::is_elevated(), is_win11: extras::supports_native_doh(), default_adapter, adapters, default_metric_adapter, current_ssid })
 }
 
 pub fn spawn_bg<F, M>(work: F, map: M) -> Task<Message>

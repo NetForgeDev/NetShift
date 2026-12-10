@@ -96,3 +96,52 @@ fn dns_coexistence_and_fallback_planning() {
     };
     assert!(!matches_profile(&other_cf, &state));
 }
+
+#[test]
+fn host_rules_specificity_and_import() {
+    use netshift::domain::hosts::{HostAction, HostRule, find_matching_rule, match_domain_specificity, parse_hosts_import};
+
+    assert_eq!(match_domain_specificity("api.example.com", "api.example.com"), Some(3));
+    assert_eq!(match_domain_specificity("*.example.com", "example.com"), None);
+    assert_eq!(match_domain_specificity("*.example.com", "sub.example.com"), Some(2));
+    assert_eq!(match_domain_specificity("**.example.com", "example.com"), Some(1));
+    assert_eq!(match_domain_specificity("**.example.com", "a.b.example.com"), Some(1));
+
+    let rules = vec![
+        HostRule { pattern: "**.example.com".into(), action: HostAction::StaticIps { ipv4: vec![Ipv4Addr::new(1, 1, 1, 1)], ipv6: vec![] }, enabled: true, note: String::new() },
+        HostRule { pattern: "api.example.com".into(), action: HostAction::StaticIps { ipv4: vec![Ipv4Addr::new(10, 0, 0, 9)], ipv6: vec![] }, enabled: true, note: String::new() },
+    ];
+    let matched = find_matching_rule(&rules, "api.example.com").unwrap();
+    assert_eq!(matched.pattern, "api.example.com");
+
+    let imported = parse_hosts_import("127.0.0.1 ads.test track.test # block\n::1 v6.test");
+    assert_eq!(imported.len(), 3);
+}
+
+#[test]
+fn bulk_hosts_roundtrip_and_errors() {
+    use netshift::domain::hosts::{HostAction, HostRule, export_host_rules, parse_host_rules_bulk};
+    let rules = vec![
+        HostRule { pattern: "ads.test".into(), action: HostAction::StaticIps { ipv4: vec![Ipv4Addr::new(0, 0, 0, 0)], ipv6: vec![] }, enabled: false, note: "ads".into() },
+        HostRule { pattern: "*.corp.local".into(), action: HostAction::ForwardDns { server: "10.0.0.2:53".into() }, enabled: true, note: String::new() },
+        HostRule { pattern: "**.blocked.org".into(), action: HostAction::ForwardProxy { proxy_url: "socks5://127.0.0.1:10808".into(), upstream: "1.1.1.1:53".into() }, enabled: true, note: "proxy".into() },
+    ];
+    let text = export_host_rules(&rules);
+    let parsed = parse_host_rules_bulk(&text).unwrap();
+    assert_eq!(parsed, rules);
+    assert!(parse_host_rules_bulk("not_an_ip example.com").is_err());
+}
+
+#[test]
+fn encrypted_dns_transport_validation() {
+    use netshift::domain::profile::DnsTransport;
+
+    let mut p = sample_dns_profile("CF DoH", Ipv4Addr::new(1, 1, 1, 1));
+    p.transport = DnsTransport::DoH { url: "http://bad".into() };
+    assert!(p.validate().is_err());
+    p.transport = DnsTransport::DoH { url: "https://cloudflare-dns.com/dns-query".into() };
+    assert!(p.validate().is_ok());
+    assert!(!p.transport.requires_local_engine(true, false));
+    assert!(p.transport.requires_local_engine(false, false));
+    assert!(sample_dns_profile("Plain", Ipv4Addr::new(1, 1, 1, 1)).transport.requires_local_engine(true, true));
+}

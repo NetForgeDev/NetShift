@@ -1,5 +1,5 @@
 use iced::theme::Palette;
-use iced::widget::{button, container, pick_list, text_input};
+use iced::widget::{button, container, pick_list, text_editor, text_input};
 use iced::{Background, Border, Color, Theme};
 
 use crate::storage::ThemePreset;
@@ -158,6 +158,19 @@ pub fn pick_style(preset: ThemePreset) -> impl Fn(&Theme, pick_list::Status) -> 
         style.text_color = t.text_primary;
         style.placeholder_color = t.text_dim;
         let border = if matches!(status, pick_list::Status::Opened { .. } | pick_list::Status::Hovered) { t.primary_solid } else { t.border };
+        style.border = Border { color: border, width: 1.0, radius: 6.0.into() };
+        style
+    }
+}
+
+pub fn editor_box_style(preset: ThemePreset) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |theme, status| {
+        let t = tokens(preset);
+        let mut style = text_editor::default(theme, status);
+        style.background = Background::Color(t.bg_input);
+        style.value = t.text_primary;
+        style.placeholder = t.text_dim;
+        let border = if matches!(status, text_editor::Status::Focused { .. }) { t.primary_solid } else { t.border };
         style.border = Border { color: border, width: 1.0, radius: 6.0.into() };
         style
     }

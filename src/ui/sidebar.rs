@@ -6,7 +6,7 @@ use crate::domain::matcher::{AdapterKind, AdapterState, classify_adapter};
 use crate::domain::profile::mask_to_cidr;
 use crate::storage::ThemePreset;
 use super::components::{badge, kv_row, section_card};
-use super::messages::{AdapterChoice, ConfirmAction, Message, NetworkSnapshotData};
+use super::messages::{AdapterChoice, ConfirmAction, EngineTelemetry, Message, NetworkSnapshotData};
 use super::theme::{BtnTone, btn_style, pick_style, sidebar_style, tokens};
 
 pub struct SidebarProps<'a, 'b> {
@@ -16,6 +16,7 @@ pub struct SidebarProps<'a, 'b> {
     pub inspected: &'a AdapterChoice,
     pub inspected_state: Option<&'a AdapterState>,
     pub active_names: &'b [String],
+    pub engine: &'a EngineTelemetry,
     pub can_undo: bool,
     pub busy: bool,
 }
@@ -43,7 +44,7 @@ fn kind_tag(kind: AdapterKind) -> &'static str {
 }
 
 pub fn view_sidebar<'a>(props: SidebarProps<'a, '_>) -> Element<'a, Message> {
-    let SidebarProps { preset, ui_scale, snap, inspected, inspected_state, active_names, can_undo, busy } = props;
+    let SidebarProps { preset, ui_scale, snap, inspected, inspected_state, active_names, engine, can_undo, busy } = props;
     let t = tokens(preset);
     let mut adapter_opts = vec![AdapterChoice::Auto(snap.default_adapter.clone())];
     adapter_opts.extend(snap.adapters.iter().map(|a| AdapterChoice::Named(a.name.clone())));
@@ -74,6 +75,13 @@ pub fn view_sidebar<'a>(props: SidebarProps<'a, '_>) -> Element<'a, Message> {
             kv_row("DNS", dns4, t.text_primary, t.text_dim),
             kv_row("IPv6", ip6, t.text_muted, t.text_dim),
             kv_row("Link", speed, if s.is_up { t.success } else { t.text_dim }, t.text_dim),
+            if engine.running_in_app {
+                kv_row("Engine", format!("{}:53 ({}q/{}h)", engine.bound_ip, engine.queries, engine.hosts_hits), t.success, t.text_dim)
+            } else if engine.service.running {
+                kv_row("Engine", "Windows Service Active".into(), t.success, t.text_dim)
+            } else {
+                kv_row("Engine", "Idle".into(), t.text_dim, t.text_dim)
+            },
         ].spacing(5)
     } else {
         column![text("No adapter detected").size(13).color(t.text_dim)]

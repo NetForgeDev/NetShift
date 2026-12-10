@@ -1,0 +1,150 @@
+use std::ffi::OsString;
+use std::fs;
+use std::net::{IpAddr, Ipv4Addr};
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+use windows_service::service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType};
+use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::{define_windows_service, service_dispatcher};
+
+use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
+use crate::domain::profile::DnsTransport;
+use crate::platform::PlatformError;
+use super::{apply, inspect};
+use crate::storage::{ProfileStore, default_config_path, load_store, save_store};
+
+pub const SERVICE_NAME: &str = "NetShiftDns";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServiceStatusInfo {
+    pub installed: bool,
+    pub running: bool,
+}
+
+fn run_sc(args: &[&str]) -> Result<String, PlatformError> {
+    let out = Command::new("sc").args(args).creation_flags(CREATE_NO_WINDOW).output()?;
+    let txt = String::from_utf8_lossy(&out.stdout).to_string();
+    if out.status.success() { Ok(txt) } else { Err(PlatformError::CommandFailed { command: format!("sc {}", args.join(" ")), details: txt }) }
+}
+
+pub fn query_service_status() -> ServiceStatusInfo {
+    let Ok(out) = run_sc(&["query", SERVICE_NAME]) else { return ServiceStatusInfo::default(); };
+    ServiceStatusInfo { installed: true, running: out.contains("RUNNING") }
+}
+
+pub fn install_and_start(autostart: bool) -> Result<(), PlatformError> {
+    let exe = std::env::current_exe()?;
+    let bin = format!("binPath= \"\\\"{}\\\" --service\"", exe.display());
+    let start_mode = if autostart { "auto" } else { "demand" };
+    if query_service_status().installed {
+        run_sc(&["config", SERVICE_NAME, &bin, "start=", start_mode])?;
+    } else {
+        run_sc(&["create", SERVICE_NAME, &bin, "start=", start_mode, "DisplayName=", "NetShift DNS Engine"])?;
+        let _ = run_sc(&["description", SERVICE_NAME, "NetShift local encrypted DNS and Hosts engine"]);
+    }
+    if !query_service_status().running {
+        run_sc(&["start", SERVICE_NAME])?;
+    }
+    Ok(())
+}
+
+pub fn set_service_autostart(autostart: bool) -> Result<(), PlatformError> {
+    if !query_service_status().installed { return Ok(()); }
+    run_sc(&["config", SERVICE_NAME, "start=", if autostart { "auto" } else { "demand" }]).map(|_| ())
+}
+
+pub fn stop_and_uninstall() -> Result<(), PlatformError> {
+    let _ = run_sc(&["stop", SERVICE_NAME]);
+    std::thread::sleep(Duration::from_millis(400));
+    if query_service_status().installed { run_sc(&["delete", SERVICE_NAME])?; }
+    Ok(())
+}
+
+fn build_engine_cfg(store: &ProfileStore) -> EngineConfig {
+    let active = store.active_local_profile.as_deref().and_then(|n| store.profiles.iter().find(|p| p.name == n));
+    if let Some(p) = active {
+        EngineConfig {
+            profile_name: p.name.clone(),
+            transport: p.transport.clone(),
+            bootstrap: p.dns4.primary.map(IpAddr::V4).or_else(|| p.dns6.primary.map(IpAddr::V6)),
+            fallback_dns: p.dns4.primary.map(IpAddr::V4).or_else(|| p.dns6.primary.map(IpAddr::V6)),
+            host_rules: store.host_rules.clone(),
+        }
+    } else {
+        EngineConfig { profile_name: "Hosts Only".into(), transport: DnsTransport::Plain, bootstrap: None, fallback_dns: None, host_rules: store.host_rules.clone() }
+    }
+}
+
+define_windows_service!(ffi_service_main, service_main);
+
+fn cleanup_adapters_on_manual_stop(cfg_path: &std::path::Path) {
+    let mut store = load_store(cfg_path).unwrap_or_default();
+    if let Ok(adapters) = inspect::list_adapters_with_luids() {
+        for adp in adapters {
+            let has_local_dns = adp.state.dns4.iter().any(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53);
+            let is_recorded = store.active_local_adapter.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&adp.state.name));
+            if has_local_dns || is_recorded {
+                let _ = apply::reset_adapter(&adp.state.name, false, true);
+            }
+        }
+    }
+    store.active_local_profile = None;
+    store.active_local_adapter = None;
+    let _ = save_store(cfg_path, &store);
+}
+
+fn service_main(_args: Vec<OsString>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let manual_stop = Arc::new(AtomicBool::new(false));
+    let (stop_ctrl, man_ctrl) = (stop.clone(), manual_stop.clone());
+    let Ok(status_h) = service_control_handler::register(SERVICE_NAME, move |ctrl| match ctrl {
+        ServiceControl::Stop => { man_ctrl.store(true, Ordering::Relaxed); stop_ctrl.store(true, Ordering::Relaxed); ServiceControlHandlerResult::NoError }
+        ServiceControl::Shutdown => { stop_ctrl.store(true, Ordering::Relaxed); ServiceControlHandlerResult::NoError }
+        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+        _ => ServiceControlHandlerResult::NotImplemented,
+    }) else { return; };
+
+    let set_state = |state: ServiceState| {
+        let _ = status_h.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: state,
+            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::default(),
+            process_id: None,
+        });
+    };
+    set_state(ServiceState::Running);
+
+    let cfg_path = default_config_path();
+    let store = load_store(&cfg_path).unwrap_or_default();
+    let bind_ip: Ipv4Addr = store.settings.local_dns_ip.parse().unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
+    let server = LocalDnsServer::start(bind_ip, build_engine_cfg(&store)).ok();
+    let mut last_mod: Option<SystemTime> = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_secs(2));
+        let cur_mod = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+        if cur_mod != last_mod {
+            last_mod = cur_mod;
+            if let Ok(new_store) = load_store(&cfg_path) && let Some(srv) = &server {
+                srv.update_config(build_engine_cfg(&new_store));
+            }
+        }
+    }
+    drop(server);
+    if manual_stop.load(Ordering::Relaxed) {
+        cleanup_adapters_on_manual_stop(&cfg_path);
+    }
+    set_state(ServiceState::Stopped);
+}
+
+pub fn run_service_dispatcher() -> Result<(), String> {
+    service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| e.to_string())
+}

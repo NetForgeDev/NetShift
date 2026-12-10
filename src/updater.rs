@@ -51,9 +51,14 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
     if parse_semver(&gh.tag_name) <= parse_semver(CURRENT_VERSION) {
         return Ok(None);
     }
-    let download_url = gh.assets.into_iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-        .map(|a| a.browser_download_url);
+    let portable = crate::storage::is_portable_mode();
+    let exe_assets: Vec<_> = gh.assets.into_iter().filter(|a| a.name.to_ascii_lowercase().ends_with(".exe")).collect();
+    let preferred = if portable {
+        exe_assets.iter().find(|a| !a.name.to_ascii_lowercase().contains("setup"))
+    } else {
+        exe_assets.iter().find(|a| a.name.to_ascii_lowercase().contains("setup")).or_else(|| exe_assets.first())
+    };
+    let download_url = preferred.map(|a| a.browser_download_url.clone());
 
     Ok(Some(ReleaseInfo {
         version: gh.tag_name.trim_start_matches(['v', 'V']).to_string(),
@@ -63,10 +68,6 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
 }
 
 pub fn download_and_apply_update(download_url: &str) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let new_path = exe.with_extension("exe.new");
-    let old_path = exe.with_extension("exe.old");
-
     let mut res = ureq::get(download_url)
         .header("User-Agent", "NetShift-Updater")
         .call()
@@ -78,6 +79,16 @@ pub fn download_and_apply_update(download_url: &str) -> Result<(), String> {
         return Err("Downloaded file is not a valid Windows executable.".into());
     }
 
+    if download_url.to_ascii_lowercase().contains("setup") {
+        let installer = std::env::temp_dir().join("NetShift-Setup.exe");
+        fs::write(&installer, &bytes).map_err(|e| e.to_string())?;
+        Command::new(&installer).arg("/S").spawn().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let new_path = exe.with_extension("exe.new");
+    let old_path = exe.with_extension("exe.old");
     fs::write(&new_path, &bytes).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(&old_path);
     fs::rename(&exe, &old_path).map_err(|e| e.to_string())?;

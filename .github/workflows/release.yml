@@ -26,15 +26,30 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo build --release
 
-      - name: Prepare release notes and SHA-256
+      - name: Package Portable ZIP and NSIS Installer
         shell: pwsh
         run: |
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) { $env:PATH += ";C:\Program Files (x86)\NSIS" }
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          makensis "/DVERSION=$ver" installer/netshift.nsi
+
+          New-Item -ItemType Directory -Force -Path "portable_pkg" | Out-Null
+          Copy-Item "target\release\NetShift.exe" "portable_pkg\NetShift.exe"
+          Copy-Item "LICENSE" "portable_pkg\LICENSE"
+          Copy-Item "README.md" "portable_pkg\README.md"
+          New-Item -ItemType File -Force -Path "portable_pkg\.portable" | Out-Null
+          Compress-Archive -Path "portable_pkg\*" -DestinationPath "NetShift-Portable.zip" -Force
+
           $tag = $env:GITHUB_REF_NAME
           $msg = (git for-each-ref --format="%(contents)" "refs/tags/$tag" | Out-String).Trim()
-          $hash = (Get-FileHash "target\release\NetShift.exe" -Algorithm SHA256).Hash
-          "$hash  NetShift.exe" | Out-File -Encoding utf8 "SHA256SUMS.txt"
+          $files = @("target\release\NetShift.exe", "NetShift-Setup.exe", "NetShift-Portable.zip")
+          $sums = foreach ($f in $files) {
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash
+            "$h  $([System.IO.Path]::GetFileName($f))"
+          }
+          $sums | Out-File -Encoding utf8 "SHA256SUMS.txt"
           $body = if ($msg) { "$msg`n`n" } else { "" }
-          $body += "**SHA-256 (``NetShift.exe``):** ``$hash``"
+          $body += "### Checksums (SHA-256)`n``````text`n$($sums -join "`n")`n``````"
           $body | Out-File -Encoding utf8 "release_notes.md"
 
       - uses: softprops/action-gh-release@v2
@@ -43,4 +58,6 @@ jobs:
           generate_release_notes: true
           files: |
             target/release/NetShift.exe
+            NetShift-Setup.exe
+            NetShift-Portable.zip
             SHA256SUMS.txt

@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use super::profile::{AdapterTarget, DnsPair, NetworkProfile, ProfileMode};
+use super::profile::{AdapterTarget, DnsPair, DnsTransport, NetworkProfile, ProfileMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
@@ -82,6 +82,12 @@ pub fn resolve_target_adapter<'a>(
 }
 
 pub fn matches_profile(profile: &NetworkProfile, state: &AdapterState) -> bool {
+    if !matches!(profile.transport, DnsTransport::Plain) || profile.use_local_engine {
+        let local_loopback = state.dns4.first().is_some_and(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53);
+        if local_loopback {
+            return false;
+        }
+    }
     match profile.mode {
         ProfileMode::DnsOnly => {
             let v4_match = state.dns4_static

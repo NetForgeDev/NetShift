@@ -21,6 +21,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => {
             netshift::app::run_gui()?;
         }
+        Some("--autostart") => {
+            netshift::app::run_gui_autostart()?;
+        }
+        Some("--service") => {
+            netshift::platform::windows::service::run_service_dispatcher()?;
+        }
         Some("status") => {
             let def = backend.default_active_adapter()?.unwrap_or_else(|| "None".into());
             println!("Elevated: {} | Default adapter: {def}", backend.is_elevated());

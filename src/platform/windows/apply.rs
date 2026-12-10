@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
@@ -13,7 +13,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{GUID, PCSTR, PCWSTR, PWSTR};
 
 use crate::domain::matcher::{AdapterKind, classify_adapter};
-use crate::domain::profile::{DnsPair, NetworkProfile, ProfileMode};
+use crate::domain::profile::{DnsPair, DnsTransport, NetworkProfile, ProfileMode};
 use crate::platform::{AdapterSnapshot, PlatformError};
 use super::inspect::{WinAdapterInfo, list_adapters_with_luids};
 
@@ -115,9 +115,36 @@ pub fn apply_profile(profile: &NetworkProfile, target_adapter: &str, skip_dns: b
         }
     }
     if !skip_dns {
-        apply_dns(target_adapter, profile.dns4, profile.dns6)?;
+        let mut dns4 = profile.dns4;
+        if let DnsTransport::DoH { url } = &profile.transport && super::extras::supports_native_doh() && !profile.use_local_engine {
+            if dns4.is_empty() && profile.dns6.is_empty()
+                && let Some(host) = url.strip_prefix("https://").and_then(|s| s.split(['/', ':']).next())
+                && let Ok(mut addrs) = (host, 443).to_socket_addrs()
+                && let Some(IpAddr::V4(v4)) = addrs.find(|a| a.is_ipv4()).map(|a| a.ip())
+            {
+                dns4.primary = Some(v4);
+            }
+            apply_dns(target_adapter, dns4, profile.dns6)?;
+            let mut registered = false;
+            for ip in dns4.servers().into_iter().map(IpAddr::V4).chain(profile.dns6.servers().into_iter().map(IpAddr::V6)) {
+                let srv = format!("server={ip}");
+                let tpl = format!("dohtemplate={url}");
+                if run_netsh(&["dns", "add", "encryption", &srv, &tpl, "autoupgrade=yes", "udpfallback=no"]).is_ok() {
+                    registered = true;
+                }
+            }
+            if !registered {
+                return Err(PlatformError::CommandFailed { command: "netsh dns add encryption".into(), details: "Native DoH registration failed on this Windows build".into() });
+            }
+            return Ok(());
+        }
+        apply_dns(target_adapter, dns4, profile.dns6)?;
     }
     Ok(())
+}
+
+pub fn apply_local_dns_redirect(target_adapter: &str, local_v4: Ipv4Addr, local_v6: Option<Ipv6Addr>) -> Result<(), PlatformError> {
+    apply_dns(target_adapter, DnsPair { primary: Some(local_v4), secondary: None }, DnsPair { primary: local_v6, secondary: None })
 }
 
 pub fn reset_adapter(target_adapter: &str, reset_ip: bool, reset_dns: bool) -> Result<(), PlatformError> {

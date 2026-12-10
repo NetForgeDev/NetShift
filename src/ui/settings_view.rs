@@ -1,19 +1,15 @@
-use iced::widget::{button, checkbox, column, pick_list, row, scrollable, space, text, text_input};
-use iced::{Alignment, Element, Length};
+use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text, text_input};
+use iced::{Alignment, Element, Length, Padding};
 
-use crate::domain::profile::NetworkProfile;
-use crate::storage::{AppSettings, ThemePreset};
+use crate::storage::{AppSettings, BackgroundMode, ThemePreset, is_portable_mode};
 use crate::updater::{CURRENT_VERSION, REPO_URL};
-use super::components::section_card;
-use super::messages::{ConfirmAction, Message, UpdateStatus};
+use super::components::{badge, ctx_input, section_card};
+use super::messages::{ConfirmAction, ContextMenuTarget, EngineTelemetry, Message, UpdateStatus};
 use super::theme::{BtnTone, btn_style, input_style, pick_style, tokens};
 
 pub struct SettingsViewProps<'a> {
     pub settings: &'a AppSettings,
-    pub profiles: &'a [NetworkProfile],
-    pub current_ssid: Option<&'a str>,
-    pub rule_ssid: &'a str,
-    pub rule_profile: &'a str,
+    pub engine: &'a EngineTelemetry,
     pub update_status: &'a UpdateStatus,
 }
 
@@ -21,6 +17,7 @@ pub fn view_settings<'a>(props: SettingsViewProps<'a>) -> Element<'a, Message> {
     let preset = props.settings.theme;
     let t = tokens(preset);
     let themes = vec![ThemePreset::Obsidian, ThemePreset::Midnight, ThemePreset::Nord, ThemePreset::Daylight];
+    let bg_modes = vec![BackgroundMode::TrayWhenEngineActive, BackgroundMode::WindowsService];
     let scales = [(0.95f32, "95%"), (1.0, "100%"), (1.08, "108%"), (1.18, "118%"), (1.28, "128%")];
 
     let scale_row = scales.into_iter().fold(row![text("UI Scale:").size(13).color(t.text_muted)].spacing(6).align_y(Alignment::Center), |r, (val, lbl)| {
@@ -37,6 +34,39 @@ pub fn view_settings<'a>(props: SettingsViewProps<'a>) -> Element<'a, Message> {
         scale_row,
     ].spacing(10));
 
+    let svc = props.engine.service;
+    let (svc_lbl, svc_col) = if svc.running { ("Running", t.success) } else if svc.installed { ("Stopped", t.warning) } else { ("Not Installed", t.text_dim) };
+    let ip_inp = text_input("127.53.53.1", &props.settings.local_dns_ip).on_input(Message::SetLocalDnsIp).size(13).padding([6, 10]).style(input_style(preset, props.settings.local_dns_ip.parse::<std::net::Ipv4Addr>().is_ok())).width(Length::Fixed(150.0));
+    let mut svc_btns = row![
+        text("Windows Service:").size(13).color(t.text_muted),
+        badge(svc_lbl, svc_col),
+        space().width(Length::Fill),
+        button(text(if svc.running { "Reinstall / Restart" } else { "Install & Start" }).size(12)).padding([6, 12]).style(btn_style(preset, BtnTone::Primary)).on_press(Message::ServiceInstallStart),
+    ].spacing(8).align_y(Alignment::Center);
+    if svc.installed {
+        svc_btns = svc_btns.push(button(text("Stop & Remove").size(12)).padding([6, 12]).style(btn_style(preset, BtnTone::Danger)).on_press(Message::ServiceStopRemove));
+    }
+
+    let engine_card = section_card(preset, column![
+        row![
+            text("Local DNS Engine & Startup").size(16).color(t.text_primary),
+            space().width(Length::Fill),
+            badge(if is_portable_mode() { "PORTABLE MODE" } else { "INSTALLED MODE" }, t.accent),
+        ].align_y(Alignment::Center),
+        row![
+            text("Background Mode:").size(13).color(t.text_muted).width(Length::Fixed(130.0)),
+            pick_list(bg_modes, Some(props.settings.background_mode), Message::SetBackgroundMode).padding([6, 12]).text_size(13).style(pick_style(preset)).width(Length::Fill),
+        ].spacing(8).align_y(Alignment::Center),
+        row![
+            text("Local Bind IP:").size(13).color(t.text_muted).width(Length::Fixed(130.0)),
+            ctx_input(ip_inp, ContextMenuTarget::LocalDnsIp),
+            text("(avoids 127.0.0.1 VPN conflicts)").size(12).color(t.text_dim),
+        ].spacing(8).align_y(Alignment::Center),
+        svc_btns,
+        checkbox(props.settings.start_gui_with_windows).label("Start NetShift GUI with Windows (Task Scheduler)").on_toggle(Message::ToggleGuiAutostart).text_size(13),
+        checkbox(props.settings.start_service_with_windows).label("Start Local DNS Service automatically with Windows").on_toggle(Message::ToggleServiceAutostart).text_size(13),
+    ].spacing(9));
+
     let (upd_text, upd_btn) = match props.update_status {
         UpdateStatus::Idle => ("Check GitHub for new releases.".into(), Some(button(text("Check for Updates").size(13)).padding([6, 12]).style(btn_style(preset, BtnTone::Primary)).on_press(Message::CheckForUpdates))),
         UpdateStatus::Checking => ("Checking for updates...".into(), None),
@@ -47,37 +77,12 @@ pub fn view_settings<'a>(props: SettingsViewProps<'a>) -> Element<'a, Message> {
     };
 
     let mut upd_row = row![text(upd_text).size(13).color(t.text_muted), space().width(Length::Fill)].align_y(Alignment::Center);
-    if let Some(btn) = upd_btn {
-        upd_row = upd_row.push(btn);
-    }
-
+    if let Some(btn) = upd_btn { upd_row = upd_row.push(btn); }
     let updates = section_card(preset, column![
         text("Updates").size(16).color(t.text_primary),
         checkbox(props.settings.auto_check_updates).label("Automatically check for updates on startup").on_toggle(Message::ToggleAutoCheckUpdates).text_size(13),
         upd_row,
     ].spacing(10));
-
-    let profile_names: Vec<String> = props.profiles.iter().map(|p| p.name.clone()).collect();
-    let sel_prof = (!props.rule_profile.is_empty()).then(|| props.rule_profile.to_string());
-    let mut rules_col = column![
-        row![
-            text("Auto-Switch Wi-Fi Rules").size(16).color(t.text_primary),
-            space().width(Length::Fill),
-            text(props.current_ssid.map_or_else(|| "Wi-Fi: Disconnected".into(), |s| format!("Connected SSID: {s}"))).size(12).color(t.accent),
-        ].align_y(Alignment::Center),
-        row![
-            text_input("Wi-Fi SSID...", props.rule_ssid).on_input(Message::RuleSsidChanged).size(13).padding([6, 10]).style(input_style(preset, true)).width(Length::Fill),
-            pick_list(profile_names, sel_prof, Message::RuleProfileChanged).placeholder("Select profile...").padding([6, 10]).text_size(13).style(pick_style(preset)).width(Length::Fixed(180.0)),
-            button(text("+ Add").size(13)).padding([6, 12]).style(btn_style(preset, BtnTone::Primary)).on_press(Message::AddAutoRule),
-        ].spacing(8).align_y(Alignment::Center),
-    ].spacing(8);
-
-    for (idx, rule) in props.settings.auto_switch_rules.iter().enumerate() {
-        rules_col = rules_col.push(row![
-            checkbox(rule.enabled).label(format!("{} -> {}", rule.ssid, rule.profile_name)).on_toggle(move |v| Message::ToggleAutoRule(idx, v)).text_size(13).width(Length::Fill),
-            button(text("Remove").size(12)).padding([4, 10]).style(btn_style(preset, BtnTone::Danger)).on_press(Message::DeleteAutoRule(idx)),
-        ].align_y(Alignment::Center));
-    }
 
     let about = section_card(preset, column![
         text("About NetShift").size(16).color(t.text_primary),
@@ -89,5 +94,5 @@ pub fn view_settings<'a>(props: SettingsViewProps<'a>) -> Element<'a, Message> {
         ].align_y(Alignment::Center),
     ].spacing(8));
 
-    scrollable(column![appearance, updates, section_card(preset, rules_col), about].spacing(12)).height(Length::Fill).into()
+    scrollable(container(column![appearance, engine_card, updates, about].spacing(12)).padding(Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 })).height(Length::Fill).into()
 }

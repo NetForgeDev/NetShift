@@ -2,6 +2,8 @@ pub mod apply;
 pub mod extras;
 pub mod inspect;
 pub mod monitor;
+pub mod service;
+pub mod tray;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
