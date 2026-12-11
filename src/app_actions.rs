@@ -10,16 +10,16 @@ use crate::domain::matcher::{ResetAction, plan_profile_reset, resolve_target_ada
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
 use crate::domain::profile::{AdapterTarget, DnsEndpoint, DnsEndpointKind, NetworkProfile, ProfileMode};
 use crate::platform::{AdapterSnapshot, NetworkBackend};
-use crate::platform::windows::{WindowsBackend, apply, extras, inspect, service};
+use crate::platform::windows::{WindowsBackend, apply, extras, service};
 use crate::storage::ProfileStore;
 use crate::ui::messages::{ActionFeedback, Message, ProfileEditorState};
 
-pub fn build_engine_cfg(p: Option<&NetworkProfile>, rules: &[HostRule], system_fallback: Option<IpAddr>) -> EngineConfig {
+pub fn build_engine_cfg(p: Option<&NetworkProfile>, rules: &[HostRule], system_fallback: Option<IpAddr>, poison_ips: Vec<String>) -> EngineConfig {
     if let Some(prof) = p {
         let fb = prof.plain_dns4().primary.map(IpAddr::V4).or_else(|| prof.plain_dns6().primary.map(IpAddr::V6)).or(system_fallback);
-        EngineConfig { profile_name: prof.name.clone(), endpoints: prof.dns_list.clone(), fallback_dns: fb, host_rules: rules.to_vec() }
+        EngineConfig { profile_name: prof.name.clone(), endpoints: prof.dns_list.clone(), fallback_dns: fb, host_rules: rules.to_vec(), poison_ips }
     } else {
-        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: system_fallback, host_rules: rules.to_vec() }
+        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: system_fallback, host_rules: rules.to_vec(), poison_ips }
     }
 }
 
@@ -59,6 +59,7 @@ pub struct ApplyProfileParams<'a> {
     pub system_dns_fallback: Option<IpAddr>,
     pub rollback_secs: u64,
     pub host_rules: Vec<HostRule>,
+    pub poison_ips: Vec<String>,
     pub local_ip: Ipv4Addr,
     pub engine: Arc<Mutex<Option<LocalDnsServer>>>,
 }
@@ -84,13 +85,13 @@ fn start_or_update_local(
 }
 
 pub fn apply_profile_task(params: ApplyProfileParams<'_>, watchdog: Arc<Mutex<Option<usize>>>) -> Task<Message> {
-    let ApplyProfileParams { profile: p, target, active_refs, default_adapter, prev, system_dns_fallback, rollback_secs, host_rules, local_ip, engine } = params;
+    let ApplyProfileParams { profile: p, target, active_refs, default_adapter, prev, system_dns_fallback, rollback_secs, host_rules, poison_ips, local_ip, engine } = params;
     let skip_dns = should_preserve_active_dns(&p, &target, &active_refs, default_adapter);
     let ask_rollback = p.mode == ProfileMode::StaticIpAndDns && rollback_secs > 0;
     let native_doh = extras::supports_native_doh();
     let needs_local = p.requires_local_engine(native_doh) && !skip_dns;
     let has_doh = p.enabled_dns().any(|e| e.kind == DnsEndpointKind::DoH);
-    let cfg = build_engine_cfg(Some(&p), &host_rules, system_dns_fallback);
+    let cfg = build_engine_cfg(Some(&p), &host_rules, system_dns_fallback, poison_ips);
 
     spawn_bg(move || {
         if !needs_local {
@@ -123,13 +124,7 @@ pub fn cleanup_local_dns_on_exit(adapter: Option<&str>, undo: Option<&AdapterSna
     } else if let Some(adp) = adapter {
         let _ = WindowsBackend.reset_adapter(adp, false, true);
     }
-    if let Ok(adapters) = inspect::list_adapters_with_luids() {
-        for a in adapters {
-            if a.state.dns4.iter().any(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53) {
-                let _ = apply::reset_adapter(&a.state.name, false, true);
-            }
-        }
-    }
+    apply::reset_dangling_local_dns(None);
 }
 
 pub fn reset_profile_task(

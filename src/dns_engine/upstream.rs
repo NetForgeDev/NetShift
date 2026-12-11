@@ -77,16 +77,26 @@ pub fn read_tcp_dns(stream: &mut impl Read) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn normalize_proxy_for_ureq(raw: &str) -> String {
+    let trimmed = raw.trim().replace("://localhost:", "://127.0.0.1:");
+    if let Some(rest) = trimmed.strip_prefix("socks5://") {
+        format!("socks5h://{rest}")
+    } else {
+        trimmed
+    }
+}
+
 fn get_proxy_agent(proxy_url: &str) -> Result<ureq::Agent, String> {
+    let norm = normalize_proxy_for_ureq(proxy_url);
     let map = PROXY_AGENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = map.lock() && let Some(cached) = guard.get(proxy_url) {
+    if let Ok(guard) = map.lock() && let Some(cached) = guard.get(&norm) {
         return Ok(cached.clone());
     }
-    let proxy = ureq::Proxy::new(proxy_url).map_err(|e| e.to_string())?;
-    let agent: ureq::Agent = ureq::Agent::config_builder().proxy(Some(proxy)).timeout_global(Some(Duration::from_secs(5))).build().into();
+    let proxy = ureq::Proxy::new(&norm).map_err(|e| e.to_string())?;
+    let agent: ureq::Agent = ureq::Agent::config_builder().proxy(Some(proxy)).timeout_global(Some(Duration::from_secs(3))).build().into();
     if let Ok(mut guard) = map.lock() {
         if guard.len() >= 16 { guard.clear(); }
-        guard.insert(proxy_url.to_string(), agent.clone());
+        guard.insert(norm, agent.clone());
     }
     Ok(agent)
 }
@@ -95,7 +105,7 @@ pub fn forward_doh(url: &str, query: &[u8], proxy_url: Option<&str>) -> Result<V
     let agent = if let Some(p) = proxy_url {
         get_proxy_agent(p)?
     } else {
-        DIRECT_AGENT.get_or_init(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into()).clone()
+        DIRECT_AGENT.get_or_init(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(3))).build().into()).clone()
     };
     let mut res = agent
         .post(url)

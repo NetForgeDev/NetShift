@@ -17,7 +17,7 @@ use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
 
 use crate::platform::PlatformError;
-use super::{apply, inspect};
+use super::apply;
 use crate::storage::{ProfileStore, default_config_path, load_store, save_store};
 
 pub const SERVICE_NAME: &str = "NetShiftDns";
@@ -108,10 +108,10 @@ pub fn stop_and_uninstall() -> Result<(), PlatformError> {
 fn build_engine_cfg(store: &ProfileStore) -> EngineConfig {
     let active = store.active_local_profile.as_deref().and_then(|n| store.profiles.iter().find(|p| p.name == n));
     if let Some(p) = active {
-        let fb = p.plain_dns4().primary.map(IpAddr::V4).or_else(|| p.plain_dns6().primary.map(IpAddr::V6));
-        EngineConfig { profile_name: p.name.clone(), endpoints: p.dns_list.clone(), fallback_dns: fb, host_rules: store.host_rules.clone() }
+        let fb = p.plain_dns4().primary.map(IpAddr::V4).or_else(|| p.plain_dns6().primary.map(IpAddr::V6)).or(store.last_system_dns);
+        EngineConfig { profile_name: p.name.clone(), endpoints: p.dns_list.clone(), fallback_dns: fb, host_rules: store.host_rules.clone(), poison_ips: store.settings.poison_ips.clone() }
     } else {
-        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: None, host_rules: store.host_rules.clone() }
+        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: store.last_system_dns, host_rules: store.host_rules.clone(), poison_ips: store.settings.poison_ips.clone() }
     }
 }
 
@@ -119,15 +119,7 @@ define_windows_service!(ffi_service_main, service_main);
 
 fn cleanup_adapters_on_stop(cfg_path: &std::path::Path, clear_saved_profile: bool) {
     let mut store = load_store(cfg_path).unwrap_or_default();
-    if let Ok(adapters) = inspect::list_adapters_with_luids() {
-        for adp in adapters {
-            let has_local_dns = adp.state.dns4.iter().any(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53);
-            let is_recorded = store.active_local_adapter.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&adp.state.name));
-            if has_local_dns || is_recorded {
-                let _ = apply::reset_adapter(&adp.state.name, false, true);
-            }
-        }
-    }
+    apply::reset_dangling_local_dns(store.active_local_adapter.as_deref());
     if clear_saved_profile {
         store.active_local_profile = None;
         store.active_local_adapter = None;
@@ -160,23 +152,28 @@ fn service_main(_args: Vec<OsString>) {
     set_state(ServiceState::Running);
 
     let cfg_path = default_config_path();
-    let store = load_store(&cfg_path).unwrap_or_default();
-    let bind_ip: Ipv4Addr = store.settings.local_dns_ip.parse().unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
     let logger = ServiceFileLogger::new(service_log_path(&cfg_path));
-    let server = if store.active_local_profile.is_some() {
-        if let Some(adp) = &store.active_local_adapter {
-            let _ = apply::apply_local_dns_redirect(adp, bind_ip, None);
-        }
-        match LocalDnsServer::start_with_logger(bind_ip, build_engine_cfg(&store), Some(logger.clone())) {
-            Ok(s) => Some(s),
-            Err(e) => { logger.log_error("SERVICE", &format!("Failed to bind DNS server: {e}")); None }
-        }
-    } else {
-        match LocalDnsServer::start_with_logger(bind_ip, build_engine_cfg(&store), Some(logger.clone())) {
-            Ok(s) => Some(s),
-            Err(e) => { logger.log_error("SERVICE", &format!("Failed to bind DNS server: {e}")); None }
-        }
+    let store = match load_store(&cfg_path) {
+        Ok(s) => s,
+        Err(e) => { logger.log_error("CONFIG", &e.to_string()); ProfileStore::default() }
     };
+    let mut server: Option<LocalDnsServer> = None;
+    if store.active_local_profile.is_some() {
+        let bind_ip: Ipv4Addr = store.settings.local_dns_ip.parse().unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
+        match LocalDnsServer::start_with_logger(bind_ip, build_engine_cfg(&store), Some(logger.clone())) {
+            Ok(srv) => {
+                if let Some(adp) = &store.active_local_adapter {
+                    for _ in 0..5 {
+                        if apply::apply_local_dns_redirect(adp, srv.bound_ip, srv.bound_ip6).is_ok() { break; }
+                        if stop.load(Ordering::Relaxed) { break; }
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                }
+                server = Some(srv);
+            }
+            Err(e) => logger.log_error("SERVICE", &format!("Failed to bind DNS server: {e}")),
+        }
+    }
     let mut last_mod: Option<SystemTime> = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
 
     while !stop.load(Ordering::Relaxed) {
@@ -184,8 +181,23 @@ fn service_main(_args: Vec<OsString>) {
         let cur_mod = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
         if cur_mod != last_mod {
             last_mod = cur_mod;
-            if let Ok(new_store) = load_store(&cfg_path) && let Some(srv) = &server {
-                srv.update_config(build_engine_cfg(&new_store));
+            match load_store(&cfg_path) {
+                Ok(new_store) => {
+                    if new_store.active_local_profile.is_some() {
+                        if let Some(srv) = &server {
+                            srv.update_config(build_engine_cfg(&new_store));
+                        } else {
+                            let bind_ip: Ipv4Addr = new_store.settings.local_dns_ip.parse().unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
+                            match LocalDnsServer::start_with_logger(bind_ip, build_engine_cfg(&new_store), Some(logger.clone())) {
+                                Ok(srv) => server = Some(srv),
+                                Err(e) => logger.log_error("SERVICE", &format!("Reload bind failed: {e}")),
+                            }
+                        }
+                    } else {
+                        server = None;
+                    }
+                }
+                Err(e) => logger.log_error("CONFIG", &e.to_string()),
             }
         }
     }

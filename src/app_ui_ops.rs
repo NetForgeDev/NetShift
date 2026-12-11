@@ -11,7 +11,7 @@ use crate::ui::messages::{ContextMenuTarget, EngineTelemetry, HostRuleDraft, Mes
 
 pub fn sync_engine_rules(store: &ProfileStore, engine: &Arc<Mutex<Option<LocalDnsServer>>>) {
     let active_p = store.active_local_profile.as_deref().and_then(|n| store.profiles.iter().find(|p| p.name == n));
-    let cfg = build_engine_cfg(active_p, &store.host_rules, None);
+    let cfg = build_engine_cfg(active_p, &store.host_rules, store.last_system_dns, store.settings.poison_ips.clone());
     if let Ok(guard) = engine.lock() && let Some(srv) = guard.as_ref() {
         srv.update_config(cfg);
     }
@@ -69,12 +69,14 @@ pub fn get_target_text(
     draft: &HostRuleDraft,
     search: &str,
     local_ip: &str,
+    poison_txt: &str,
 ) -> String {
     match target {
         ContextMenuTarget::Editor(f) => editor.map_or(String::new(), |e| e.value(f).to_string()),
         ContextMenuTarget::Host(f) => draft.value(f).to_string(),
         ContextMenuTarget::Search => search.to_string(),
         ContextMenuTarget::LocalDnsIp => local_ip.to_string(),
+        ContextMenuTarget::PoisonIps => poison_txt.to_string(),
     }
 }
 
@@ -85,12 +87,14 @@ pub fn set_target_text(
     draft: &mut HostRuleDraft,
     search: &mut String,
     local_ip: &mut String,
+    poison_txt: &mut String,
 ) {
     match target {
         ContextMenuTarget::Editor(f) => { if let Some(ed) = editor { ed.set_value(f, val); } }
         ContextMenuTarget::Host(f) => draft.set_value(f, val),
         ContextMenuTarget::Search => *search = val,
         ContextMenuTarget::LocalDnsIp => *local_ip = val,
+        ContextMenuTarget::PoisonIps => *poison_txt = val,
     }
 }
 

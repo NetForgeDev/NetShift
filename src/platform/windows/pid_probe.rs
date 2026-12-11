@@ -11,52 +11,48 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PWSTR;
 
-pub fn find_tcp_listener_pids(port: u16) -> Vec<u32> {
-    let mut size = 4096u32;
+fn query_tcp_table(class: windows::Win32::NetworkManagement::IpHelper::TCP_TABLE_CLASS) -> Vec<u8> {
+    let mut size = 8192u32;
     let mut buf = vec![0u8; size as usize];
-    let mut ret = unsafe { GetExtendedTcpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+    let mut ret = unsafe { GetExtendedTcpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, class, 0) };
     if ret == ERROR_INSUFFICIENT_BUFFER.0 {
         buf.resize(size as usize, 0);
-        ret = unsafe { GetExtendedTcpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+        ret = unsafe { GetExtendedTcpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, class, 0) };
     }
-    if ret != NO_ERROR.0 { return Vec::new(); }
+    if ret == NO_ERROR.0 { buf } else { Vec::new() }
+}
+
+pub fn find_tcp_listener_pids(port: u16) -> Vec<u32> {
+    let buf = query_tcp_table(TCP_TABLE_OWNER_PID_LISTENER);
+    if buf.is_empty() { return Vec::new(); }
     let tbl = unsafe { &*buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
     let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
     rows.iter().filter(|r| u16::from_be(r.dwLocalPort as u16) == port).map(|r| r.dwOwningPid).collect()
 }
 
-pub fn sender_pid_for_peer(peer: SocketAddr) -> Option<u32> {
+pub fn sender_pid_for_peer(peer: SocketAddr, is_tcp: bool) -> Option<u32> {
     if !peer.is_ipv4() { return None; }
     let port = peer.port();
-    let mut size = 8192u32;
-    let mut buf = vec![0u8; size as usize];
-    let mut ret = unsafe { GetExtendedUdpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0) };
-    if ret == ERROR_INSUFFICIENT_BUFFER.0 {
-        buf.resize(size as usize, 0);
-        ret = unsafe { GetExtendedUdpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0) };
-    }
-    if ret == NO_ERROR.0 {
-        let tbl = unsafe { &*buf.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>() };
-        let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
-        if let Some(r) = rows.iter().find(|r| u16::from_be(r.dwLocalPort as u16) == port) {
-            return Some(r.dwOwningPid);
+    if !is_tcp {
+        let mut size = 8192u32;
+        let mut buf = vec![0u8; size as usize];
+        let mut ret = unsafe { GetExtendedUdpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0) };
+        if ret == ERROR_INSUFFICIENT_BUFFER.0 {
+            buf.resize(size as usize, 0);
+            ret = unsafe { GetExtendedUdpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0) };
         }
-    }
-    let mut tsize = 8192u32;
-    let mut tbuf = vec![0u8; tsize as usize];
-    let mut tret = unsafe { GetExtendedTcpTable(Some(tbuf.as_mut_ptr().cast()), &mut tsize, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL, 0) };
-    if tret == ERROR_INSUFFICIENT_BUFFER.0 {
-        tbuf.resize(tsize as usize, 0);
-        tret = unsafe { GetExtendedTcpTable(Some(tbuf.as_mut_ptr().cast()), &mut tsize, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL, 0) };
-    }
-    if tret == NO_ERROR.0 {
-        let tbl = unsafe { &*tbuf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
-        let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
-        if let Some(r) = rows.iter().find(|r| u16::from_be(r.dwLocalPort as u16) == port && u16::from_be(r.dwRemotePort as u16) == 53) {
-            return Some(r.dwOwningPid);
+        if ret == NO_ERROR.0 {
+            let tbl = unsafe { &*buf.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>() };
+            let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+            return rows.iter().find(|r| u16::from_be(r.dwLocalPort as u16) == port).map(|r| r.dwOwningPid);
         }
+        return None;
     }
-    None
+    let tbuf = query_tcp_table(TCP_TABLE_OWNER_PID_ALL);
+    if tbuf.is_empty() { return None; }
+    let tbl = unsafe { &*tbuf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
+    let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+    rows.iter().find(|r| u16::from_be(r.dwLocalPort as u16) == port && u16::from_be(r.dwRemotePort as u16) == 53).map(|r| r.dwOwningPid)
 }
 
 pub fn is_vpn_or_proxy_pid(pid: u32, proxy_pids: &[u32]) -> bool {

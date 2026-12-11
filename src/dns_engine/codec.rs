@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 pub struct DnsQuestion {
     pub tx_id: u16,
@@ -101,4 +101,47 @@ pub fn extract_min_ttl(pkt: &[u8]) -> u32 {
         pos = next_pos + 10 + rdlen;
     }
     min_ttl.clamp(15, 3600)
+}
+
+pub fn extract_answer_ips(pkt: &[u8]) -> Vec<IpAddr> {
+    let mut ips = Vec::new();
+    let Some(q) = parse_question(pkt) else { return ips; };
+    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]);
+    let mut pos = q.end_offset;
+    for _ in 0..ancount {
+        let Some((_, next_pos)) = read_name(pkt, pos) else { break; };
+        if next_pos + 10 > pkt.len() { break; }
+        let rtype = u16::from_be_bytes([pkt[next_pos], pkt[next_pos + 1]]);
+        let rdlen = u16::from_be_bytes([pkt[next_pos + 8], pkt[next_pos + 9]]) as usize;
+        let rdata_start = next_pos + 10;
+        if rdata_start + rdlen > pkt.len() { break; }
+        if rtype == 1 && rdlen == 4 {
+            let b: [u8; 4] = pkt[rdata_start..rdata_start + 4].try_into().unwrap_or([0; 4]);
+            ips.push(IpAddr::V4(Ipv4Addr::from(b)));
+        } else if rtype == 28 && rdlen == 16 {
+            let b: [u8; 16] = pkt[rdata_start..rdata_start + 16].try_into().unwrap_or([0; 16]);
+            ips.push(IpAddr::V6(Ipv6Addr::from(b)));
+        }
+        pos = rdata_start + rdlen;
+    }
+    ips
+}
+
+pub fn is_poisoned_ip(ip: IpAddr, patterns: &[String]) -> bool {
+    for pat in patterns {
+        let p = pat.trim();
+        if p.is_empty() { continue; }
+        if let Some((net_str, pfx_str)) = p.split_once('/')
+            && let Ok(IpAddr::V4(net)) = net_str.trim().parse::<IpAddr>()
+            && let IpAddr::V4(v4) = ip
+            && let Ok(pfx) = pfx_str.trim().parse::<u32>()
+            && pfx <= 32
+        {
+            let mask = if pfx == 0 { 0 } else { u32::MAX << (32 - pfx) };
+            if (u32::from(v4) & mask) == (u32::from(net) & mask) { return true; }
+        } else if let Ok(exact) = p.parse::<IpAddr>() && exact == ip {
+            return true;
+        }
+    }
+    false
 }

@@ -63,10 +63,22 @@ fn b64_encode(input: &[u8]) -> String {
     out
 }
 
+fn resolve_proxy_addr(host: &str, port: u16) -> Result<std::net::SocketAddr, String> {
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok(std::net::SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(std::net::SocketAddr::new(ip, port));
+    }
+    (host, port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or_else(|| "Proxy resolve failed".into())
+}
+
 fn connect_socks5(ep: &ProxyEndpoint<'_>, dst_host: &str, dst_port: u16) -> Result<TcpStream, String> {
-    let addr = (ep.host, ep.port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("Proxy resolve failed")?;
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(4)).map_err(|e| e.to_string())?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(4))); let _ = s.set_write_timeout(Some(Duration::from_secs(4)));
+    let addr = resolve_proxy_addr(ep.host, ep.port)?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(2500)).map_err(|e| e.to_string())?;
+    let _ = s.set_nodelay(true);
+    let _ = s.set_read_timeout(Some(Duration::from_millis(2500)));
+    let _ = s.set_write_timeout(Some(Duration::from_millis(2500)));
 
     let has_auth = ep.user.is_some() && ep.pass.is_some();
     s.write_all(if has_auth { &[5, 2, 0, 2] } else { &[5, 1, 0] }).map_err(|e| e.to_string())?;
@@ -109,9 +121,11 @@ fn connect_socks5(ep: &ProxyEndpoint<'_>, dst_host: &str, dst_port: u16) -> Resu
 }
 
 fn connect_http(ep: &ProxyEndpoint<'_>, dst_host: &str, dst_port: u16) -> Result<TcpStream, String> {
-    let addr = (ep.host, ep.port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("Proxy resolve failed")?;
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(4)).map_err(|e| e.to_string())?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(4))); let _ = s.set_write_timeout(Some(Duration::from_secs(4)));
+    let addr = resolve_proxy_addr(ep.host, ep.port)?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(2500)).map_err(|e| e.to_string())?;
+    let _ = s.set_nodelay(true);
+    let _ = s.set_read_timeout(Some(Duration::from_millis(2500)));
+    let _ = s.set_write_timeout(Some(Duration::from_millis(2500)));
     let mut req = format!("CONNECT {dst_host}:{dst_port} HTTP/1.1\r\nHost: {dst_host}:{dst_port}\r\n");
     if let (Some(u), Some(p)) = (ep.user, ep.pass) {
         let tok = b64_encode(format!("{u}:{p}").as_bytes());

@@ -85,12 +85,8 @@ fn run_watchdog(pid: u32, event_name: &str) {
     let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
     let _ = unsafe { CloseHandle(ev_h) };
     let _ = unsafe { CloseHandle(proc_h) };
-    if wait != WAIT_OBJECT_0 && let Ok(adapters) = netshift::platform::windows::inspect::list_adapters_with_luids() {
-        for a in adapters {
-            if a.state.dns4.iter().any(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53) {
-                let _ = netshift::platform::windows::apply::reset_adapter(&a.state.name, false, true);
-            }
-        }
+    if wait != WAIT_OBJECT_0 {
+        netshift::platform::windows::apply::reset_dangling_local_dns(None);
     }
 }
 

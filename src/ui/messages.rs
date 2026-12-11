@@ -40,6 +40,7 @@ pub enum ContextMenuTarget {
     Host(HostDraftField),
     Search,
     LocalDnsIp,
+    PoisonIps,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -100,11 +101,11 @@ pub enum Message {
     RunBenchmark, BenchmarkFinished(Vec<(String, Option<u32>)>), ToggleSortByPing, ImportGlobalPresets,
     SetTheme(ThemePreset), SetUiScale(f32), ToggleAutoCheckUpdates(bool),
     SetBackgroundMode(BackgroundMode), SetLocalDnsIp(String),
-    ToggleGuiAutostart(bool), ToggleServiceAutostart(bool),
+    ToggleStartWithWindows(bool), SetPoisonIps(String), AddFilterIpPreset,
     ServiceInstallStart, ServiceStopRemove, ServiceActionDone(Result<String, String>),
     CheckForUpdates, UpdateCheckFinished(Result<Option<ReleaseInfo>, String>), UpdateInstalled(Result<(), String>),
     OpenRepoLink, RelaunchAsAdmin,
-    CursorMoved(iced::Point), LeftClickAt(iced::Point), CloseSuggestions, OpenContextMenu(ContextMenuTarget), CloseContextMenu,
+    LeftClickAt(iced::Point), CloseSuggestions, OpenContextMenu(ContextMenuTarget), CloseContextMenu,
     ContextPaste, ContextPasteReady(ContextMenuTarget, Option<String>), ContextCopy, ContextClear,
     TrayEvent(TrayCommand), WindowCloseRequested(iced::window::Id),
 }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use iced::widget::{Stack, button, column, container, row, space, text, text_editor};
 use iced::{Alignment, Element, Length, Point, Size, Subscription, Task, Theme, window};
@@ -33,11 +33,11 @@ pub struct NetShiftApp {
     active_tab: ActiveTab, search: String, mode_filter: ModeFilter, editor: Option<ProfileEditorState>,
     host_draft: HostRuleDraft, engine: Arc<Mutex<Option<LocalDnsServer>>>, engine_telemetry: EngineTelemetry,
     bulk_mode: bool, bulk_content: text_editor::Content, active_local_adapter: Option<String>,
-    show_live_log: bool, log_paused: bool, log_filter: LogFilter, log_search: String, watchdog: Arc<Mutex<Option<usize>>>,
+    show_live_log: bool, log_paused: bool, log_filter: LogFilter, log_search: String, poison_ips_text: String, watchdog: Arc<Mutex<Option<usize>>>,
     undo_snapshot: Option<AdapterSnapshot>, pending_rollback: Option<(AdapterSnapshot, u64)>, pending_confirm: Option<ConfirmAction>,
     toast: Option<(u64, ToastKind, String)>, toast_seq: u64, latencies: HashMap<String, Option<u32>>,
     benching: bool, sort_by_ping: bool, update_status: UpdateStatus, last_auto_ssid: Option<String>,
-    trimmed_once: bool, busy: bool, cursor_pos: Point, context_menu: Option<(ContextMenuTarget, Point)>,
+    trimmed_once: bool, busy: bool, context_menu: Option<(ContextMenuTarget, Point)>,
     suggest_anchor: Point,
     autostart_mode: bool,
 }
@@ -45,6 +45,11 @@ pub struct NetShiftApp {
 fn window_size_for(scale: f32) -> Size { Size::new((980.0 * scale).round(), (680.0 * scale).round()) }
 
 static AUTOSTART_FLAG: AtomicBool = AtomicBool::new(false);
+static CURSOR_XY: (AtomicU32, AtomicU32) = (AtomicU32::new(0), AtomicU32::new(0));
+
+fn current_cursor() -> Point {
+    Point::new(f32::from_bits(CURSOR_XY.0.load(Ordering::Relaxed)), f32::from_bits(CURSOR_XY.1.load(Ordering::Relaxed)))
+}
 
 pub fn run_gui() -> iced::Result {
     AUTOSTART_FLAG.store(false, Ordering::Relaxed);
@@ -59,13 +64,7 @@ pub fn run_gui_autostart() -> iced::Result {
 fn launch_gui() -> iced::Result {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Ok(adapters) = crate::platform::windows::inspect::list_adapters_with_luids() {
-            for a in adapters {
-                if a.state.dns4.iter().any(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53) {
-                    let _ = crate::platform::windows::apply::reset_adapter(&a.state.name, false, true);
-                }
-            }
-        }
+        crate::platform::windows::apply::reset_dangling_local_dns(None);
         prev_hook(info);
     }));
     let init_scale = load_store(&default_config_path()).map_or(1.08, |s| s.settings.ui_scale);
@@ -84,14 +83,15 @@ impl NetShiftApp {
         let auto_upd = store.settings.auto_check_updates;
         let engine = Arc::new(Mutex::new(None));
         let engine_telemetry = refresh_telemetry(&store, &engine, false);
+        let poison_ips_text = store.settings.poison_ips.join(", ");
         let mut app = Self {
-            config_path, store, editor: None, host_draft: HostRuleDraft::default(), bulk_mode: false, bulk_content: text_editor::Content::new(), show_live_log: false, log_paused: false, log_filter: LogFilter::All, log_search: String::new(), active_local_adapter: None, engine, watchdog: Arc::new(Mutex::new(None)), engine_telemetry,
+            config_path, store, editor: None, host_draft: HostRuleDraft::default(), bulk_mode: false, bulk_content: text_editor::Content::new(), show_live_log: false, log_paused: false, log_filter: LogFilter::All, log_search: String::new(), poison_ips_text, active_local_adapter: None, engine, watchdog: Arc::new(Mutex::new(None)), engine_telemetry,
             snapshot: NetworkSnapshotData { elevated: false, is_win11: false, default_adapter: None, adapters: Vec::new(), default_metric_adapter: None, current_ssid: None },
             inspected: AdapterChoice::Auto(None), active_tab: ActiveTab::Profiles, search: String::new(), mode_filter: ModeFilter::All,
             undo_snapshot: None, pending_rollback: None, pending_confirm: None, toast: None, toast_seq: 0,
             latencies: HashMap::new(), benching: false, sort_by_ping: false,
             update_status: if auto_upd { UpdateStatus::Checking } else { UpdateStatus::Idle },
-            last_auto_ssid: None, trimmed_once: false, busy: false, cursor_pos: Point::ORIGIN, suggest_anchor: Point::ORIGIN, autostart_mode: AUTOSTART_FLAG.load(Ordering::Relaxed), context_menu: None,
+            last_auto_ssid: None, trimmed_once: false, busy: false, suggest_anchor: Point::ORIGIN, autostart_mode: AUTOSTART_FLAG.load(Ordering::Relaxed), context_menu: None,
         };
         let mut tasks = vec![Self::refresh_task()];
         if auto_upd { tasks.push(check_update_task()); }
@@ -108,7 +108,11 @@ impl NetShiftApp {
             Subscription::run(monitor_stream), Subscription::run(tray_stream), Subscription::run(engine_stats_stream),
             window::close_requests().map(Message::WindowCloseRequested),
             iced::event::listen_with(|ev, _, _| match ev {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::CursorMoved(position)),
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    CURSOR_XY.0.store(position.x.to_bits(), Ordering::Relaxed);
+                    CURSOR_XY.1.store(position.y.to_bits(), Ordering::Relaxed);
+                    None
+                }
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => Some(Message::LeftClickAt(Point::ORIGIN)),
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), .. }) => Some(Message::CloseSuggestions),
                 _ => None,
@@ -206,11 +210,11 @@ impl NetShiftApp {
                     apply_profile_task(ApplyProfileParams {
                         profile: p, target, active_refs: refs, default_adapter: self.snapshot.default_adapter.as_deref(),
                         prev, system_dns_fallback: sys_fallback, rollback_secs: self.store.settings.rollback_confirm_secs,
-                        host_rules: self.store.host_rules.clone(), local_ip,
+                        host_rules: self.store.host_rules.clone(), poison_ips: self.store.settings.poison_ips.clone(), local_ip,
                         engine: self.engine.clone(),
                     }, self.watchdog.clone())
                 };
-                self.store.active_local_profile = needs_local.then_some(name); self.store.active_local_adapter = needs_local.then_some(target_copy.clone());
+                if let Some(fb) = sys_fallback { self.store.last_system_dns = Some(fb); } self.store.active_local_profile = needs_local.then_some(name); self.store.active_local_adapter = needs_local.then_some(target_copy.clone());
                 self.active_local_adapter = needs_local.then_some(target_copy);
                 let save_t = self.persist_store();
                 self.busy = true;
@@ -256,8 +260,8 @@ impl NetShiftApp {
             Message::OpenNewEditor => self.editor = Some(ProfileEditorState::empty(self.snapshot.default_adapter.clone())),
             Message::OpenEditEditor(n) => { if let Some(p) = self.store.profiles.iter().find(|x| x.name == n) { self.editor = Some(ProfileEditorState::from_profile(p, self.snapshot.default_adapter.clone())); } }
             Message::CloseEditor => self.editor = None,
-            Message::EditorChanged(f, v) => { if let Some(ed) = &mut self.editor { if ed.focused_field != Some(f) { self.suggest_anchor = self.cursor_pos; } ed.set_value(f, v); ed.focused_field = Some(f); } }
-            Message::EditorFocus(f) => { if let Some(ed) = &mut self.editor { self.suggest_anchor = self.cursor_pos; ed.focused_field = if ed.focused_field == Some(f) { None } else { Some(f) }; } }
+            Message::EditorChanged(f, v) => { if let Some(ed) = &mut self.editor { if ed.focused_field != Some(f) { self.suggest_anchor = current_cursor(); } ed.set_value(f, v); ed.focused_field = Some(f); } }
+            Message::EditorFocus(f) => { if let Some(ed) = &mut self.editor { self.suggest_anchor = current_cursor(); ed.focused_field = if ed.focused_field == Some(f) { None } else { Some(f) }; } }
             Message::EditorTargetChanged(t) => { if let Some(ed) = &mut self.editor { ed.target = t; } }
             Message::EditorModeChanged(m) => { if let Some(ed) = &mut self.editor { ed.mode = m; } }
             Message::EditorNewDnsKind(k) => { if let Some(ed) = &mut self.editor { ed.new_dns_kind = k; ed.new_dns_secondary.clear(); } }
@@ -351,11 +355,43 @@ impl NetShiftApp {
             Message::SetTheme(t) => { self.store.settings.theme = t; return self.persist_store(); }
             Message::SetUiScale(s) => { self.store.settings.ui_scale = s; let sz = window_size_for(s); return Task::batch([self.persist_store(), window::latest().then(move |opt| opt.map_or_else(Task::none, move |id| window::resize(id, sz)))]); }
             Message::ToggleAutoCheckUpdates(v) => { self.store.settings.auto_check_updates = v; return self.persist_store(); }
-            Message::SetBackgroundMode(m) => { self.store.settings.background_mode = m; return self.persist_store(); }
+            Message::SetBackgroundMode(m) => {
+                self.store.settings.background_mode = m;
+                if self.store.settings.start_with_windows {
+                    let _ = extras::set_gui_autostart(m == BackgroundMode::TrayWhenEngineActive);
+                    let _ = service::set_service_autostart(m == BackgroundMode::WindowsService);
+                }
+                return self.persist_store();
+            }
             Message::SetLocalDnsIp(ip) => { self.store.settings.local_dns_ip = ip; return self.persist_store(); }
-            Message::ToggleGuiAutostart(v) => match extras::set_gui_autostart(v) { Ok(()) => { self.store.settings.start_gui_with_windows = v; return self.persist_store(); } Err(e) => return self.show_toast(ToastKind::Error, e.to_string()) },
-            Message::ToggleServiceAutostart(v) => match service::set_service_autostart(v) { Ok(()) => { self.store.settings.start_service_with_windows = v; return self.persist_store(); } Err(e) => return self.show_toast(ToastKind::Error, e.to_string()) },
-            Message::ServiceInstallStart => { let auto = self.store.settings.start_service_with_windows; return handoff_to_service(&self.engine, &self.watchdog, auto); }
+            Message::SetPoisonIps(raw) => {
+                self.poison_ips_text = raw.clone();
+                self.store.settings.poison_ips = raw.split([',', ' ', ';']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                sync_engine_rules(&self.store, &self.engine);
+                return self.persist_store();
+            }
+            Message::AddFilterIpPreset => {
+                for ip in ["10.10.34.34", "10.10.34.35", "10.10.34.36"] {
+                    if !self.store.settings.poison_ips.iter().any(|x| x == ip) { self.store.settings.poison_ips.push(ip.into()); }
+                }
+                self.poison_ips_text = self.store.settings.poison_ips.join(", ");
+                sync_engine_rules(&self.store, &self.engine);
+                return Task::batch([self.persist_store(), self.show_toast(ToastKind::Info, "Added filter detection IPs")]);
+            }
+            Message::ToggleStartWithWindows(v) => {
+                let res = match self.store.settings.background_mode {
+                    BackgroundMode::TrayWhenEngineActive => { let _ = service::set_service_autostart(false); extras::set_gui_autostart(v) }
+                    BackgroundMode::WindowsService => { let _ = extras::set_gui_autostart(false); service::set_service_autostart(v) }
+                };
+                match res {
+                    Ok(()) => { self.store.settings.start_with_windows = v; return self.persist_store(); }
+                    Err(e) => return self.show_toast(ToastKind::Error, e.to_string()),
+                }
+            }
+            Message::ServiceInstallStart => {
+                let auto = self.store.settings.start_with_windows && self.store.settings.background_mode == BackgroundMode::WindowsService;
+                return handoff_to_service(&self.engine, &self.watchdog, auto);
+            }
             Message::ServiceStopRemove => return run_service_bg(|| service::stop_and_uninstall().map(|()| "Windows Service removed".into()).map_err(|e| e.to_string())),
             Message::ServiceActionDone(Ok(m)) => { self.engine_telemetry = refresh_telemetry(&self.store, &self.engine, self.show_live_log && !self.log_paused); return self.show_toast(ToastKind::Success, m); }
             Message::ServiceActionDone(Err(e)) => return self.show_toast(ToastKind::Error, e),
@@ -367,22 +403,29 @@ impl NetShiftApp {
             Message::UpdateInstalled(Err(e)) => { self.update_status = UpdateStatus::Error(e.clone()); return self.show_toast(ToastKind::Error, e); }
             Message::OpenRepoLink => { if let Err(e) = extras::open_url(REPO_URL) { return self.show_toast(ToastKind::Error, e.to_string()); } }
             Message::RelaunchAsAdmin => match extras::relaunch_as_admin() { Ok(()) => return iced::exit(), Err(e) => return self.show_toast(ToastKind::Error, e.to_string()) },
-            Message::CursorMoved(p) => self.cursor_pos = p,
             Message::LeftClickAt(_) => {
                 if let Some(ed) = &mut self.editor && ed.focused_field.is_some() {
                     let o = suggest_box_origin(self.suggest_anchor, self.store.settings.ui_scale);
-                    let p = self.cursor_pos;
+                    let p = current_cursor();
                     if !(p.x >= o.x && p.x <= o.x + 260.0 && p.y >= o.y && p.y <= o.y + 210.0) { ed.focused_field = None; }
                 }
             }
             Message::CloseSuggestions => { if let Some(ed) = &mut self.editor { ed.focused_field = None; } }
-            Message::OpenContextMenu(tgt) => self.context_menu = Some((tgt, self.cursor_pos)),
+            Message::OpenContextMenu(tgt) => self.context_menu = Some((tgt, current_cursor())),
             Message::CloseContextMenu => self.context_menu = None,
             Message::ContextPaste => { if let Some((tgt, _)) = self.context_menu.take() { return iced::clipboard::read().map(move |opt| Message::ContextPasteReady(tgt, opt)); } }
-            Message::ContextPasteReady(tgt, Some(txt)) => { set_target_text(tgt, txt, &mut self.editor, &mut self.host_draft, &mut self.search, &mut self.store.settings.local_dns_ip); }
+            Message::ContextPasteReady(tgt, Some(txt)) => {
+                set_target_text(tgt, txt, &mut self.editor, &mut self.host_draft, &mut self.search, &mut self.store.settings.local_dns_ip, &mut self.poison_ips_text);
+                if tgt == ContextMenuTarget::PoisonIps { return self.update(Message::SetPoisonIps(self.poison_ips_text.clone())); }
+            }
             Message::ContextPasteReady(_, None) => {}
-            Message::ContextCopy => { if let Some((tgt, _)) = self.context_menu.take() { let val = get_target_text(tgt, self.editor.as_ref(), &self.host_draft, &self.search, &self.store.settings.local_dns_ip); return iced::clipboard::write(val); } }
-            Message::ContextClear => { if let Some((tgt, _)) = self.context_menu.take() { set_target_text(tgt, String::new(), &mut self.editor, &mut self.host_draft, &mut self.search, &mut self.store.settings.local_dns_ip); } }
+            Message::ContextCopy => { if let Some((tgt, _)) = self.context_menu.take() { let val = get_target_text(tgt, self.editor.as_ref(), &self.host_draft, &self.search, &self.store.settings.local_dns_ip, &self.poison_ips_text); return iced::clipboard::write(val); } }
+            Message::ContextClear => {
+                if let Some((tgt, _)) = self.context_menu.take() {
+                    set_target_text(tgt, String::new(), &mut self.editor, &mut self.host_draft, &mut self.search, &mut self.store.settings.local_dns_ip, &mut self.poison_ips_text);
+                    if tgt == ContextMenuTarget::PoisonIps { return self.update(Message::SetPoisonIps(String::new())); }
+                }
+            }
             Message::TrayEvent(TrayCommand::ShowWindow) => return window::latest().then(|id| id.map_or_else(Task::none, |w| Task::batch([window::set_mode(w, window::Mode::Windowed), window::gain_focus(w)]))),
             Message::TrayEvent(TrayCommand::ResetActive) => return self.update(Message::QuickResetDhcp),
             Message::TrayEvent(TrayCommand::Quit) => {
@@ -424,7 +467,7 @@ impl NetShiftApp {
         let body = match self.active_tab {
             ActiveTab::Profiles => view_profiles(ProfilesViewProps { preset, profiles: &self.store.profiles, active_names: &active_names, search: &self.search, filter: self.mode_filter, editor: self.editor.as_ref(), adapter_names: &adapter_names, default_active: self.snapshot.default_adapter.clone(), latencies: &self.latencies, benching: self.benching, sort_by_ping: self.sort_by_ping, busy: self.busy, is_win11: self.snapshot.is_win11 }),
             ActiveTab::Hosts => view_hosts(HostsViewProps { preset, rules: &self.store.host_rules, draft: &self.host_draft, engine: &self.engine_telemetry, bulk_mode: self.bulk_mode, bulk_content: &self.bulk_content, show_live_log: self.show_live_log, log_paused: self.log_paused, log_filter: self.log_filter, log_search: &self.log_search }),
-            ActiveTab::Settings => view_settings(SettingsViewProps { settings: &self.store.settings, engine: &self.engine_telemetry, update_status: &self.update_status }),
+            ActiveTab::Settings => view_settings(SettingsViewProps { settings: &self.store.settings, poison_ips_text: &self.poison_ips_text, engine: &self.engine_telemetry, update_status: &self.update_status }),
         };
 
         let base: Element<'_, Message> = row![side, container(content.push(body)).padding(16).width(Length::Fill).height(Length::Fill)].into();

@@ -9,6 +9,7 @@ use super::theme::{BtnTone, btn_style, input_style, pick_style, tokens};
 
 pub struct SettingsViewProps<'a> {
     pub settings: &'a AppSettings,
+    pub poison_ips_text: &'a str,
     pub engine: &'a EngineTelemetry,
     pub update_status: &'a UpdateStatus,
 }
@@ -64,8 +65,15 @@ pub fn view_settings<'a>(props: SettingsViewProps<'a>) -> Element<'a, Message> {
             text("(avoids 127.0.0.1 VPN conflicts)").size(12).color(t.text_dim),
         ].spacing(8).align_y(Alignment::Center),
         svc_btns,
-        checkbox(props.settings.start_gui_with_windows).label("Start NetShift GUI with Windows (Task Scheduler)").on_toggle(Message::ToggleGuiAutostart).text_size(13),
-        checkbox(props.settings.start_service_with_windows).label("Start Local DNS Service automatically with Windows").on_toggle(Message::ToggleServiceAutostart).text_size(13),
+        row![
+            text("Poison / Filter IPs:").size(13).color(t.text_muted).width(Length::Fixed(130.0)),
+            ctx_input(text_input("10.10.34.34, 10.10.34.35, 10.10.34.36", props.poison_ips_text).on_input(Message::SetPoisonIps).size(12).padding([6, 10]).style(input_style(preset, true)).width(Length::Fill), ContextMenuTarget::PoisonIps),
+            button(text("+ Filter Preset").size(12)).padding([6, 10]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::AddFilterIpPreset),
+        ].spacing(8).align_y(Alignment::Center),
+        checkbox(props.settings.start_with_windows).label(match props.settings.background_mode {
+            BackgroundMode::TrayWhenEngineActive => "Start NetShift with Windows (Task Scheduler)",
+            BackgroundMode::WindowsService => "Start Local DNS Service automatically with Windows",
+        }).on_toggle(Message::ToggleStartWithWindows).text_size(13),
     ].spacing(9));
 
     let (upd_text, upd_btn) = match props.update_status {

@@ -160,6 +160,18 @@ pub fn apply_local_dns_redirect(target_adapter: &str, local_v4: Ipv4Addr, local_
     apply_dns(target_adapter, DnsPair { primary: Some(local_v4), secondary: None }, DnsPair { primary: local_v6, secondary: None })
 }
 
+pub fn reset_dangling_local_dns(recorded_adapter: Option<&str>) {
+    if let Ok(adapters) = list_adapters_with_luids() {
+        for adp in adapters {
+            let has_local = adp.state.dns4.iter().any(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53);
+            let is_rec = recorded_adapter.is_some_and(|n| n.eq_ignore_ascii_case(&adp.state.name));
+            if has_local || is_rec {
+                let _ = reset_adapter(&adp.state.name, false, true);
+            }
+        }
+    }
+}
+
 pub fn reset_adapter(target_adapter: &str, reset_ip: bool, reset_dns: bool) -> Result<(), PlatformError> {
     let info = find_adapter(target_adapter)?;
     let guid = parse_guid(&info.guid).ok_or_else(|| PlatformError::AdapterNotFound(target_adapter.into()))?;

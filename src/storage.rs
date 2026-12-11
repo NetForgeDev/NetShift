@@ -100,10 +100,11 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     pub background_mode: BackgroundMode,
-    pub start_gui_with_windows: bool,
-    pub start_service_with_windows: bool,
+    pub start_with_windows: bool,
     #[serde(default = "default_local_ip")]
     pub local_dns_ip: String,
+    #[serde(default)]
+    pub poison_ips: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -114,9 +115,9 @@ impl Default for AppSettings {
             ui_scale: default_scale(),
             auto_check_updates: true,
             background_mode: BackgroundMode::TrayWhenEngineActive,
-            start_gui_with_windows: false,
-            start_service_with_windows: false,
+            start_with_windows: false,
             local_dns_ip: default_local_ip(),
+            poison_ips: Vec::new(),
         }
     }
 }
@@ -128,6 +129,7 @@ pub struct ProfileStore {
     pub host_rules: Vec<HostRule>,
     pub active_local_profile: Option<String>,
     pub active_local_adapter: Option<String>,
+    pub last_system_dns: Option<std::net::IpAddr>,
     pub settings: AppSettings,
     pub learned: LearnedHistory,
 }
@@ -176,6 +178,13 @@ pub fn load_store(path: &Path) -> Result<ProfileStore, StorageError> {
 }
 
 fn migrate_legacy_json(root: &mut serde_json::Value) {
+    if let Some(st) = root.get_mut("settings").and_then(|s| s.as_object_mut()) {
+        let gui = st.remove("start_gui_with_windows").and_then(|v| v.as_bool()).unwrap_or(false);
+        let svc = st.remove("start_service_with_windows").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !st.contains_key("start_with_windows") {
+            st.insert("start_with_windows".into(), serde_json::Value::Bool(gui || svc));
+        }
+    }
     let Some(arr) = root.get_mut("profiles").and_then(|p| p.as_array_mut()) else { return; };
     for prof in arr {
         let Some(obj) = prof.as_object_mut() else { continue; };

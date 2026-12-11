@@ -147,3 +147,18 @@ fn encrypted_dns_chain_validation() {
     p.dns_list.push(DnsEndpoint { enabled: true, kind: DnsEndpointKind::DoQ, target: "dns.adguard-dns.com:853".into(), secondary: String::new() });
     assert!(p.must_use_local_engine(true));
 }
+
+#[test]
+fn legacy_config_migrates_without_duplicate_field_error() {
+    let tmp = std::env::temp_dir().join("netshift_legacy_migration_test.json");
+    let raw = r#"{
+        "profiles": [{"name":"Legacy","mode":"dns_only","dns4":{"primary":"1.1.1.1"}}],
+        "settings": {"start_gui_with_windows": false, "start_service_with_windows": true}
+    }"#;
+    std::fs::write(&tmp, raw).unwrap();
+    let loaded = netshift::storage::load_store(&tmp).unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    assert!(loaded.settings.start_with_windows);
+    assert_eq!(loaded.profiles.len(), 1);
+    assert_eq!(loaded.profiles[0].dns_list.len(), 1);
+}
