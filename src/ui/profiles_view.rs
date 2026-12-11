@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text, text_input};
+use iced::widget::{button, checkbox, column, container, mouse_area, pick_list, row, scrollable, space, text, text_input};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::domain::matcher::{AdapterKind, classify_adapter};
@@ -151,14 +151,20 @@ fn view_editor<'a>(preset: ThemePreset, ed: &'a ProfileEditorState, adapter_name
 
     let mut dns_rows = ed.dns_list.iter().enumerate().fold(column![].spacing(4), |col, (i, ep)| {
         let lbl = if ep.secondary.is_empty() { ep.target.clone() } else { format!("{} ({})", ep.target, ep.secondary) };
-        col.push(row![
+        let active_drag = ed.dragging_dns_idx == Some(i) || ed.editing_dns_idx == Some(i);
+        let item_row = container(row![
+            button(text("☰").size(12)).padding([2, 6]).style(btn_style(preset, BtnTone::Chip(active_drag))).on_press(Message::EditorDragStart(i)),
             checkbox(ep.enabled).on_toggle(move |v| Message::EditorToggleDns(i, v)),
             badge(ep.kind.tag(), if ep.kind == DnsEndpointKind::Plain { t.text_muted } else { t.accent }),
             text(lbl).size(12).color(if ep.enabled { t.text_primary } else { t.text_dim }).width(Length::Fill),
-            button(text("↑").size(11)).padding([2, 7]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::EditorMoveDns(i, true)),
-            button(text("↓").size(11)).padding([2, 7]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::EditorMoveDns(i, false)),
+            button(text("Edit").size(11)).padding([2, 8]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::EditorEditDns(i)),
             button(text("✕").size(11)).padding([2, 7]).style(btn_style(preset, BtnTone::GhostDanger)).on_press(Message::EditorRemoveDns(i)),
-        ].spacing(6).align_y(Alignment::Center))
+        ].spacing(6).align_y(Alignment::Center)).padding([3, 6]).style(card_style(preset, active_drag));
+        col.push(
+            mouse_area(item_row)
+                .on_enter(Message::EditorDragHover(i))
+                .on_release(Message::EditorDragEnd),
+        )
     });
     if ed.dns_list.is_empty() { dns_rows = dns_rows.push(text("No DNS endpoints added yet. Add below or click a Quick Add preset.").size(12).color(t.text_dim)); }
 
@@ -175,12 +181,18 @@ fn view_editor<'a>(preset: ThemePreset, ed: &'a ProfileEditorState, adapter_name
             text("DNS Chain (Ordered Failover)").size(13).color(t.text_primary),
             preset_chips,
             dns_rows,
-            row![
-                column![text("Type").size(12).color(t.text_muted), pick_list(kinds, Some(DnsKindOption(ed.new_dns_kind)), |k| Message::EditorNewDnsKind(k.0)).width(Length::Fixed(140.0)).padding([6, 8]).text_size(12).style(pick_style(preset))].spacing(3),
-                editor_input(ed, tgt_lbl, tgt_ph, EditorField::NewDnsTarget, true, preset),
-                editor_input(ed, sec_lbl, sec_ph, EditorField::NewDnsSecondary, sec_en, preset),
-                column![text(" ").size(12), button(text("+ Add").size(12)).padding([6, 12]).style(btn_style(preset, BtnTone::Primary)).on_press(Message::EditorAddDns)].spacing(3),
-            ].spacing(6).align_y(Alignment::End),
+            {
+                let mut add_row = row![
+                    column![text("Type").size(12).color(t.text_muted), pick_list(kinds, Some(DnsKindOption(ed.new_dns_kind)), |k| Message::EditorNewDnsKind(k.0)).width(Length::Fixed(140.0)).padding([6, 8]).text_size(12).style(pick_style(preset))].spacing(3),
+                    editor_input(ed, tgt_lbl, tgt_ph, EditorField::NewDnsTarget, true, preset),
+                    editor_input(ed, sec_lbl, sec_ph, EditorField::NewDnsSecondary, sec_en, preset),
+                    column![text(" ").size(12), button(text(if ed.editing_dns_idx.is_some() { "Update" } else { "+ Add" }).size(12)).padding([6, 12]).style(btn_style(preset, BtnTone::Primary)).on_press(Message::EditorAddDns)].spacing(3),
+                ].spacing(6).align_y(Alignment::End);
+                if ed.editing_dns_idx.is_some() {
+                    add_row = add_row.push(column![text(" ").size(12), button(text("Cancel").size(12)).padding([6, 10]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::EditorCancelDnsEdit)].spacing(3));
+                }
+                add_row
+            },
             checkbox(ed.use_local_engine || must_local).label(if must_local { "Local DNS & Hosts Engine required (mixed/encrypted/failover DNS)" } else { "Route through Local DNS & Hosts Engine (enables Hosts rules)" }).on_toggle_maybe((!must_local).then_some(Message::EditorLocalEngineToggled)).text_size(12),
         ].spacing(6)),
         card(column![

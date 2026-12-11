@@ -50,6 +50,8 @@ pub struct ProfileEditorState {
     pub new_dns_kind: DnsEndpointKind,
     pub new_dns_target: String,
     pub new_dns_secondary: String,
+    pub editing_dns_idx: Option<usize>,
+    pub dragging_dns_idx: Option<usize>,
     pub use_local_engine: bool,
     pub trigger_kind: TriggerKind,
     pub trigger_target: String,
@@ -62,7 +64,7 @@ impl ProfileEditorState {
             original_name: None, name: String::new(), target: AdapterChoice::Auto(default_active),
             mode: ProfileMode::DnsOnly, ip4: String::new(), mask4: String::new(), gw4: String::new(),
             ip6: String::new(), prefix6: String::new(), gw6: String::new(), dns_list: Vec::new(),
-            new_dns_kind: DnsEndpointKind::Plain, new_dns_target: String::new(), new_dns_secondary: String::new(),
+            new_dns_kind: DnsEndpointKind::Plain, new_dns_target: String::new(), new_dns_secondary: String::new(), editing_dns_idx: None, dragging_dns_idx: None,
             use_local_engine: false, trigger_kind: TriggerKind::Manual, trigger_target: String::new(), focused_field: None,
         }
     }
@@ -90,17 +92,40 @@ impl ProfileEditorState {
     }
 
     pub fn add_dns_entry(&mut self) -> Result<(), String> {
-        let ep = DnsEndpoint { enabled: true, kind: self.new_dns_kind, target: self.new_dns_target.trim().into(), secondary: self.new_dns_secondary.trim().into() };
+        let enabled = self.editing_dns_idx.and_then(|i| self.dns_list.get(i)).is_none_or(|e| e.enabled);
+        let ep = DnsEndpoint { enabled, kind: self.new_dns_kind, target: self.new_dns_target.trim().into(), secondary: self.new_dns_secondary.trim().into() };
         ep.validate()?;
-        self.dns_list.push(ep);
+        if let Some(idx) = self.editing_dns_idx.take() && idx < self.dns_list.len() {
+            self.dns_list[idx] = ep;
+        } else {
+            self.dns_list.push(ep);
+        }
         self.new_dns_target.clear();
         self.new_dns_secondary.clear();
         Ok(())
     }
 
-    pub fn move_dns(&mut self, idx: usize, up: bool) {
-        if up && idx > 0 && idx < self.dns_list.len() { self.dns_list.swap(idx, idx - 1); }
-        else if !up && idx + 1 < self.dns_list.len() { self.dns_list.swap(idx, idx + 1); }
+    pub fn edit_dns(&mut self, idx: usize) {
+        if let Some(ep) = self.dns_list.get(idx) {
+            self.new_dns_kind = ep.kind;
+            self.new_dns_target = ep.target.clone();
+            self.new_dns_secondary = ep.secondary.clone();
+            self.editing_dns_idx = Some(idx);
+        }
+    }
+
+    pub fn cancel_dns_edit(&mut self) {
+        self.editing_dns_idx = None;
+        self.new_dns_target.clear();
+        self.new_dns_secondary.clear();
+    }
+
+    pub fn drag_hover(&mut self, idx: usize) {
+        if let Some(from) = self.dragging_dns_idx && from != idx && from < self.dns_list.len() && idx < self.dns_list.len() {
+            self.dns_list.swap(from, idx);
+            self.dragging_dns_idx = Some(idx);
+            if self.editing_dns_idx == Some(from) { self.editing_dns_idx = Some(idx); }
+        }
     }
 
     pub fn is_field_valid(&self, field: EditorField) -> bool {
@@ -146,7 +171,11 @@ impl ProfileEditorState {
         if !self.new_dns_target.trim().is_empty() {
             let pending = DnsEndpoint { enabled: true, kind: self.new_dns_kind, target: self.new_dns_target.trim().into(), secondary: self.new_dns_secondary.trim().into() };
             pending.validate()?;
-            dns_list.push(pending);
+            if let Some(idx) = self.editing_dns_idx && idx < dns_list.len() {
+                dns_list[idx] = pending;
+            } else {
+                dns_list.push(pending);
+            }
         }
         let auto_trigger = match self.trigger_kind {
             TriggerKind::Manual => AutoTrigger::Manual,

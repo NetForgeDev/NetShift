@@ -19,6 +19,9 @@ pub enum HostAction {
         proxy_url: String,
         upstream: String,
     },
+    TunnelProxy {
+        proxy_url: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +31,8 @@ pub struct HostRule {
     pub action: HostAction,
     pub enabled: bool,
     pub note: String,
+    #[serde(default)]
+    pub app: String,
 }
 
 impl Default for HostRule {
@@ -37,6 +42,7 @@ impl Default for HostRule {
             action: HostAction::StaticIps { ipv4: Vec::new(), ipv6: Vec::new() },
             enabled: true,
             note: String::new(),
+            app: String::new(),
         }
     }
 }
@@ -72,14 +78,31 @@ pub fn match_domain_specificity(pattern: &str, domain: &str) -> Option<u8> {
     None
 }
 
-pub fn find_matching_rule<'a>(rules: &'a [HostRule], qname: &str) -> Option<&'a HostRule> {
+pub fn app_matches(rule_app: &str, proc_name: Option<&str>) -> bool {
+    let ra = rule_app.trim().to_ascii_lowercase();
+    if ra.is_empty() || ra == "*" { return true; }
+    proc_name.is_some_and(|p| {
+        let pl = p.to_ascii_lowercase();
+        pl == ra || pl.trim_end_matches(".exe") == ra.trim_end_matches(".exe")
+    })
+}
+
+pub fn find_matching_rule_for_app<'a>(rules: &'a [HostRule], qname: &str, proc_name: Option<&str>) -> Option<&'a HostRule> {
     rules
         .iter()
         .enumerate()
-        .filter(|(_, r)| r.enabled)
-        .filter_map(|(idx, r)| match_domain_specificity(&r.pattern, qname).map(|score| (score, Reverse(idx), r)))
+        .filter(|(_, r)| r.enabled && app_matches(&r.app, proc_name))
+        .filter_map(|(idx, r)| {
+            let dom_score = if r.pattern.trim() == "*" { Some(0) } else { match_domain_specificity(&r.pattern, qname) }?;
+            let app_bonus = u8::from(!r.app.trim().is_empty() && r.app.trim() != "*");
+            Some((dom_score * 2 + app_bonus, Reverse(idx), r))
+        })
         .max_by_key(|(score, rev_idx, _)| (*score, *rev_idx))
         .map(|(_, _, rule)| rule)
+}
+
+pub fn find_matching_rule<'a>(rules: &'a [HostRule], qname: &str) -> Option<&'a HostRule> {
+    find_matching_rule_for_app(rules, qname, None)
 }
 
 pub fn parse_hosts_import(raw: &str) -> Vec<HostRule> {
@@ -101,7 +124,7 @@ pub fn parse_hosts_import(raw: &str) -> Vec<HostRule> {
                 IpAddr::V4(v4) => HostAction::StaticIps { ipv4: vec![v4], ipv6: Vec::new() },
                 IpAddr::V6(v6) => HostAction::StaticIps { ipv4: Vec::new(), ipv6: vec![v6] },
             };
-            out.push(HostRule { pattern: pat, action, enabled: true, note: "Imported".into() });
+            out.push(HostRule { pattern: pat, action, enabled: true, note: "Imported".into(), app: String::new() });
         }
     }
     out
@@ -120,9 +143,11 @@ pub fn export_host_rules(rules: &[HostRule]) -> String {
             }
             HostAction::ForwardDns { server } => format!("dns://{server}"),
             HostAction::ForwardProxy { proxy_url, upstream } => format!("proxy://{proxy_url}|{upstream}"),
+            HostAction::TunnelProxy { proxy_url } => format!("tunnel://{proxy_url}"),
         };
+        let app_tag = if r.app.trim().is_empty() { String::new() } else { format!(" @{}", r.app.trim()) };
         let note = if r.note.trim().is_empty() { String::new() } else { format!(" # {}", r.note.trim()) };
-        lines.push(format!("{prefix}{target} {}{note}", r.pattern));
+        lines.push(format!("{prefix}{target} {}{app_tag}{note}", r.pattern));
     }
     lines.join("\n")
 }
@@ -147,12 +172,19 @@ pub fn parse_host_rules_bulk(raw: &str) -> Result<Vec<HostRule>, String> {
         if main.is_empty() { continue; }
         let mut parts = main.split_whitespace();
         let target = parts.next().ok_or_else(|| format!("Line {line_no}: missing target"))?;
-        let hosts: Vec<&str> = parts.collect();
+        let mut hosts = Vec::new();
+        let mut app = String::new();
+        for tok in parts {
+            if let Some(a) = tok.strip_prefix('@') { app = a.to_string(); } else { hosts.push(tok); }
+        }
         if hosts.is_empty() { return Err(format!("Line {line_no}: missing domain pattern")); }
 
         let action = if let Some(srv) = target.strip_prefix("dns://") {
             if srv.is_empty() { return Err(format!("Line {line_no}: empty dns:// target")); }
             HostAction::ForwardDns { server: srv.to_string() }
+        } else if let Some(p) = target.strip_prefix("tunnel://") {
+            if p.is_empty() { return Err(format!("Line {line_no}: empty tunnel:// proxy")); }
+            HostAction::TunnelProxy { proxy_url: p.trim().into() }
         } else if let Some(rest) = target.strip_prefix("proxy://") {
             let (p, u) = rest.split_once('|').ok_or_else(|| format!("Line {line_no}: proxy:// must be proxy://<url>|<upstream>"))?;
             HostAction::ForwardProxy { proxy_url: p.trim().into(), upstream: u.trim().into() }
@@ -171,7 +203,7 @@ pub fn parse_host_rules_bulk(raw: &str) -> Result<Vec<HostRule>, String> {
         for h in hosts {
             let pat = normalize_domain(h);
             if !pat.is_empty() {
-                rules.push(HostRule { pattern: pat, action: action.clone(), enabled, note: note.clone() });
+                rules.push(HostRule { pattern: pat, action: action.clone(), enabled, note: note.clone(), app: app.clone() });
             }
         }
     }

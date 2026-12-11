@@ -14,12 +14,12 @@ use crate::platform::windows::{WindowsBackend, apply, extras, service};
 use crate::storage::ProfileStore;
 use crate::ui::messages::{ActionFeedback, Message, ProfileEditorState};
 
-pub fn build_engine_cfg(p: Option<&NetworkProfile>, rules: &[HostRule], system_fallback: Option<IpAddr>, poison_ips: Vec<String>) -> EngineConfig {
+pub fn build_engine_cfg(p: Option<&NetworkProfile>, rules: &[HostRule], system_fallback: Option<IpAddr>, poison_ips: Vec<String>, optimize_fastest_ip: bool) -> EngineConfig {
     if let Some(prof) = p {
         let fb = prof.plain_dns4().primary.map(IpAddr::V4).or_else(|| prof.plain_dns6().primary.map(IpAddr::V6)).or(system_fallback);
-        EngineConfig { profile_name: prof.name.clone(), endpoints: prof.dns_list.clone(), fallback_dns: fb, host_rules: rules.to_vec(), poison_ips }
+        EngineConfig { profile_name: prof.name.clone(), endpoints: prof.dns_list.clone(), fallback_dns: fb, host_rules: rules.to_vec(), poison_ips, optimize_fastest_ip }
     } else {
-        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: system_fallback, host_rules: rules.to_vec(), poison_ips }
+        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: system_fallback, host_rules: rules.to_vec(), poison_ips, optimize_fastest_ip }
     }
 }
 
@@ -60,6 +60,7 @@ pub struct ApplyProfileParams<'a> {
     pub rollback_secs: u64,
     pub host_rules: Vec<HostRule>,
     pub poison_ips: Vec<String>,
+    pub optimize_fastest_ip: bool,
     pub local_ip: Ipv4Addr,
     pub engine: Arc<Mutex<Option<LocalDnsServer>>>,
 }
@@ -85,13 +86,13 @@ fn start_or_update_local(
 }
 
 pub fn apply_profile_task(params: ApplyProfileParams<'_>, watchdog: Arc<Mutex<Option<usize>>>) -> Task<Message> {
-    let ApplyProfileParams { profile: p, target, active_refs, default_adapter, prev, system_dns_fallback, rollback_secs, host_rules, poison_ips, local_ip, engine } = params;
+    let ApplyProfileParams { profile: p, target, active_refs, default_adapter, prev, system_dns_fallback, rollback_secs, host_rules, poison_ips, optimize_fastest_ip, local_ip, engine } = params;
     let skip_dns = should_preserve_active_dns(&p, &target, &active_refs, default_adapter);
     let ask_rollback = p.mode == ProfileMode::StaticIpAndDns && rollback_secs > 0;
     let native_doh = extras::supports_native_doh();
     let needs_local = p.requires_local_engine(native_doh) && !skip_dns;
     let has_doh = p.enabled_dns().any(|e| e.kind == DnsEndpointKind::DoH);
-    let cfg = build_engine_cfg(Some(&p), &host_rules, system_dns_fallback, poison_ips);
+    let cfg = build_engine_cfg(Some(&p), &host_rules, system_dns_fallback, poison_ips, optimize_fastest_ip);
 
     spawn_bg(move || {
         if !needs_local {

@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
 
-use crate::domain::hosts::{HostAction, HostRule, find_matching_rule};
+use crate::domain::hosts::{HostAction, HostRule, find_matching_rule_for_app};
 use crate::domain::profile::{DnsEndpoint, DnsEndpointKind};
-use super::codec::{build_servfail, build_static_response, extract_answer_ips, extract_min_ttl, is_poisoned_ip, parse_question, rewrite_tx_id};
+use super::codec::{build_servfail, build_static_response, extract_answer_ips, extract_min_ttl, format_answer_summary, is_poisoned_ip, parse_question, rewrite_a_records_in_place, rewrite_tx_id};
 use super::log::{DnsLogEntry, RingLog, ServiceFileLogger};
 use super::proxy::forward_via_proxy;
 use super::upstream::{forward_doh, forward_doq, forward_dot, forward_udp, forward_udp_timeout};
@@ -21,6 +21,7 @@ pub struct EngineConfig {
     pub fallback_dns: Option<IpAddr>,
     pub host_rules: Vec<HostRule>,
     pub poison_ips: Vec<String>,
+    pub optimize_fastest_ip: bool,
 }
 
 #[derive(Default)]
@@ -30,6 +31,7 @@ type HealthMap = Mutex<HashMap<String, (u8, Option<Instant>)>>;
 
 struct SharedEngine {
     cfg: RwLock<EngineConfig>, cache: DnsCache, in_flight: Mutex<HashMap<(String, u16), usize>>,
+    bound_ip: Ipv4Addr, sni_rules: Arc<RwLock<Vec<HostRule>>>,
     bypass_domains: Mutex<HashMap<String, Instant>>, health: HealthMap,
     proxy_pids_cache: Mutex<(Instant, Vec<u32>)>, ring_log: RingLog, file_logger: Option<ServiceFileLogger>,
     stats: EngineStats, stop: AtomicBool, sem: Arc<Semaphore>,
@@ -50,6 +52,26 @@ pub struct LocalDnsServer { pub bound_ip: Ipv4Addr, pub bound_ip6: Option<Ipv6Ad
 fn probe_sender(peer: SocketAddr, is_tcp: bool) -> Option<u32> { crate::platform::windows::pid_probe::sender_pid_for_peer(peer, is_tcp) }
 #[cfg(not(windows))]
 fn probe_sender(_peer: SocketAddr, _is_tcp: bool) -> Option<u32> { None }
+
+#[cfg(windows)]
+fn probe_proc_name(pid: Option<u32>) -> Option<String> { pid.and_then(crate::platform::windows::pid_probe::process_name_for_pid) }
+#[cfg(not(windows))]
+fn probe_proc_name(_pid: Option<u32>) -> Option<String> { None }
+
+fn probe_fastest_v4(ips: &[Ipv4Addr]) -> Option<Ipv4Addr> {
+    if ips.len() < 2 { return None; }
+    std::thread::scope(|s| {
+        let handles: Vec<_> = ips.iter().take(6).copied().map(|ip| {
+            s.spawn(move || {
+                let t0 = Instant::now();
+                if std::net::TcpStream::connect_timeout(&SocketAddr::new(IpAddr::V4(ip), 443), Duration::from_millis(240)).is_ok()
+                    || crate::diagnostics::dns_bench::ping_icmp_v4(ip).is_some()
+                { Some((t0.elapsed(), ip)) } else { None }
+            })
+        }).collect();
+        handles.into_iter().filter_map(|h| h.join().ok().flatten()).min_by_key(|(d, _)| *d).map(|(_, ip)| ip)
+    })
+}
 
 #[cfg(windows)]
 fn is_proxy_sender(shared: &SharedEngine, pid: Option<u32>, endpoints: &[DnsEndpoint]) -> bool {
@@ -145,16 +167,26 @@ fn resolve_query_sync(shared: &SharedEngine, query: &[u8], sender_pid: Option<u3
     let cfg = shared.cfg.read().expect("engine rwlock").clone();
     let ms = || started.elapsed().as_millis().max(1) as u32;
 
-    if let Some(rule) = find_matching_rule(&cfg.host_rules, &q.qname) {
+    let app_name = probe_proc_name(sender_pid).unwrap_or_default();
+    if let Some(rule) = find_matching_rule_for_app(&cfg.host_rules, &q.qname, (!app_name.is_empty()).then_some(app_name.as_str())) {
         shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
         let (route, res) = match &rule.action {
-            HostAction::StaticIps { ipv4, ipv6 } => { shared.ring_log.push(q.qname.clone(), q.qtype, "HOSTS", "OK", ms()); return build_static_response(query, &q, ipv4, ipv6); }
+            HostAction::StaticIps { ipv4, ipv6 } => {
+                let pkt = build_static_response(query, &q, ipv4, ipv6);
+                shared.ring_log.push(q.qname, q.qtype, "HOSTS", "OK", ms(), format_answer_summary(&pkt), app_name);
+                return pkt;
+            }
+            HostAction::TunnelProxy { .. } => {
+                let pkt = build_static_response(query, &q, &[shared.bound_ip], &[]);
+                shared.ring_log.push(q.qname, q.qtype, "SNI-PROXY", "OK", ms(), shared.bound_ip.to_string(), app_name);
+                return pkt;
+            }
             HostAction::ForwardDns { server } => ("HOST-DNS", forward_custom_dns(server, query)),
             HostAction::ForwardProxy { proxy_url, upstream } => ("HOST-PROXY", forward_via_proxy(proxy_url, upstream, query)),
         };
         return match res {
-            Ok(mut r) => { rewrite_tx_id(&mut r, q.tx_id); shared.ring_log.push(q.qname, q.qtype, route, "OK", ms()); r }
-            Err(e) => { if let Some(fl) = &shared.file_logger { fl.log_error(route, &format!("{}: {e}", q.qname)); } shared.ring_log.push(q.qname, q.qtype, route, "ERR", ms()); build_servfail(query) }
+            Ok(mut r) => { rewrite_tx_id(&mut r, q.tx_id); shared.ring_log.push(q.qname, q.qtype, route, "OK", ms(), format_answer_summary(&r), app_name); r }
+            Err(e) => { if let Some(fl) = &shared.file_logger { fl.log_error(route, &format!("{}: {e}", q.qname)); } shared.ring_log.push(q.qname, q.qtype, route, "ERR", ms(), e, app_name); build_servfail(query) }
         };
     }
 
@@ -163,7 +195,7 @@ fn resolve_query_sync(shared: &SharedEngine, query: &[u8], sender_pid: Option<u3
         shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
         let mut resp = bytes.clone();
         rewrite_tx_id(&mut resp, q.tx_id);
-        shared.ring_log.push(q.qname, q.qtype, "CACHE", "OK", ms());
+        shared.ring_log.push(q.qname, q.qtype, "CACHE", "OK", ms(), format_answer_summary(&resp), app_name);
         return resp;
     }
 
@@ -203,16 +235,22 @@ fn resolve_query_sync(shared: &SharedEngine, query: &[u8], sender_pid: Option<u3
     match final_hit {
         Some((route, mut resp)) => {
             let rcode = resp.get(3).copied().unwrap_or(0) & 0x0F;
+            if cfg.optimize_fastest_ip && rcode == 0 && q.qtype == 1 {
+                let v4s: Vec<Ipv4Addr> = extract_answer_ips(&resp).into_iter().filter_map(|ip| if let IpAddr::V4(v4) = ip { Some(v4) } else { None }).collect();
+                if let Some(best) = probe_fastest_v4(&v4s) {
+                    rewrite_a_records_in_place(&mut resp, best);
+                }
+            }
             let ttl = extract_min_ttl(&resp);
             if let Ok(mut cache) = shared.cache.lock() { if cache.len() >= 1024 { cache.clear(); } cache.insert(key, (Instant::now() + Duration::from_secs(u64::from(ttl)), resp.clone())); }
-            shared.ring_log.push(q.qname, q.qtype, route, if rcode == 3 { "NXD" } else { "OK" }, ms());
+            shared.ring_log.push(q.qname, q.qtype, route, if rcode == 3 { "NXD" } else { "OK" }, ms(), format_answer_summary(&resp), app_name);
             rewrite_tx_id(&mut resp, q.tx_id);
             resp
         }
         None => {
             let (route, msg) = last_err.unwrap_or(("ENGINE", "No upstream available".into()));
             if let Some(fl) = &shared.file_logger { fl.log_error(route, &format!("{}: {msg}", q.qname)); }
-            shared.ring_log.push(q.qname, q.qtype, route, "FAIL", ms());
+            shared.ring_log.push(q.qname, q.qtype, route, "FAIL", ms(), msg, app_name);
             build_servfail(query)
         }
     }
@@ -284,7 +322,10 @@ impl LocalDnsServer {
     pub fn start_with_logger(preferred_ip: Ipv4Addr, cfg: EngineConfig, file_logger: Option<ServiceFileLogger>) -> Result<Self, String> {
         let (bound_ip, udp, tcp) = bind_free_loopback(preferred_ip)?;
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(64).enable_all().build().map_err(|e| e.to_string())?;
-        let shared = Arc::new(SharedEngine { cfg: RwLock::new(cfg), cache: Mutex::new(HashMap::new()), in_flight: Mutex::new(HashMap::new()), bypass_domains: Mutex::new(HashMap::new()), health: Mutex::new(HashMap::new()), proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())), ring_log: RingLog::default(), file_logger, stats: EngineStats::default(), stop: AtomicBool::new(false), sem: Arc::new(Semaphore::new(96)) });
+        let sni_rules = Arc::new(RwLock::new(cfg.host_rules.clone()));
+        let sni_stop = Arc::new(AtomicBool::new(false));
+        super::sni_proxy::spawn_sni_listeners(bound_ip, sni_stop, sni_rules.clone());
+        let shared = Arc::new(SharedEngine { bound_ip, sni_rules, cfg: RwLock::new(cfg), cache: Mutex::new(HashMap::new()), in_flight: Mutex::new(HashMap::new()), bypass_domains: Mutex::new(HashMap::new()), health: Mutex::new(HashMap::new()), proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())), ring_log: RingLog::default(), file_logger, stats: EngineStats::default(), stop: AtomicBool::new(false), sem: Arc::new(Semaphore::new(96)) });
         spawn_async_udp(&rt, udp, shared.clone())?;
         spawn_async_tcp(&rt, tcp, shared.clone())?;
         let mut bound_ip6 = None;
@@ -296,6 +337,7 @@ impl LocalDnsServer {
         Ok(Self { bound_ip, bound_ip6, shared, rt: Some(rt) })
     }
     pub fn update_config(&self, cfg: EngineConfig) {
+        if let Ok(mut sr) = self.shared.sni_rules.write() { *sr = cfg.host_rules.clone(); }
         if let Ok(mut w) = self.shared.cfg.write() { *w = cfg; }
         if let Ok(mut c) = self.shared.cache.lock() { c.clear(); }
         if let Ok(mut bp) = self.shared.bypass_domains.lock() { bp.clear(); }
@@ -304,6 +346,8 @@ impl LocalDnsServer {
     pub fn stats(&self) -> (u64, u64, u64) { (self.shared.stats.total_queries.load(Ordering::Relaxed), self.shared.stats.hosts_hits.load(Ordering::Relaxed), self.shared.stats.cache_hits.load(Ordering::Relaxed)) }
     pub fn recent_logs(&self) -> Vec<DnsLogEntry> { self.shared.ring_log.snapshot() }
     pub fn clear_logs(&self) { self.shared.ring_log.clear(); }
+    pub fn set_log_enabled(&self, on: bool) { self.shared.ring_log.set_enabled(on); }
+    pub fn is_log_enabled(&self) -> bool { self.shared.ring_log.is_enabled() }
 }
 
 impl Drop for LocalDnsServer {

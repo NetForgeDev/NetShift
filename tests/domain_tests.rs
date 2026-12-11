@@ -111,8 +111,8 @@ fn host_rules_specificity_and_import() {
     assert_eq!(match_domain_specificity("**.example.com", "a.b.example.com"), Some(1));
 
     let rules = vec![
-        HostRule { pattern: "**.example.com".into(), action: HostAction::StaticIps { ipv4: vec![Ipv4Addr::new(1, 1, 1, 1)], ipv6: vec![] }, enabled: true, note: String::new() },
-        HostRule { pattern: "api.example.com".into(), action: HostAction::StaticIps { ipv4: vec![Ipv4Addr::new(10, 0, 0, 9)], ipv6: vec![] }, enabled: true, note: String::new() },
+        HostRule { pattern: "**.example.com".into(), action: HostAction::StaticIps { ipv4: vec![Ipv4Addr::new(1, 1, 1, 1)], ipv6: vec![] }, enabled: true, note: String::new(), app: String::new() },
+        HostRule { pattern: "api.example.com".into(), action: HostAction::StaticIps { ipv4: vec![Ipv4Addr::new(10, 0, 0, 9)], ipv6: vec![] }, enabled: true, note: String::new(), app: String::new() },
     ];
     let matched = find_matching_rule(&rules, "api.example.com").unwrap();
     assert_eq!(matched.pattern, "api.example.com");
@@ -125,9 +125,9 @@ fn host_rules_specificity_and_import() {
 fn bulk_hosts_roundtrip_and_errors() {
     use netshift::domain::hosts::{HostAction, HostRule, export_host_rules, parse_host_rules_bulk};
     let rules = vec![
-        HostRule { pattern: "ads.test".into(), action: HostAction::StaticIps { ipv4: vec![Ipv4Addr::new(0, 0, 0, 0)], ipv6: vec![] }, enabled: false, note: "ads".into() },
-        HostRule { pattern: "*.corp.local".into(), action: HostAction::ForwardDns { server: "10.0.0.2:53".into() }, enabled: true, note: String::new() },
-        HostRule { pattern: "**.blocked.org".into(), action: HostAction::ForwardProxy { proxy_url: "socks5://127.0.0.1:10808".into(), upstream: "1.1.1.1:53".into() }, enabled: true, note: "proxy".into() },
+        HostRule { pattern: "ads.test".into(), action: HostAction::StaticIps { ipv4: vec![Ipv4Addr::new(0, 0, 0, 0)], ipv6: vec![] }, enabled: false, note: "ads".into(), app: String::new() },
+        HostRule { pattern: "*.corp.local".into(), action: HostAction::ForwardDns { server: "10.0.0.2:53".into() }, enabled: true, note: String::new(), app: String::new() },
+        HostRule { pattern: "**.blocked.org".into(), action: HostAction::ForwardProxy { proxy_url: "socks5://127.0.0.1:10808".into(), upstream: "1.1.1.1:53".into() }, enabled: true, note: "proxy".into(), app: String::new() },
     ];
     let text = export_host_rules(&rules);
     let parsed = parse_host_rules_bulk(&text).unwrap();

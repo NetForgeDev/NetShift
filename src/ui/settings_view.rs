@@ -1,15 +1,16 @@
-use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text, text_input};
+use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text, text_editor, text_input};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::storage::{AppSettings, BackgroundMode, ThemePreset, is_portable_mode};
 use crate::updater::{CURRENT_VERSION, REPO_URL};
 use super::components::{badge, ctx_input, section_card};
 use super::messages::{ConfirmAction, ContextMenuTarget, EngineTelemetry, Message, UpdateStatus};
-use super::theme::{BtnTone, btn_style, input_style, pick_style, tokens};
+use super::theme::{BtnTone, btn_style, editor_box_style, input_style, pick_style, tokens};
 
 pub struct SettingsViewProps<'a> {
     pub settings: &'a AppSettings,
-    pub poison_ips_text: &'a str,
+    pub show_filter_editor: bool,
+    pub filter_content: &'a text_editor::Content,
     pub engine: &'a EngineTelemetry,
     pub update_status: &'a UpdateStatus,
 }
@@ -67,9 +68,24 @@ pub fn view_settings<'a>(props: SettingsViewProps<'a>) -> Element<'a, Message> {
         svc_btns,
         row![
             text("Poison / Filter IPs:").size(13).color(t.text_muted).width(Length::Fixed(130.0)),
-            ctx_input(text_input("10.10.34.34, 10.10.34.35, 10.10.34.36", props.poison_ips_text).on_input(Message::SetPoisonIps).size(12).padding([6, 10]).style(input_style(preset, true)).width(Length::Fill), ContextMenuTarget::PoisonIps),
-            button(text("+ Filter Preset").size(12)).padding([6, 10]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::AddFilterIpPreset),
+            badge(format!("{} configured", props.settings.poison_ips.len()), t.warning),
+            space().width(Length::Fill),
+            button(text("+ Iran Filter Preset").size(12)).padding([5, 10]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::AddFilterIpPreset),
+            button(text(if props.show_filter_editor { "Close List" } else { "Edit IPs List" }).size(12)).padding([5, 10]).style(btn_style(preset, BtnTone::Primary)).on_press(Message::ToggleFilterIpsEditor),
         ].spacing(8).align_y(Alignment::Center),
+        if props.show_filter_editor {
+            Element::from(column![
+                text("Enter one IP or CIDR (e.g. 10.10.34.36 or 10.10.34.0/24) per line or comma-separated:").size(11).color(t.text_dim),
+                text_editor(props.filter_content).on_action(Message::FilterIpsAction).height(Length::Fixed(120.0)).padding(8).style(editor_box_style(preset)),
+                row![
+                    button(text("Save Filter IPs").size(12)).padding([5, 14]).style(btn_style(preset, BtnTone::Success)).on_press(Message::SaveFilterIpsEditor),
+                    button(text("Cancel").size(12)).padding([5, 12]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::ToggleFilterIpsEditor),
+                ].spacing(8),
+            ].spacing(6))
+        } else {
+            space().height(0).into()
+        },
+        checkbox(props.settings.optimize_fastest_ip).label("Optimize Multi-IP Responses (Select Fastest IP via TCP/ICMP)").on_toggle(Message::ToggleFastestIp).text_size(13),
         checkbox(props.settings.start_with_windows).label(match props.settings.background_mode {
             BackgroundMode::TrayWhenEngineActive => "Start NetShift with Windows (Task Scheduler)",
             BackgroundMode::WindowsService => "Start Local DNS Service automatically with Windows",

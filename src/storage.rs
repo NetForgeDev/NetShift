@@ -105,6 +105,8 @@ pub struct AppSettings {
     pub local_dns_ip: String,
     #[serde(default)]
     pub poison_ips: Vec<String>,
+    #[serde(default)]
+    pub optimize_fastest_ip: bool,
 }
 
 impl Default for AppSettings {
@@ -118,6 +120,7 @@ impl Default for AppSettings {
             start_with_windows: false,
             local_dns_ip: default_local_ip(),
             poison_ips: Vec::new(),
+            optimize_fastest_ip: false,
         }
     }
 }

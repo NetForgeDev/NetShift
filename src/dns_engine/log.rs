@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,6 +17,8 @@ pub struct DnsLogEntry {
     pub route: &'static str,
     pub status: &'static str,
     pub elapsed_ms: u32,
+    pub answer: String,
+    pub app: String,
 }
 
 pub fn qtype_label(qtype: u16) -> &'static str {
@@ -39,22 +42,21 @@ fn utc_hms() -> String {
 
 #[derive(Default)]
 pub struct RingLog {
+    enabled: AtomicBool,
     entries: Mutex<VecDeque<DnsLogEntry>>,
 }
 
 impl RingLog {
-    pub fn push(&self, domain: String, qtype: u16, route: &'static str, status: &'static str, elapsed_ms: u32) {
+    pub fn set_enabled(&self, on: bool) { self.enabled.store(on, Ordering::Relaxed); }
+    pub fn is_enabled(&self) -> bool { self.enabled.load(Ordering::Relaxed) }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push(&self, domain: String, qtype: u16, route: &'static str, status: &'static str, elapsed_ms: u32, answer: String, app: String) {
+        if !self.is_enabled() { return; }
         let Ok(mut q) = self.entries.lock() else { return; };
-        if q.len() >= MAX_RING_ENTRIES {
-            q.pop_front();
-        }
+        if q.len() >= MAX_RING_ENTRIES { q.pop_front(); }
         q.push_back(DnsLogEntry {
-            time: utc_hms(),
-            domain,
-            qtype: qtype_label(qtype),
-            route,
-            status,
-            elapsed_ms,
+            time: utc_hms(), domain, qtype: qtype_label(qtype), route, status, elapsed_ms, answer, app,
         });
     }
 

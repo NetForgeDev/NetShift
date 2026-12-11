@@ -1,8 +1,13 @@
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use super::upstream::{forward_doh, read_tcp_dns, write_tcp_dns};
+
+type TcpPoolMap = HashMap<(String, String), Vec<TcpStream>>;
+static TCP_POOL: OnceLock<Mutex<TcpPoolMap>> = OnceLock::new();
 
 struct ProxyEndpoint<'a> {
     is_socks5: bool,
@@ -141,14 +146,49 @@ fn connect_http(ep: &ProxyEndpoint<'_>, dst_host: &str, dst_port: u16) -> Result
     Ok(r.into_inner())
 }
 
+pub fn open_proxy_tunnel(proxy_url: &str, dst_host: &str, dst_port: u16) -> Result<TcpStream, String> {
+    let ep = parse_proxy(proxy_url)?;
+    if ep.is_socks5 {
+        connect_socks5(&ep, dst_host, dst_port)
+    } else {
+        connect_http(&ep, dst_host, dst_port)
+    }
+}
+
+fn take_pooled_stream(key: &(String, String)) -> Option<TcpStream> {
+    let pool = TCP_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    pool.lock().ok()?.get_mut(key)?.pop()
+}
+
+fn return_pooled_stream(key: (String, String), stream: TcpStream) {
+    let pool = TCP_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut map) = pool.lock() {
+        let list = map.entry(key).or_default();
+        if list.len() < 4 {
+            list.push(stream);
+        }
+    }
+}
+
 pub fn forward_via_proxy(proxy_url: &str, upstream: &str, query: &[u8]) -> Result<Vec<u8>, String> {
     let up = upstream.trim();
     if up.to_ascii_lowercase().starts_with("https://") {
         return forward_doh(up, query, Some(proxy_url));
     }
-    let ep = parse_proxy(proxy_url)?;
     let (dst_host, dst_port) = parse_host_port(up, 53)?;
-    let mut stream = if ep.is_socks5 { connect_socks5(&ep, dst_host, dst_port)? } else { connect_http(&ep, dst_host, dst_port)? };
+    let key = (proxy_url.trim().to_string(), format!("{dst_host}:{dst_port}"));
+
+    if let Some(mut pooled) = take_pooled_stream(&key)
+        && write_tcp_dns(&mut pooled, query).is_ok()
+        && let Ok(resp) = read_tcp_dns(&mut pooled)
+    {
+        return_pooled_stream(key, pooled);
+        return Ok(resp);
+    }
+
+    let mut stream = open_proxy_tunnel(proxy_url, dst_host, dst_port)?;
     write_tcp_dns(&mut stream, query)?;
-    read_tcp_dns(&mut stream)
+    let resp = read_tcp_dns(&mut stream)?;
+    return_pooled_stream(key, stream);
+    Ok(resp)
 }

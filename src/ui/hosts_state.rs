@@ -8,6 +8,7 @@ pub enum HostRuleKind {
     StaticIps,
     ForwardDns,
     ForwardProxy,
+    TunnelProxy,
 }
 
 impl fmt::Display for HostRuleKind {
@@ -15,7 +16,8 @@ impl fmt::Display for HostRuleKind {
         match self {
             Self::StaticIps => write!(f, "Static IP(s)"),
             Self::ForwardDns => write!(f, "Custom DNS Server"),
-            Self::ForwardProxy => write!(f, "SOCKS5 / HTTP Proxy"),
+            Self::TunnelProxy => write!(f, "Tunnel Traffic via Proxy (SNI)"),
+            Self::ForwardProxy => write!(f, "SOCKS5 / HTTP Proxy (DNS)"),
         }
     }
 }
@@ -28,6 +30,7 @@ pub enum HostDraftField {
     ProxyUrl,
     ProxyUpstream,
     Note,
+    App,
     ImportText,
     TestDomain,
 }
@@ -42,6 +45,7 @@ pub struct HostRuleDraft {
     pub proxy_url: String,
     pub proxy_upstream: String,
     pub note: String,
+    pub app: String,
     pub import_text: String,
     pub show_import: bool,
     pub test_domain: String,
@@ -53,7 +57,7 @@ impl Default for HostRuleDraft {
         Self {
             editing_idx: None, pattern: String::new(), kind: HostRuleKind::StaticIps,
             ips: String::new(), forward_dns: String::new(), proxy_url: String::new(),
-            proxy_upstream: "https://cloudflare-dns.com/dns-query".into(), note: String::new(),
+            proxy_upstream: "https://cloudflare-dns.com/dns-query".into(), note: String::new(), app: String::new(),
             import_text: String::new(), show_import: false, test_domain: String::new(), test_result: None,
         }
     }
@@ -61,7 +65,7 @@ impl Default for HostRuleDraft {
 
 impl HostRuleDraft {
     pub fn from_rule(idx: usize, r: &HostRule) -> Self {
-        let mut d = Self { editing_idx: Some(idx), pattern: r.pattern.clone(), note: r.note.clone(), ..Default::default() };
+        let mut d = Self { editing_idx: Some(idx), pattern: r.pattern.clone(), note: r.note.clone(), app: r.app.clone(), ..Default::default() };
         match &r.action {
             HostAction::StaticIps { ipv4, ipv6 } => {
                 d.kind = HostRuleKind::StaticIps;
@@ -71,6 +75,7 @@ impl HostRuleDraft {
             }
             HostAction::ForwardDns { server } => { d.kind = HostRuleKind::ForwardDns; d.forward_dns = server.clone(); }
             HostAction::ForwardProxy { proxy_url, upstream } => { d.kind = HostRuleKind::ForwardProxy; d.proxy_url = proxy_url.clone(); d.proxy_upstream = upstream.clone(); }
+            HostAction::TunnelProxy { proxy_url } => { d.kind = HostRuleKind::TunnelProxy; d.proxy_url = proxy_url.clone(); }
         }
         d
     }
@@ -80,6 +85,7 @@ impl HostRuleDraft {
             HostDraftField::Pattern => &self.pattern, HostDraftField::Ips => &self.ips,
             HostDraftField::ForwardDns => &self.forward_dns, HostDraftField::ProxyUrl => &self.proxy_url,
             HostDraftField::ProxyUpstream => &self.proxy_upstream, HostDraftField::Note => &self.note,
+            HostDraftField::App => &self.app,
             HostDraftField::ImportText => &self.import_text, HostDraftField::TestDomain => &self.test_domain,
         }
     }
@@ -89,6 +95,7 @@ impl HostRuleDraft {
             HostDraftField::Pattern => &mut self.pattern, HostDraftField::Ips => &mut self.ips,
             HostDraftField::ForwardDns => &mut self.forward_dns, HostDraftField::ProxyUrl => &mut self.proxy_url,
             HostDraftField::ProxyUpstream => &mut self.proxy_upstream, HostDraftField::Note => &mut self.note,
+            HostDraftField::App => &mut self.app,
             HostDraftField::ImportText => &mut self.import_text, HostDraftField::TestDomain => &mut self.test_domain,
         };
         *slot = v;
@@ -121,7 +128,12 @@ impl HostRuleDraft {
                 if p.is_empty() || u.is_empty() { return Err("Enter both proxy URL and upstream DNS".into()); }
                 HostAction::ForwardProxy { proxy_url: p, upstream: u }
             }
+            HostRuleKind::TunnelProxy => {
+                let p = self.proxy_url.trim().to_string();
+                if p.is_empty() { return Err("Enter a socks5:// or http:// proxy URL".into()); }
+                HostAction::TunnelProxy { proxy_url: p }
+            }
         };
-        Ok(HostRule { pattern, action, enabled: true, note: self.note.trim().into() })
+        Ok(HostRule { pattern, action, enabled: true, note: self.note.trim().into(), app: self.app.trim().into() })
     }
 }

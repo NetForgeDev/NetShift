@@ -127,6 +127,33 @@ pub fn extract_answer_ips(pkt: &[u8]) -> Vec<IpAddr> {
     ips
 }
 
+pub fn format_answer_summary(pkt: &[u8]) -> String {
+    let ips = extract_answer_ips(pkt);
+    if let Some(first) = ips.first() {
+        return if ips.len() > 1 { format!("{first} (+{})", ips.len() - 1) } else { first.to_string() };
+    }
+    let rcode = pkt.get(3).copied().unwrap_or(0) & 0x0F;
+    if rcode == 3 { "NXDOMAIN".into() } else if rcode != 0 { format!("RCODE:{rcode}") } else { "NO-IP".into() }
+}
+
+pub fn rewrite_a_records_in_place(pkt: &mut [u8], best_ip: Ipv4Addr) {
+    let Some(q) = parse_question(pkt) else { return; };
+    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]);
+    let mut pos = q.end_offset;
+    for _ in 0..ancount {
+        let Some((_, next_pos)) = read_name(pkt, pos) else { break; };
+        if next_pos + 10 > pkt.len() { break; }
+        let rtype = u16::from_be_bytes([pkt[next_pos], pkt[next_pos + 1]]);
+        let rdlen = u16::from_be_bytes([pkt[next_pos + 8], pkt[next_pos + 9]]) as usize;
+        let rdata_start = next_pos + 10;
+        if rdata_start + rdlen > pkt.len() { break; }
+        if rtype == 1 && rdlen == 4 {
+            pkt[rdata_start..rdata_start + 4].copy_from_slice(&best_ip.octets());
+        }
+        pos = rdata_start + rdlen;
+    }
+}
+
 pub fn is_poisoned_ip(ip: IpAddr, patterns: &[String]) -> bool {
     for pat in patterns {
         let p = pat.trim();
