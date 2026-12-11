@@ -1,14 +1,16 @@
 use std::ffi::OsString;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use windows_service::service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType};
+use windows_service::service::{
+    ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
+    ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+};
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
@@ -18,7 +20,6 @@ use super::{apply, inspect};
 use crate::storage::{ProfileStore, default_config_path, load_store, save_store};
 
 pub const SERVICE_NAME: &str = "NetShiftDns";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServiceStatusInfo {
@@ -26,43 +27,81 @@ pub struct ServiceStatusInfo {
     pub running: bool,
 }
 
-fn run_sc(args: &[&str]) -> Result<String, PlatformError> {
-    let out = Command::new("sc").args(args).creation_flags(CREATE_NO_WINDOW).output()?;
-    let txt = String::from_utf8_lossy(&out.stdout).to_string();
-    if out.status.success() { Ok(txt) } else { Err(PlatformError::CommandFailed { command: format!("sc {}", args.join(" ")), details: txt }) }
+fn svc_err(e: windows_service::Error) -> PlatformError {
+    PlatformError::CommandFailed { command: "Windows Service Manager".into(), details: e.to_string() }
+}
+
+fn build_service_info(exe: std::path::PathBuf, autostart: bool) -> ServiceInfo {
+    ServiceInfo {
+        name: OsString::from(SERVICE_NAME),
+        display_name: OsString::from("NetShift DNS Engine"),
+        service_type: ServiceType::OWN_PROCESS,
+        start_type: if autostart { ServiceStartType::AutoStart } else { ServiceStartType::OnDemand },
+        error_control: ServiceErrorControl::Normal,
+        executable_path: exe,
+        launch_arguments: vec![OsString::from("--service")],
+        dependencies: Vec::new(),
+        account_name: None,
+        account_password: None,
+    }
 }
 
 pub fn query_service_status() -> ServiceStatusInfo {
-    let Ok(out) = run_sc(&["query", SERVICE_NAME]) else { return ServiceStatusInfo::default(); };
-    ServiceStatusInfo { installed: true, running: out.contains("RUNNING") }
+    let Ok(mgr) = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) else {
+        return ServiceStatusInfo::default();
+    };
+    let Ok(svc) = mgr.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS) else {
+        return ServiceStatusInfo::default();
+    };
+    let running = svc.query_status().is_ok_and(|s| s.current_state == ServiceState::Running);
+    ServiceStatusInfo { installed: true, running }
 }
 
 pub fn install_and_start(autostart: bool) -> Result<(), PlatformError> {
     let exe = std::env::current_exe()?;
-    let bin = format!("binPath= \"\\\"{}\\\" --service\"", exe.display());
-    let start_mode = if autostart { "auto" } else { "demand" };
-    if query_service_status().installed {
-        run_sc(&["config", SERVICE_NAME, &bin, "start=", start_mode])?;
-    } else {
-        run_sc(&["create", SERVICE_NAME, &bin, "start=", start_mode, "DisplayName=", "NetShift DNS Engine"])?;
-        let _ = run_sc(&["description", SERVICE_NAME, "NetShift local encrypted DNS and Hosts engine"]);
-    }
-    if !query_service_status().running {
-        run_sc(&["start", SERVICE_NAME])?;
+    let info = build_service_info(exe, autostart);
+    let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE).map_err(svc_err)?;
+
+    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::STOP;
+    let svc = match mgr.open_service(SERVICE_NAME, access) {
+        Ok(existing) => {
+            if existing.query_status().is_ok_and(|s| s.current_state == ServiceState::Running) {
+                let _ = existing.stop();
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            existing.change_config(&info).map_err(svc_err)?;
+            existing
+        }
+        Err(_) => {
+            let created = mgr.create_service(&info, access).map_err(svc_err)?;
+            let _ = created.set_description("NetShift local encrypted DNS and Hosts engine");
+            created
+        }
+    };
+    if !svc.query_status().is_ok_and(|s| s.current_state == ServiceState::Running) {
+        svc.start(&[] as &[&str]).map_err(svc_err)?;
     }
     Ok(())
 }
 
 pub fn set_service_autostart(autostart: bool) -> Result<(), PlatformError> {
-    if !query_service_status().installed { return Ok(()); }
-    run_sc(&["config", SERVICE_NAME, "start=", if autostart { "auto" } else { "demand" }]).map(|_| ())
+    let Ok(mgr) = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) else { return Ok(()); };
+    let Ok(svc) = mgr.open_service(SERVICE_NAME, ServiceAccess::CHANGE_CONFIG) else { return Ok(()); };
+    let exe = std::env::current_exe()?;
+    svc.change_config(&build_service_info(exe, autostart)).map_err(svc_err)
 }
 
 pub fn stop_and_uninstall() -> Result<(), PlatformError> {
-    let _ = run_sc(&["stop", SERVICE_NAME]);
-    std::thread::sleep(Duration::from_millis(400));
-    if query_service_status().installed { run_sc(&["delete", SERVICE_NAME])?; }
-    Ok(())
+    let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).map_err(svc_err)?;
+    let Ok(svc) = mgr.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE) else {
+        return Ok(());
+    };
+    let _ = svc.stop();
+    for _ in 0..10 {
+        if svc.query_status().is_ok_and(|s| s.current_state == ServiceState::Stopped) { break; }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    svc.delete().map_err(svc_err)
 }
 
 fn build_engine_cfg(store: &ProfileStore) -> EngineConfig {

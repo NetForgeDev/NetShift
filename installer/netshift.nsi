@@ -29,11 +29,16 @@ RequestExecutionLevel admin
 
 Section "NetShift (Required)" SecCore
   SectionIn RO
+  nsExec::ExecToStack 'sc query NetShiftDns'
+  Pop $0
   nsExec::Exec 'sc stop NetShiftDns'
-  Sleep 500
+  IfSilent 0 +2
+    Sleep 1000
   SetOutPath "$INSTDIR"
   File "..\target\release\NetShift.exe"
   File "..\LICENSE"
+  StrCmp $0 "0" 0 +2
+    nsExec::Exec 'sc start NetShiftDns'
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   WriteRegStr HKLM "Software\NetForgeDev\NetShift" "InstallDir" "$INSTDIR"
@@ -73,3 +78,8 @@ Section "Uninstall"
   DeleteRegKey HKLM "Software\NetForgeDev\NetShift"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift"
 SectionEnd
+
+Function .onInstSuccess
+  IfSilent 0 +2
+    Exec '"$INSTDIR\NetShift.exe"'
+FunctionEnd
