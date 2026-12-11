@@ -6,10 +6,10 @@ use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::domain::matcher::{AdapterKind, classify_adapter};
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
-use crate::domain::profile::{AdapterTarget, AutoTrigger, DnsTransport, NetworkProfile, ProfileMode, mask_to_cidr};
-use crate::storage::{LearnedHistory, ThemePreset};
+use crate::domain::profile::{AdapterTarget, AutoTrigger, DnsEndpointKind, NetworkProfile, ProfileMode, mask_to_cidr};
+use crate::storage::ThemePreset;
 use super::components::{badge, ctx_input, editor_input};
-use super::messages::{AdapterChoice, ConfirmAction, ContextMenuTarget, EditorField, Message, ModeFilter, ProfileEditorState, TransportKind, TriggerKind};
+use super::messages::{AdapterChoice, ConfirmAction, ContextMenuTarget, DnsKindOption, EditorField, Message, ModeFilter, ProfileEditorState, TriggerKind};
 use super::theme::{BtnTone, btn_style, card_style, input_style, pick_style, tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub struct ProfilesViewProps<'a, 'b> {
     pub search: &'a str, pub filter: ModeFilter, pub editor: Option<&'a ProfileEditorState>,
     pub adapter_names: &'b [String], pub default_active: Option<String>,
     pub latencies: &'a HashMap<String, Option<u32>>, pub benching: bool, pub sort_by_ping: bool, pub busy: bool,
-    pub learned: &'a LearnedHistory, pub is_win11: bool,
+    pub is_win11: bool,
 }
 
 fn kind_badge(target: &AdapterTarget, preset: ThemePreset) -> (&'static str, Color) {
@@ -48,23 +48,18 @@ fn profile_summary(p: &NetworkProfile) -> String {
         let cidr = p.ipv4.subnet_mask.and_then(mask_to_cidr).map_or(String::new(), |c| format!("/{c}"));
         parts.push(format!("{ip4}{cidr}"));
     }
-    match &p.transport {
-        DnsTransport::Plain => {
-            let dns: Vec<String> = p.dns4.servers().into_iter().map(|d| d.to_string()).collect();
-            if !dns.is_empty() { parts.push(format!("DNS: {}", dns.join(" / "))); }
-            else if let Some(d6) = p.dns6.primary { parts.push(format!("DNS6: {d6}")); }
-        }
-        DnsTransport::DoH { url } => parts.push(format!("DoH: {url}")),
-        DnsTransport::DoT { host, port } => parts.push(format!("DoT: {host}:{port}")),
-        DnsTransport::DoQ { host, port } => parts.push(format!("DoQ: {host}:{port}")),
-        DnsTransport::Proxy { proxy_url, upstream } => parts.push(format!("Proxy: {proxy_url} -> {upstream}")),
+    let enabled: Vec<_> = p.enabled_dns().collect();
+    for ep in enabled.iter().take(2) {
+        if ep.secondary.is_empty() { parts.push(format!("[{}] {}", ep.kind.tag(), ep.target)); }
+        else { parts.push(format!("[{}] {} ({})", ep.kind.tag(), ep.target, ep.secondary)); }
     }
+    if enabled.len() > 2 { parts.push(format!("+{} more", enabled.len() - 2)); }
     if parts.is_empty() { "Local Hosts / System DNS".into() } else { parts.join("  ·  ") }
 }
 
 pub fn view_profiles<'a>(props: ProfilesViewProps<'a, '_>) -> Element<'a, Message> {
     if let Some(ed) = props.editor {
-        return view_editor(props.preset, ed, props.adapter_names, props.default_active, props.learned, props.is_win11);
+        return view_editor(props.preset, ed, props.adapter_names, props.default_active, props.is_win11);
     }
     let ProfilesViewProps { preset, profiles, active_names, search, filter, latencies, benching, sort_by_ping, busy, .. } = props;
     let t = tokens(preset);
@@ -100,10 +95,9 @@ pub fn view_profiles<'a>(props: ProfilesViewProps<'a, '_>) -> Element<'a, Messag
         visible.into_iter().fold(column![].spacing(6), |col, p| {
             let is_active = active_names.iter().any(|n| n == &p.name);
             let (tag, tag_col) = kind_badge(&p.target, preset);
-            let mode_lbl = if p.mode == ProfileMode::DnsOnly { "DNS" } else { "STATIC" };
             let title = if is_active { format!("★ {}", p.name) } else { p.name.clone() };
-            let mut tags = row![text(title).size(14).color(if is_active { t.success } else { t.text_primary }), badge(tag, tag_col), badge(mode_lbl, t.text_muted)].spacing(6).align_y(Alignment::Center);
-            if !matches!(p.transport, DnsTransport::Plain) { tags = tags.push(badge(p.transport.label(), t.accent)); }
+            let mut tags = row![text(title).size(14).color(if is_active { t.success } else { t.text_primary }), badge(tag, tag_col), badge(if p.mode == ProfileMode::DnsOnly { "DNS" } else { "STATIC" }, t.text_muted)].spacing(6).align_y(Alignment::Center);
+            if let Some(first) = p.enabled_dns().next() && first.kind != DnsEndpointKind::Plain { tags = tags.push(badge(first.kind.tag(), t.accent)); }
             if p.use_local_engine { tags = tags.push(badge("HOSTS", t.success)); }
             if !matches!(p.auto_trigger, AutoTrigger::Manual) { tags = tags.push(badge("AUTO-SWITCH", t.warning)); }
             if let Some(res) = latencies.get(&p.name) {
@@ -121,70 +115,80 @@ pub fn view_profiles<'a>(props: ProfilesViewProps<'a, '_>) -> Element<'a, Messag
             ].align_y(Alignment::Center)).padding([10, 12]).width(Length::Fill).style(card_style(preset, is_active)))
         })
     };
-
     column![toolbar, action_bar, scrollable(container(list).padding(Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 })).height(Length::Fill)].spacing(10).into()
 }
 
-fn view_editor<'a>(preset: ThemePreset, ed: &'a ProfileEditorState, adapter_names: &[String], default_active: Option<String>, learned: &'a LearnedHistory, is_win11: bool) -> Element<'a, Message> {
+fn view_editor<'a>(preset: ThemePreset, ed: &'a ProfileEditorState, adapter_names: &[String], default_active: Option<String>, is_win11: bool) -> Element<'a, Message> {
     let t = tokens(preset);
     let mut adapter_opts = vec![AdapterChoice::Auto(default_active)];
     adapter_opts.extend(adapter_names.iter().map(|n| AdapterChoice::Named(n.clone())));
     let modes = vec![ModeOption(ProfileMode::DnsOnly), ModeOption(ProfileMode::StaticIpAndDns)];
-    let transports = vec![TransportKind::Plain, TransportKind::DoH, TransportKind::DoT, TransportKind::DoQ, TransportKind::Proxy];
+    let kinds = vec![DnsKindOption(DnsEndpointKind::Plain), DnsKindOption(DnsEndpointKind::DoH), DnsKindOption(DnsEndpointKind::DoT), DnsKindOption(DnsEndpointKind::DoQ), DnsKindOption(DnsEndpointKind::Proxy)];
     let triggers = vec![TriggerKind::Manual, TriggerKind::AdapterConnect, TriggerKind::WifiSsid];
     let is_static = ed.mode == ProfileMode::StaticIpAndDns;
     let heading = ed.original_name.as_ref().map_or_else(|| "New Profile".into(), |n| format!("Edit Profile: {n}"));
 
-    let preset_chips = GLOBAL_DNS_PRESETS.iter().fold(row![text("Quick DNS:").size(12).color(t.text_dim)].spacing(6).align_y(Alignment::Center), |r, p| {
-        r.push(button(text(p.name).size(12)).padding([4, 9]).style(btn_style(preset, BtnTone::Chip(false))).on_press(Message::ApplyPresetToEditor(p.id)))
-    });
-
-    let transport_inputs: Option<Element<'a, Message>> = match ed.transport {
-        TransportKind::Plain => None,
-        TransportKind::DoH => Some(editor_input(ed, if is_win11 { "DoH URL (Native Win11 or Local Engine)" } else { "DoH URL (Local Engine on Win10)" }, "https://cloudflare-dns.com/dns-query", EditorField::DohUrl, true, preset)),
-        TransportKind::DoT | TransportKind::DoQ => Some(row![editor_input(ed, "TLS / QUIC Hostname", "one.one.one.one", EditorField::DotHost, true, preset), editor_input(ed, "Port", "853", EditorField::DotPort, true, preset)].spacing(8).into()),
-        TransportKind::Proxy => Some(row![editor_input(ed, "Proxy URL (socks5:// or http://)", "socks5://127.0.0.1:10808", EditorField::ProxyUrl, true, preset), editor_input(ed, "Upstream DNS", "https://cloudflare-dns.com/dns-query", EditorField::ProxyUpstream, true, preset)].spacing(8).into()),
-    };
+    let preset_chips = GLOBAL_DNS_PRESETS
+        .iter()
+        .fold(row![text("Quick Add:").size(12).color(t.text_dim)].spacing(6).align_y(Alignment::Center), |r, p| {
+            let short = p.name.split_whitespace().next().unwrap_or(p.name);
+            r.push(button(text(short).size(12)).padding([4, 9]).style(btn_style(preset, BtnTone::Chip(false))).on_press(Message::ApplyPresetToEditor(p.id)))
+        })
+        .wrap();
 
     let trig_target: Element<'a, Message> = match ed.trigger_kind {
         TriggerKind::Manual => space().width(Length::Fill).into(),
-        TriggerKind::AdapterConnect => {
-            let names: Vec<String> = adapter_names.to_vec();
-            let sel = (!ed.trigger_target.is_empty()).then(|| ed.trigger_target.clone());
-            column![text("Trigger Adapter").size(12).color(t.text_muted), pick_list(names, sel, |s| Message::EditorChanged(EditorField::TriggerTarget, s)).placeholder("Choose adapter...").width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill).into()
-        }
+        TriggerKind::AdapterConnect => column![text("Trigger Adapter").size(12).color(t.text_muted), pick_list(adapter_names.to_vec(), (!ed.trigger_target.is_empty()).then(|| ed.trigger_target.clone()), |s| Message::EditorChanged(EditorField::TriggerTarget, s)).placeholder("Choose adapter...").width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill).into(),
         TriggerKind::WifiSsid => editor_input(ed, "Wi-Fi SSID", "My_Home_WiFi", EditorField::TriggerTarget, true, preset),
     };
 
-    let card = |content: iced::widget::Column<'a, Message>| container(content).padding(10).width(Length::Fill).style(card_style(preset, false));
-    let mut proto_col = column![
-        row![
-            column![text("DNS Protocol").size(12).color(t.text_muted), pick_list(transports, Some(ed.transport), Message::EditorTransportChanged).width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill),
-            column![text("Auto-Switch Trigger").size(12).color(t.text_muted), pick_list(triggers, Some(ed.trigger_kind), Message::EditorTriggerChanged).width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill),
-            trig_target,
-        ].spacing(8),
-    ].spacing(6);
-    if let Some(ti) = transport_inputs { proto_col = proto_col.push(ti); }
-    let force_local = matches!(ed.transport, TransportKind::DoT | TransportKind::DoQ | TransportKind::Proxy) || (ed.transport == TransportKind::DoH && !is_win11);
-    proto_col = proto_col.push(checkbox(ed.use_local_engine || force_local).label(if force_local { "Uses Local DNS & Hosts Engine (required for this protocol on your OS)" } else { "Route through Local DNS & Hosts Engine (enables Hosts rules)" }).on_toggle_maybe((!force_local).then_some(Message::EditorLocalEngineToggled)).text_size(12));
+    let (tgt_lbl, tgt_ph, sec_lbl, sec_ph, sec_en) = match ed.new_dns_kind {
+        DnsEndpointKind::Plain => ("IPv4 DNS", "1.1.1.1", "IPv6 / Alt DNS (opt)", "2606:4700:4700::1111", true),
+        DnsEndpointKind::DoH => ("DoH URL", "https://cloudflare-dns.com/dns-query", "Bootstrap IP (opt)", "1.1.1.1", true),
+        DnsEndpointKind::DoT | DnsEndpointKind::DoQ => ("Host:Port", "one.one.one.one:853", "Bootstrap IP (opt)", "1.1.1.1", true),
+        DnsEndpointKind::Proxy => ("Proxy URL", "socks5://127.0.0.1:2080", "Upstream DNS", "https://1.1.1.1/dns-query", true),
+    };
 
-    let mut ed_col = column![
+    let mut dns_rows = ed.dns_list.iter().enumerate().fold(column![].spacing(4), |col, (i, ep)| {
+        let lbl = if ep.secondary.is_empty() { ep.target.clone() } else { format!("{} ({})", ep.target, ep.secondary) };
+        col.push(row![
+            checkbox(ep.enabled).on_toggle(move |v| Message::EditorToggleDns(i, v)),
+            badge(ep.kind.tag(), if ep.kind == DnsEndpointKind::Plain { t.text_muted } else { t.accent }),
+            text(lbl).size(12).color(if ep.enabled { t.text_primary } else { t.text_dim }).width(Length::Fill),
+            button(text("↑").size(11)).padding([2, 7]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::EditorMoveDns(i, true)),
+            button(text("↓").size(11)).padding([2, 7]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::EditorMoveDns(i, false)),
+            button(text("✕").size(11)).padding([2, 7]).style(btn_style(preset, BtnTone::GhostDanger)).on_press(Message::EditorRemoveDns(i)),
+        ].spacing(6).align_y(Alignment::Center))
+    });
+    if ed.dns_list.is_empty() { dns_rows = dns_rows.push(text("No DNS endpoints added yet. Add below or click a Quick Add preset.").size(12).color(t.text_dim)); }
+
+    let temp_prof = ed.to_profile().unwrap_or_default();
+    let must_local = temp_prof.must_use_local_engine(is_win11);
+    let card = |c: iced::widget::Column<'a, Message>| container(c).padding(10).width(Length::Fill).style(card_style(preset, false));
+
+    let ed_col = column![
         card(column![
-            row![editor_input(ed, "Profile Name", "e.g., Cloudflare DoH", EditorField::Name, true, preset), column![text("Target Adapter").size(12).color(t.text_muted), pick_list(adapter_opts, Some(ed.target.clone()), Message::EditorTargetChanged).width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill), column![text("Mode").size(12).color(t.text_muted), pick_list(modes, Some(ModeOption(ed.mode)), |m| Message::EditorModeChanged(m.0)).width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill)].spacing(8),
-            preset_chips,
+            row![editor_input(ed, "Profile Name", "e.g., Failover DoH", EditorField::Name, true, preset), column![text("Target Adapter").size(12).color(t.text_muted), pick_list(adapter_opts, Some(ed.target.clone()), Message::EditorTargetChanged).width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill), column![text("Mode").size(12).color(t.text_muted), pick_list(modes, Some(ModeOption(ed.mode)), |m| Message::EditorModeChanged(m.0)).width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill)].spacing(8),
+            row![column![text("Auto-Switch Trigger").size(12).color(t.text_muted), pick_list(triggers, Some(ed.trigger_kind), Message::EditorTriggerChanged).width(Length::Fill).padding([6, 10]).text_size(13).style(pick_style(preset))].spacing(3).width(Length::Fill), trig_target].spacing(8),
         ].spacing(6)),
-        card(proto_col),
+        card(column![
+            text("DNS Chain (Ordered Failover)").size(13).color(t.text_primary),
+            preset_chips,
+            dns_rows,
+            row![
+                column![text("Type").size(12).color(t.text_muted), pick_list(kinds, Some(DnsKindOption(ed.new_dns_kind)), |k| Message::EditorNewDnsKind(k.0)).width(Length::Fixed(140.0)).padding([6, 8]).text_size(12).style(pick_style(preset))].spacing(3),
+                editor_input(ed, tgt_lbl, tgt_ph, EditorField::NewDnsTarget, true, preset),
+                editor_input(ed, sec_lbl, sec_ph, EditorField::NewDnsSecondary, sec_en, preset),
+                column![text(" ").size(12), button(text("+ Add").size(12)).padding([6, 12]).style(btn_style(preset, BtnTone::Primary)).on_press(Message::EditorAddDns)].spacing(3),
+            ].spacing(6).align_y(Alignment::End),
+            checkbox(ed.use_local_engine || must_local).label(if must_local { "Local DNS & Hosts Engine required (mixed/encrypted/failover DNS)" } else { "Route through Local DNS & Hosts Engine (enables Hosts rules)" }).on_toggle_maybe((!must_local).then_some(Message::EditorLocalEngineToggled)).text_size(12),
+        ].spacing(6)),
+        card(column![
+            text("Static IP Configuration").size(13).color(if is_static { t.text_primary } else { t.text_dim }),
+            row![editor_input(ed, "IPv4 Address", "192.168.1.50", EditorField::Ip4, is_static, preset), editor_input(ed, "Subnet Mask (/24)", "255.255.255.0", EditorField::Mask4, is_static, preset), editor_input(ed, "IPv4 Gateway", "192.168.1.1", EditorField::Gw4, is_static, preset)].spacing(8),
+            row![editor_input(ed, "IPv6 Address", "2001:db8::100", EditorField::Ip6, is_static, preset), editor_input(ed, "Prefix", "64", EditorField::Prefix6, is_static, preset), editor_input(ed, "IPv6 Gateway", "fe80::1", EditorField::Gw6, is_static, preset)].spacing(8),
+        ].spacing(6)),
     ].spacing(8);
-    let _ = learned;
-    ed_col = ed_col.push(card(column![
-        text("Static IP Configuration").size(13).color(if is_static { t.text_primary } else { t.text_dim }),
-        row![editor_input(ed, "IPv4 Address", "192.168.1.50", EditorField::Ip4, is_static, preset), editor_input(ed, "Subnet Mask (/24)", "255.255.255.0", EditorField::Mask4, is_static, preset), editor_input(ed, "IPv4 Gateway", "192.168.1.1", EditorField::Gw4, is_static, preset)].spacing(8),
-        row![editor_input(ed, "IPv6 Address", "2001:db8::100", EditorField::Ip6, is_static, preset), editor_input(ed, "Prefix", "64", EditorField::Prefix6, is_static, preset), editor_input(ed, "IPv6 Gateway", "fe80::1", EditorField::Gw6, is_static, preset)].spacing(8),
-    ].spacing(6))).push(card(column![
-        text("DNS Servers (Primary / Bootstrap IP)").size(13).color(t.text_primary),
-        row![editor_input(ed, "Primary DNS (IPv4)", "1.1.1.1", EditorField::Dns4Primary, true, preset), editor_input(ed, "Secondary DNS (IPv4)", "1.0.0.1", EditorField::Dns4Secondary, true, preset)].spacing(8),
-        row![editor_input(ed, "Primary DNS (IPv6)", "2606:4700:4700::1111", EditorField::Dns6Primary, true, preset), editor_input(ed, "Secondary DNS (IPv6)", "2606:4700:4700::1001", EditorField::Dns6Secondary, true, preset)].spacing(8),
-    ].spacing(6)));
 
     let mut footer = row![button(text("Save Profile").size(13)).padding([8, 18]).style(btn_style(preset, BtnTone::Success)).on_press(Message::SaveEditor), button(text("Cancel").size(13)).padding([8, 16]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::CloseEditor), space().width(Length::Fill)].spacing(8);
     if let Some(orig) = &ed.original_name { footer = footer.push(button(text("Delete").size(13)).padding([8, 16]).style(btn_style(preset, BtnTone::Danger)).on_press(Message::RequestConfirm(ConfirmAction::DeleteProfile(orig.clone())))); }

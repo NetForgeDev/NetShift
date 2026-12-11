@@ -15,7 +15,7 @@ use windows_service::{define_windows_service, service_dispatcher};
 
 use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
-use crate::domain::profile::DnsTransport;
+
 use crate::platform::PlatformError;
 use super::{apply, inspect};
 use crate::storage::{ProfileStore, default_config_path, load_store, save_store};
@@ -108,21 +108,16 @@ pub fn stop_and_uninstall() -> Result<(), PlatformError> {
 fn build_engine_cfg(store: &ProfileStore) -> EngineConfig {
     let active = store.active_local_profile.as_deref().and_then(|n| store.profiles.iter().find(|p| p.name == n));
     if let Some(p) = active {
-        EngineConfig {
-            profile_name: p.name.clone(),
-            transport: p.transport.clone(),
-            bootstrap: p.dns4.primary.map(IpAddr::V4).or_else(|| p.dns6.primary.map(IpAddr::V6)),
-            fallback_dns: p.dns4.primary.map(IpAddr::V4).or_else(|| p.dns6.primary.map(IpAddr::V6)),
-            host_rules: store.host_rules.clone(),
-        }
+        let fb = p.plain_dns4().primary.map(IpAddr::V4).or_else(|| p.plain_dns6().primary.map(IpAddr::V6));
+        EngineConfig { profile_name: p.name.clone(), endpoints: p.dns_list.clone(), fallback_dns: fb, host_rules: store.host_rules.clone() }
     } else {
-        EngineConfig { profile_name: "Hosts Only".into(), transport: DnsTransport::Plain, bootstrap: None, fallback_dns: None, host_rules: store.host_rules.clone() }
+        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: None, host_rules: store.host_rules.clone() }
     }
 }
 
 define_windows_service!(ffi_service_main, service_main);
 
-fn cleanup_adapters_on_manual_stop(cfg_path: &std::path::Path) {
+fn cleanup_adapters_on_stop(cfg_path: &std::path::Path, clear_saved_profile: bool) {
     let mut store = load_store(cfg_path).unwrap_or_default();
     if let Ok(adapters) = inspect::list_adapters_with_luids() {
         for adp in adapters {
@@ -133,9 +128,11 @@ fn cleanup_adapters_on_manual_stop(cfg_path: &std::path::Path) {
             }
         }
     }
-    store.active_local_profile = None;
-    store.active_local_adapter = None;
-    let _ = save_store(cfg_path, &store);
+    if clear_saved_profile {
+        store.active_local_profile = None;
+        store.active_local_adapter = None;
+        let _ = save_store(cfg_path, &store);
+    }
 }
 
 fn service_main(_args: Vec<OsString>) {
@@ -144,7 +141,7 @@ fn service_main(_args: Vec<OsString>) {
     let (stop_ctrl, man_ctrl) = (stop.clone(), manual_stop.clone());
     let Ok(status_h) = service_control_handler::register(SERVICE_NAME, move |ctrl| match ctrl {
         ServiceControl::Stop => { man_ctrl.store(true, Ordering::Relaxed); stop_ctrl.store(true, Ordering::Relaxed); ServiceControlHandlerResult::NoError }
-        ServiceControl::Shutdown => { stop_ctrl.store(true, Ordering::Relaxed); ServiceControlHandlerResult::NoError }
+        ServiceControl::Shutdown | ServiceControl::Preshutdown => { stop_ctrl.store(true, Ordering::Relaxed); ServiceControlHandlerResult::NoError }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
         _ => ServiceControlHandlerResult::NotImplemented,
     }) else { return; };
@@ -153,7 +150,7 @@ fn service_main(_args: Vec<OsString>) {
         let _ = status_h.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
             current_state: state,
-            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN | ServiceControlAccept::PRESHUTDOWN,
             exit_code: ServiceExitCode::Win32(0),
             checkpoint: 0,
             wait_hint: Duration::default(),
@@ -166,9 +163,19 @@ fn service_main(_args: Vec<OsString>) {
     let store = load_store(&cfg_path).unwrap_or_default();
     let bind_ip: Ipv4Addr = store.settings.local_dns_ip.parse().unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
     let logger = ServiceFileLogger::new(service_log_path(&cfg_path));
-    let server = match LocalDnsServer::start_with_logger(bind_ip, build_engine_cfg(&store), Some(logger.clone())) {
-        Ok(s) => Some(s),
-        Err(e) => { logger.log_error("SERVICE", &format!("Failed to bind DNS server: {e}")); None }
+    let server = if store.active_local_profile.is_some() {
+        if let Some(adp) = &store.active_local_adapter {
+            let _ = apply::apply_local_dns_redirect(adp, bind_ip, None);
+        }
+        match LocalDnsServer::start_with_logger(bind_ip, build_engine_cfg(&store), Some(logger.clone())) {
+            Ok(s) => Some(s),
+            Err(e) => { logger.log_error("SERVICE", &format!("Failed to bind DNS server: {e}")); None }
+        }
+    } else {
+        match LocalDnsServer::start_with_logger(bind_ip, build_engine_cfg(&store), Some(logger.clone())) {
+            Ok(s) => Some(s),
+            Err(e) => { logger.log_error("SERVICE", &format!("Failed to bind DNS server: {e}")); None }
+        }
     };
     let mut last_mod: Option<SystemTime> = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
 
@@ -183,9 +190,7 @@ fn service_main(_args: Vec<OsString>) {
         }
     }
     drop(server);
-    if manual_stop.load(Ordering::Relaxed) {
-        cleanup_adapters_on_manual_stop(&cfg_path);
-    }
+    cleanup_adapters_on_stop(&cfg_path, manual_stop.load(Ordering::Relaxed));
     set_state(ServiceState::Stopped);
 }
 

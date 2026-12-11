@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::hosts::HostRule;
-use crate::domain::profile::{DnsTransport, NetworkProfile};
+use crate::domain::profile::{DnsEndpointKind, NetworkProfile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -69,13 +69,19 @@ impl LearnedHistory {
     pub fn learn_from(&mut self, p: &NetworkProfile) {
         if let Some(m) = p.ipv4.subnet_mask { push_unique(&mut self.subnets, m.to_string()); }
         if let Some(g) = p.ipv4.gateway { push_unique(&mut self.gateways, g.to_string()); }
-        for d in p.dns4.servers() { push_unique(&mut self.dns4, d.to_string()); }
-        for d in p.dns6.servers() { push_unique(&mut self.dns6, d.to_string()); }
-        match &p.transport {
-            DnsTransport::Plain => {}
-            DnsTransport::DoH { url } => push_unique(&mut self.doh_urls, url.clone()),
-            DnsTransport::DoT { host, port } | DnsTransport::DoQ { host, port } => push_unique(&mut self.dot_hosts, format!("{host}:{port}")),
-            DnsTransport::Proxy { proxy_url, .. } => push_unique(&mut self.proxies, proxy_url.clone()),
+        for ep in &p.dns_list {
+            match ep.kind {
+                DnsEndpointKind::Plain => {
+                    for val in [&ep.target, &ep.secondary] {
+                        if !val.trim().is_empty() {
+                            if val.contains(':') { push_unique(&mut self.dns6, val.clone()); } else { push_unique(&mut self.dns4, val.clone()); }
+                        }
+                    }
+                }
+                DnsEndpointKind::DoH => push_unique(&mut self.doh_urls, ep.target.clone()),
+                DnsEndpointKind::DoT | DnsEndpointKind::DoQ => push_unique(&mut self.dot_hosts, ep.target.clone()),
+                DnsEndpointKind::Proxy => push_unique(&mut self.proxies, ep.target.clone()),
+            }
         }
     }
 }
@@ -164,7 +170,38 @@ pub fn load_store(path: &Path) -> Result<ProfileStore, StorageError> {
         return Ok(ProfileStore::default());
     }
     let raw = fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&raw)?)
+    let mut val: serde_json::Value = serde_json::from_str(&raw)?;
+    migrate_legacy_json(&mut val);
+    Ok(serde_json::from_value(val)?)
+}
+
+fn migrate_legacy_json(root: &mut serde_json::Value) {
+    let Some(arr) = root.get_mut("profiles").and_then(|p| p.as_array_mut()) else { return; };
+    for prof in arr {
+        let Some(obj) = prof.as_object_mut() else { continue; };
+        if obj.contains_key("dns_list") { continue; }
+        let mut list = Vec::new();
+        if let Some(tr) = obj.get("transport").and_then(|t| t.as_object()) {
+            let kind = tr.get("kind").and_then(|k| k.as_str()).unwrap_or("plain");
+            let boot = obj.get("dns4").and_then(|d| d.get("primary")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            match kind {
+                "do_h" => if let Some(u) = tr.get("url").and_then(|v| v.as_str()) { list.push(serde_json::json!({"enabled": true, "kind": "do_h", "target": u, "secondary": boot})); },
+                "do_t" | "do_q" => if let Some(h) = tr.get("host").and_then(|v| v.as_str()) { let port = tr.get("port").and_then(|v| v.as_u64()).unwrap_or(853); list.push(serde_json::json!({"enabled": true, "kind": kind, "target": format!("{h}:{port}"), "secondary": boot})); },
+                "proxy" => if let Some(p) = tr.get("proxy_url").and_then(|v| v.as_str()) { let up = tr.get("upstream").and_then(|v| v.as_str()).unwrap_or(""); list.push(serde_json::json!({"enabled": true, "kind": "proxy", "target": p, "secondary": up})); },
+                _ => {}
+            }
+        }
+        for key in ["dns4", "dns6"] {
+            if let Some(pair) = obj.get(key) {
+                for slot in ["primary", "secondary"] {
+                    if let Some(ip) = pair.get(slot).and_then(|v| v.as_str()) {
+                        list.push(serde_json::json!({"enabled": true, "kind": "plain", "target": ip, "secondary": ""}));
+                    }
+                }
+            }
+        }
+        obj.insert("dns_list".into(), serde_json::Value::Array(list));
+    }
 }
 
 pub fn save_store(path: &Path, store: &ProfileStore) -> Result<(), StorageError> {

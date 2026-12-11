@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
-use crate::domain::profile::NetworkProfile;
+use crate::domain::profile::{DnsEndpointKind, NetworkProfile};
 
 #[derive(Debug, Clone, Copy)]
 pub enum BenchKind {
@@ -16,8 +16,12 @@ pub struct ProfileBenchTarget {
 }
 
 pub fn target_for_profile(p: &NetworkProfile) -> Option<ProfileBenchTarget> {
-    let kind = p.dns4.primary.map(|ip| BenchKind::Dns(IpAddr::V4(ip)))
-        .or_else(|| p.dns6.primary.map(|ip| BenchKind::Dns(IpAddr::V6(ip))))
+    let from_ep = p.enabled_dns().find_map(|ep| match ep.kind {
+        DnsEndpointKind::Plain => ep.target.trim().parse::<IpAddr>().ok().map(BenchKind::Dns),
+        DnsEndpointKind::DoH | DnsEndpointKind::DoT | DnsEndpointKind::DoQ => ep.secondary.trim().parse::<IpAddr>().ok().map(BenchKind::Dns),
+        DnsEndpointKind::Proxy => None,
+    });
+    let kind = from_ep
         .or_else(|| p.ipv4.gateway.map(|ip| BenchKind::Host(IpAddr::V4(ip))))
         .or_else(|| p.ipv6.gateway.map(|ip| BenchKind::Host(IpAddr::V6(ip))))
         .or_else(|| p.ipv4.address.map(|ip| BenchKind::Host(IpAddr::V4(ip))))

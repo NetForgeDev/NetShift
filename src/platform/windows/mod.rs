@@ -2,6 +2,7 @@ pub mod apply;
 pub mod extras;
 pub mod inspect;
 pub mod monitor;
+pub mod pid_probe;
 pub mod service;
 pub mod tray;
 

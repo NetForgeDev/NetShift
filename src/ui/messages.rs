@@ -2,14 +2,14 @@ use std::fmt;
 
 use crate::domain::matcher::AdapterState;
 use crate::dns_engine::log::DnsLogEntry;
-use crate::domain::profile::ProfileMode;
+use crate::domain::profile::{DnsEndpointKind, ProfileMode};
 use crate::platform::AdapterSnapshot;
 use crate::platform::windows::service::ServiceStatusInfo;
 use crate::platform::windows::tray::TrayCommand;
 use crate::storage::{BackgroundMode, ThemePreset};
 use crate::updater::ReleaseInfo;
 
-pub use super::editor_state::{EditorField, ProfileEditorState, TransportKind, TriggerKind};
+pub use super::editor_state::{DnsKindOption, EditorField, ProfileEditorState, TriggerKind};
 pub use super::hosts_state::{HostDraftField, HostRuleDraft, HostRuleKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +17,9 @@ pub enum ActiveTab { Profiles, Hosts, Settings }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModeFilter { All, DnsOnly, StaticIp }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFilter { All, Errors, Hosts, Encrypted }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdapterChoice { Auto(Option<String>), Named(String) }
@@ -86,11 +89,12 @@ pub enum Message {
     OpenNewEditor, OpenEditEditor(String), CloseEditor,
     EditorChanged(EditorField, String), EditorFocus(EditorField),
     EditorTargetChanged(AdapterChoice), EditorModeChanged(ProfileMode),
-    EditorTransportChanged(TransportKind), EditorLocalEngineToggled(bool), EditorTriggerChanged(TriggerKind),
+    EditorNewDnsKind(DnsEndpointKind), EditorAddDns, EditorToggleDns(usize, bool), EditorMoveDns(usize, bool), EditorRemoveDns(usize),
+    EditorLocalEngineToggled(bool), EditorTriggerChanged(TriggerKind),
     ApplyPresetToEditor(&'static str), PickSuggestion(EditorField, String), SaveEditor, DeleteProfile(String),
     HostDraftChanged(HostDraftField, String), HostKindChanged(HostRuleKind),
     SaveHostRule, EditHostRule(usize), CancelHostEdit, ToggleHostRule(usize, bool), DeleteHostRule(usize),
-    ToggleHostImport, ApplyHostImport, TestHostDomain, ToggleBulkHostEdit, HostBulkAction(iced::widget::text_editor::Action), SaveBulkHosts, ToggleLiveLog, ToggleLogPause, ClearLiveLogs, OpenServiceLog,
+    ToggleHostImport, ApplyHostImport, TestHostDomain, ToggleBulkHostEdit, HostBulkAction(iced::widget::text_editor::Action), SaveBulkHosts, ToggleLiveLog, ToggleLogPause, ClearLiveLogs, LogFilterChanged(LogFilter), LogSearchChanged(String), CopyLiveLogs, CopyLogLine(usize), OpenServiceLog,
     DismissToast, ToastExpired(u64), NetworkEventTick, EngineStatsTick,
     RequestConfirm(ConfirmAction), ExecuteConfirmed, CancelConfirm,
     RunBenchmark, BenchmarkFinished(Vec<(String, Option<u32>)>), ToggleSortByPing, ImportGlobalPresets,

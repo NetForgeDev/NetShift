@@ -5,7 +5,7 @@ use netshift::domain::matcher::{
     should_preserve_active_dns,
 };
 use netshift::domain::profile::{
-    AdapterTarget, DnsPair, IpV4Config, IpV6Config, NetworkProfile, ProfileMode,
+    AdapterTarget, DnsEndpoint, DnsEndpointKind, IpV4Config, IpV6Config, NetworkProfile, ProfileMode,
     ProfileValidationError, cidr_to_mask, mask_to_cidr,
 };
 
@@ -14,7 +14,7 @@ fn sample_dns_profile(name: &str, dns1: Ipv4Addr) -> NetworkProfile {
         name: name.to_string(),
         target: AdapterTarget::Auto,
         mode: ProfileMode::DnsOnly,
-        dns4: DnsPair { primary: Some(dns1), secondary: None },
+        dns_list: vec![DnsEndpoint::plain(std::net::IpAddr::V4(dns1))],
         ..Default::default()
     }
 }
@@ -64,7 +64,7 @@ fn dns_coexistence_and_fallback_planning() {
         target: AdapterTarget::Auto,
         mode: ProfileMode::StaticIpAndDns,
         ipv4: IpV4Config { address: Some(Ipv4Addr::new(10, 0, 0, 10)), ..Default::default() },
-        dns4: DnsPair { primary: Some(Ipv4Addr::new(10, 0, 0, 1)), secondary: None },
+        dns_list: vec![DnsEndpoint::plain(std::net::IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)))],
         ..Default::default()
     };
 
@@ -74,8 +74,8 @@ fn dns_coexistence_and_fallback_planning() {
     assert_eq!(
         plan_profile_reset(&cf, "Wi-Fi", &active, Some("Wi-Fi")),
         ResetAction::RevertDnsToProfile {
-            dns4: office.dns4,
-            dns6: office.dns6,
+            dns4: office.plain_dns4(),
+            dns6: office.plain_dns6(),
             source_name: "Office".into(),
         }
     );
@@ -91,7 +91,10 @@ fn dns_coexistence_and_fallback_planning() {
     assert!(matches_profile(&office, &state));
 
     let other_cf = NetworkProfile {
-        dns4: DnsPair { primary: Some(Ipv4Addr::new(1, 1, 1, 1)), secondary: Some(Ipv4Addr::new(8, 8, 8, 8)) },
+        dns_list: vec![
+            DnsEndpoint::plain(std::net::IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))),
+            DnsEndpoint::plain(std::net::IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))),
+        ],
         ..cf
     };
     assert!(!matches_profile(&other_cf, &state));
@@ -133,15 +136,14 @@ fn bulk_hosts_roundtrip_and_errors() {
 }
 
 #[test]
-fn encrypted_dns_transport_validation() {
-    use netshift::domain::profile::DnsTransport;
-
+fn encrypted_dns_chain_validation() {
     let mut p = sample_dns_profile("CF DoH", Ipv4Addr::new(1, 1, 1, 1));
-    p.transport = DnsTransport::DoH { url: "http://bad".into() };
+    p.dns_list = vec![DnsEndpoint { enabled: true, kind: DnsEndpointKind::DoH, target: "http://bad".into(), secondary: String::new() }];
     assert!(p.validate().is_err());
-    p.transport = DnsTransport::DoH { url: "https://cloudflare-dns.com/dns-query".into() };
+    p.dns_list[0].target = "https://cloudflare-dns.com/dns-query".into();
     assert!(p.validate().is_ok());
-    assert!(!p.transport.requires_local_engine(true, false));
-    assert!(p.transport.requires_local_engine(false, false));
-    assert!(sample_dns_profile("Plain", Ipv4Addr::new(1, 1, 1, 1)).transport.requires_local_engine(true, true));
+    assert!(!p.requires_local_engine(true));
+    assert!(p.requires_local_engine(false));
+    p.dns_list.push(DnsEndpoint { enabled: true, kind: DnsEndpointKind::DoQ, target: "dns.adguard-dns.com:853".into(), secondary: String::new() });
+    assert!(p.must_use_local_engine(true));
 }

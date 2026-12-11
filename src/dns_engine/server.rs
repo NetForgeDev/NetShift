@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::domain::hosts::{HostAction, HostRule, find_matching_rule};
-use crate::domain::profile::DnsTransport;
+use crate::domain::profile::{DnsEndpoint, DnsEndpointKind};
 use super::codec::{build_servfail, build_static_response, extract_min_ttl, parse_question, rewrite_tx_id};
 use super::log::{DnsLogEntry, RingLog, ServiceFileLogger};
 use super::proxy::forward_via_proxy;
@@ -16,18 +16,15 @@ use super::upstream::{forward_doh, forward_doq, forward_dot, forward_udp, forwar
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     pub profile_name: String,
-    pub transport: DnsTransport,
-    pub bootstrap: Option<IpAddr>,
+    pub endpoints: Vec<DnsEndpoint>,
     pub fallback_dns: Option<IpAddr>,
     pub host_rules: Vec<HostRule>,
 }
 
 #[derive(Default)]
 pub struct EngineStats { pub total_queries: AtomicU64, pub hosts_hits: AtomicU64, pub cache_hits: AtomicU64 }
-
 type DnsCache = Mutex<HashMap<(String, u16), (Instant, Vec<u8>)>>;
-
-enum DnsJob { Udp(Vec<u8>, SocketAddr, Arc<UdpSocket>), Tcp(Vec<u8>, TcpStream) }
+enum DnsJob { Udp(Vec<u8>, SocketAddr, Arc<UdpSocket>, Option<u32>), Tcp(Vec<u8>, TcpStream, Option<u32>) }
 
 struct SharedEngine {
     cfg: RwLock<EngineConfig>, cache: DnsCache, in_flight: Mutex<HashMap<(String, u16), usize>>,
@@ -46,6 +43,25 @@ impl Drop for QueryGuard<'_> {
 
 pub struct LocalDnsServer { pub bound_ip: Ipv4Addr, pub bound_ip6: Option<Ipv6Addr>, shared: Arc<SharedEngine>, job_tx: Option<SyncSender<DnsJob>>, threads: Vec<JoinHandle<()>> }
 
+#[cfg(windows)]
+fn probe_sender(peer: SocketAddr) -> Option<u32> { crate::platform::windows::pid_probe::sender_pid_for_peer(peer) }
+#[cfg(not(windows))]
+fn probe_sender(_peer: SocketAddr) -> Option<u32> { None }
+
+#[cfg(windows)]
+fn is_proxy_sender(pid: Option<u32>, endpoints: &[DnsEndpoint]) -> bool {
+    let Some(p) = pid else { return false; };
+    let mut ports = Vec::new();
+    for ep in endpoints.iter().filter(|e| e.enabled && e.kind == DnsEndpointKind::Proxy) {
+        if let Some(port) = ep.target.trim().rsplit(':').next().and_then(|s| s.trim_end_matches('/').parse::<u16>().ok()) {
+            ports.extend(crate::platform::windows::pid_probe::find_tcp_listener_pids(port));
+        }
+    }
+    crate::platform::windows::pid_probe::is_vpn_or_proxy_pid(p, &ports)
+}
+#[cfg(not(windows))]
+fn is_proxy_sender(_pid: Option<u32>, _endpoints: &[DnsEndpoint]) -> bool { false }
+
 fn url_host(raw: &str) -> Option<String> {
     let s = raw.trim().split("://").nth(1).unwrap_or(raw.trim());
     let hp = s.rsplit_once('@').map_or(s, |(_, r)| r).split('/').next()?;
@@ -53,15 +69,19 @@ fn url_host(raw: &str) -> Option<String> {
     (!h.is_empty() && h.parse::<IpAddr>().is_err()).then(|| h.to_ascii_lowercase())
 }
 
+fn split_host_port(raw: &str, def_port: u16) -> (&str, u16) {
+    if let Some((h, p)) = raw.trim().rsplit_once(':') && let Ok(port) = p.parse::<u16>() { return (h, port); }
+    (raw.trim(), def_port)
+}
+
 fn is_transport_host(cfg: &EngineConfig, qname: &str) -> bool {
     let q = qname.to_ascii_lowercase();
-    let hosts: Vec<String> = match &cfg.transport {
-        DnsTransport::Plain => Vec::new(),
-        DnsTransport::DoH { url } => url_host(url).into_iter().collect(),
-        DnsTransport::DoT { host, .. } | DnsTransport::DoQ { host, .. } => vec![host.to_ascii_lowercase()],
-        DnsTransport::Proxy { proxy_url, upstream } => [url_host(proxy_url), url_host(upstream)].into_iter().flatten().collect(),
-    };
-    hosts.into_iter().any(|h| q == h)
+    cfg.endpoints.iter().filter(|e| e.enabled).any(|ep| match ep.kind {
+        DnsEndpointKind::Plain => false,
+        DnsEndpointKind::DoH => url_host(&ep.target).is_some_and(|h| h == q),
+        DnsEndpointKind::DoT | DnsEndpointKind::DoQ => split_host_port(&ep.target, 853).0.eq_ignore_ascii_case(&q),
+        DnsEndpointKind::Proxy => [url_host(&ep.target), url_host(&ep.secondary)].into_iter().flatten().any(|h| h == q),
+    })
 }
 
 fn forward_custom_dns(server: &str, query: &[u8]) -> Result<Vec<u8>, String> {
@@ -73,16 +93,41 @@ fn forward_custom_dns(server: &str, query: &[u8]) -> Result<Vec<u8>, String> {
 
 fn resolve_direct_bypass(cfg: &EngineConfig, query: &[u8]) -> Result<Vec<u8>, String> {
     let mut cands = Vec::new();
-    for ip in [cfg.fallback_dns, cfg.bootstrap, Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)))].into_iter().flatten() {
+    for ep in cfg.endpoints.iter().filter(|e| e.enabled && e.kind == DnsEndpointKind::Plain) {
+        for raw in [ep.target.trim(), ep.secondary.trim()] {
+            if let Ok(ip) = raw.parse::<IpAddr>() && !ip.is_loopback() && !cands.contains(&ip) { cands.push(ip); }
+        }
+    }
+    for ip in [cfg.fallback_dns, Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)))].into_iter().flatten() {
         if !ip.is_loopback() && !cands.contains(&ip) { cands.push(ip); }
     }
-    for ip in cands {
-        if let Ok(resp) = forward_udp_timeout(SocketAddr::new(ip, 53), query, 800) { return Ok(resp); }
-    }
-    Err("Direct bypass DNS timed out".into())
+    for ip in cands { if let Ok(r) = forward_udp_timeout(SocketAddr::new(ip, 53), query, 900) { return Ok(r); } }
+    Err("All direct bypass DNS timed out".into())
 }
 
-fn resolve_query(shared: &SharedEngine, query: &[u8]) -> Vec<u8> {
+fn query_endpoint(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<u8>, String> {
+    let boot = ep.secondary.trim().parse::<IpAddr>().ok();
+    match ep.kind {
+        DnsEndpointKind::Plain => {
+            let mut last = Err("Empty DNS entry".into());
+            for raw in [ep.target.trim(), ep.secondary.trim()] {
+                if let Ok(ip) = raw.parse::<IpAddr>() {
+                    match forward_udp_timeout(SocketAddr::new(ip, 53), query, 1500) {
+                        Ok(r) => return Ok(r),
+                        Err(e) => last = Err(e),
+                    }
+                }
+            }
+            last
+        }
+        DnsEndpointKind::DoH => forward_doh(ep.target.trim(), query, None),
+        DnsEndpointKind::DoT => { let (h, p) = split_host_port(&ep.target, 853); forward_dot(h, p, boot, query) }
+        DnsEndpointKind::DoQ => { let (h, p) = split_host_port(&ep.target, 853); forward_doq(h, p, boot, query) }
+        DnsEndpointKind::Proxy => forward_via_proxy(ep.target.trim(), ep.secondary.trim(), query),
+    }
+}
+
+fn resolve_query(shared: &SharedEngine, query: &[u8], sender_pid: Option<u32>) -> Vec<u8> {
     let started = Instant::now();
     shared.stats.total_queries.fetch_add(1, Ordering::Relaxed);
     let Some(q) = parse_question(query) else { return build_servfail(query); };
@@ -111,39 +156,46 @@ fn resolve_query(shared: &SharedEngine, query: &[u8]) -> Vec<u8> {
         return resp;
     }
 
-    let is_bypassed = is_transport_host(&cfg, &q.qname) || shared.bypass_domains.lock().ok().and_then(|m| m.get(&q.qname).copied()).is_some_and(|e| e > Instant::now());
+    let skip_proxy = is_proxy_sender(sender_pid, &cfg.endpoints) || is_transport_host(&cfg, &q.qname)
+        || shared.bypass_domains.lock().ok().and_then(|m| m.get(&q.qname).copied()).is_some_and(|e| e > Instant::now());
     let depth = shared.in_flight.lock().ok().map_or(0, |mut m| { let c = m.entry(key.clone()).or_insert(0); let d = *c; *c += 1; d });
     let _guard = QueryGuard { shared, key: key.clone() };
     if depth >= 2 && let Ok(mut bp) = shared.bypass_domains.lock() { bp.insert(q.qname.clone(), Instant::now() + Duration::from_secs(600)); }
 
-    let (route, res) = if is_bypassed || depth >= 1 { ("BYPASS", resolve_direct_bypass(&cfg, query)) } else {
-        match &cfg.transport {
-            DnsTransport::Plain => {
-                let up = cfg.fallback_dns.or(cfg.bootstrap).unwrap_or(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)));
-                ("PLAIN", forward_udp(SocketAddr::new(up, 53), query).or_else(|e| if up.is_ipv6() { forward_udp(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53), query) } else { Err(e) }))
+    let mut last_err = None;
+    let mut final_hit: Option<(&'static str, Vec<u8>)> = None;
+    if depth == 0 {
+        for ep in cfg.endpoints.iter().filter(|e| e.enabled) {
+            if skip_proxy && ep.kind == DnsEndpointKind::Proxy { continue; }
+            match query_endpoint(ep, query) {
+                Ok(resp) if matches!(resp.get(3).copied().unwrap_or(0) & 0x0F, 0 | 3) => { final_hit = Some((ep.kind.tag(), resp)); break; }
+                Ok(resp) => last_err = Some((ep.kind.tag(), format!("rcode {}", resp.get(3).copied().unwrap_or(0) & 0x0F))),
+                Err(e) => last_err = Some((ep.kind.tag(), e)),
             }
-            DnsTransport::DoH { url } => ("DoH", forward_doh(url, query, None)),
-            DnsTransport::DoT { host, port } => ("DoT", forward_dot(host, *port, cfg.bootstrap, query)),
-            DnsTransport::DoQ { host, port } => ("DoQ", forward_doq(host, *port, cfg.bootstrap, query)),
-            DnsTransport::Proxy { proxy_url, upstream } => ("PROXY", forward_via_proxy(proxy_url, upstream, query)),
         }
-    };
+    }
+    if final_hit.is_none() && (skip_proxy || depth >= 1 || cfg.endpoints.iter().all(|e| !e.enabled)) {
+        match resolve_direct_bypass(&cfg, query) {
+            Ok(r) => final_hit = Some(("BYPASS", r)),
+            Err(e) => if last_err.is_none() { last_err = Some(("BYPASS", e)); }
+        }
+    }
 
-    match res {
-        Ok(mut resp) => {
+    match final_hit {
+        Some((route, mut resp)) => {
             let rcode = resp.get(3).copied().unwrap_or(0) & 0x0F;
-            if rcode == 0 || rcode == 3 {
-                let ttl = extract_min_ttl(&resp);
-                if let Ok(mut cache) = shared.cache.lock() { if cache.len() >= 1024 { cache.clear(); } cache.insert(key, (Instant::now() + Duration::from_secs(u64::from(ttl)), resp.clone())); }
-                shared.ring_log.push(q.qname, q.qtype, route, if rcode == 3 { "NXD" } else { "OK" }, ms());
-            } else {
-                if let Some(fl) = &shared.file_logger { fl.log_error(route, &format!("{} returned rcode {rcode}", q.qname)); }
-                shared.ring_log.push(q.qname, q.qtype, route, "SERVFAIL", ms());
-            }
+            let ttl = extract_min_ttl(&resp);
+            if let Ok(mut cache) = shared.cache.lock() { if cache.len() >= 1024 { cache.clear(); } cache.insert(key, (Instant::now() + Duration::from_secs(u64::from(ttl)), resp.clone())); }
+            shared.ring_log.push(q.qname, q.qtype, route, if rcode == 3 { "NXD" } else { "OK" }, ms());
             rewrite_tx_id(&mut resp, q.tx_id);
             resp
         }
-        Err(e) => { if let Some(fl) = &shared.file_logger { fl.log_error(route, &format!("{}: {e}", q.qname)); } shared.ring_log.push(q.qname, q.qtype, route, "FAIL", ms()); build_servfail(query) }
+        None => {
+            let (route, msg) = last_err.unwrap_or(("ENGINE", "No upstream available".into()));
+            if let Some(fl) = &shared.file_logger { fl.log_error(route, &format!("{}: {msg}", q.qname)); }
+            shared.ring_log.push(q.qname, q.qtype, route, "FAIL", ms());
+            build_servfail(query)
+        }
     }
 }
 
@@ -169,8 +221,8 @@ fn spawn_workers(rx: Receiver<DnsJob>, shared: &Arc<SharedEngine>, threads: &mut
             let job = { let Ok(g) = rx_c.lock() else { break; }; g.recv().ok() };
             let Some(job) = job else { break; };
             match job {
-                DnsJob::Udp(pkt, peer, sock) => { let r = resolve_query(&sh, &pkt); if !r.is_empty() { let _ = sock.send_to(&r, peer); } }
-                DnsJob::Tcp(pkt, mut stream) => { let r = resolve_query(&sh, &pkt); if !r.is_empty() { let _ = write_tcp_dns(&mut stream, &r); } }
+                DnsJob::Udp(pkt, peer, sock, pid) => { let r = resolve_query(&sh, &pkt, pid); if !r.is_empty() { let _ = sock.send_to(&r, peer); } }
+                DnsJob::Tcp(pkt, mut stream, pid) => { let r = resolve_query(&sh, &pkt, pid); if !r.is_empty() { let _ = write_tcp_dns(&mut stream, &r); } }
             }
         }));
     }
@@ -182,8 +234,10 @@ fn enqueue_udp(udp: UdpSocket, tx: SyncSender<DnsJob>, sh: Arc<SharedEngine>) ->
         let mut buf = [0u8; 2048];
         while !sh.stop.load(Ordering::Relaxed) {
             let Ok((n, peer)) = udp.recv_from(&mut buf) else { continue; };
-            let pkt = buf[..n].to_vec();
-            if let Err(TrySendError::Full(DnsJob::Udp(p, _, s))) = tx.try_send(DnsJob::Udp(pkt, peer, sock.clone())) { let _ = s.send_to(&build_servfail(&p), peer); }
+            let pid = probe_sender(peer);
+            if let Err(TrySendError::Full(DnsJob::Udp(p, _, s, _))) = tx.try_send(DnsJob::Udp(buf[..n].to_vec(), peer, sock.clone(), pid)) {
+                let _ = s.send_to(&build_servfail(&p), peer);
+            }
         }
     }))
 }
@@ -191,9 +245,10 @@ fn enqueue_udp(udp: UdpSocket, tx: SyncSender<DnsJob>, sh: Arc<SharedEngine>) ->
 fn enqueue_tcp(tcp: TcpListener, tx: SyncSender<DnsJob>, sh: Arc<SharedEngine>) -> JoinHandle<()> {
     std::thread::spawn(move || while !sh.stop.load(Ordering::Relaxed) {
         match tcp.accept() {
-            Ok((mut stream, _)) => {
+            Ok((mut stream, peer)) => {
+                let pid = probe_sender(peer);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-                if let Ok(pkt) = read_tcp_dns(&mut stream) && let Err(TrySendError::Full(DnsJob::Tcp(p, mut s))) = tx.try_send(DnsJob::Tcp(pkt, stream)) {
+                if let Ok(pkt) = read_tcp_dns(&mut stream) && let Err(TrySendError::Full(DnsJob::Tcp(p, mut s, _))) = tx.try_send(DnsJob::Tcp(pkt, stream, pid)) {
                     let _ = write_tcp_dns(&mut s, &build_servfail(&p));
                 }
             }
@@ -205,7 +260,6 @@ fn enqueue_tcp(tcp: TcpListener, tx: SyncSender<DnsJob>, sh: Arc<SharedEngine>) 
 
 impl LocalDnsServer {
     pub fn start(preferred_ip: Ipv4Addr, cfg: EngineConfig) -> Result<Self, String> { Self::start_with_logger(preferred_ip, cfg, None) }
-
     pub fn start_with_logger(preferred_ip: Ipv4Addr, cfg: EngineConfig, file_logger: Option<ServiceFileLogger>) -> Result<Self, String> {
         let (bound_ip, udp, tcp) = bind_free_loopback(preferred_ip)?;
         let shared = Arc::new(SharedEngine { cfg: RwLock::new(cfg), cache: Mutex::new(HashMap::new()), in_flight: Mutex::new(HashMap::new()), bypass_domains: Mutex::new(HashMap::new()), ring_log: RingLog::default(), file_logger, stats: EngineStats::default(), stop: AtomicBool::new(false) });
@@ -214,36 +268,25 @@ impl LocalDnsServer {
         spawn_workers(job_rx, &shared, &mut threads);
         threads.push(enqueue_udp(udp, job_tx.clone(), shared.clone())?);
         threads.push(enqueue_tcp(tcp, job_tx.clone(), shared.clone()));
-
         let mut bound_ip6 = None;
         let addr6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 53);
         if let Ok(udp6) = UdpSocket::bind(addr6) && let Ok(tcp6) = TcpListener::bind(addr6) {
             let _ = udp6.set_read_timeout(Some(Duration::from_millis(300)));
             let _ = tcp6.set_nonblocking(true);
-            if let Ok(t6) = enqueue_udp(udp6, job_tx.clone(), shared.clone()) {
-                threads.push(t6);
-                threads.push(enqueue_tcp(tcp6, job_tx.clone(), shared.clone()));
-                bound_ip6 = Some(Ipv6Addr::LOCALHOST);
-            }
+            if let Ok(t6) = enqueue_udp(udp6, job_tx.clone(), shared.clone()) { threads.push(t6); threads.push(enqueue_tcp(tcp6, job_tx.clone(), shared.clone())); bound_ip6 = Some(Ipv6Addr::LOCALHOST); }
         }
         Ok(Self { bound_ip, bound_ip6, shared, job_tx: Some(job_tx), threads })
     }
-
     pub fn update_config(&self, cfg: EngineConfig) {
         if let Ok(mut w) = self.shared.cfg.write() { *w = cfg; }
         if let Ok(mut c) = self.shared.cache.lock() { c.clear(); }
         if let Ok(mut bp) = self.shared.bypass_domains.lock() { bp.clear(); }
     }
-
     pub fn stats(&self) -> (u64, u64, u64) { (self.shared.stats.total_queries.load(Ordering::Relaxed), self.shared.stats.hosts_hits.load(Ordering::Relaxed), self.shared.stats.cache_hits.load(Ordering::Relaxed)) }
     pub fn recent_logs(&self) -> Vec<DnsLogEntry> { self.shared.ring_log.snapshot() }
     pub fn clear_logs(&self) { self.shared.ring_log.clear(); }
 }
 
 impl Drop for LocalDnsServer {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
-        self.job_tx.take();
-        for t in self.threads.drain(..) { let _ = t.join(); }
-    }
+    fn drop(&mut self) { self.shared.stop.store(true, Ordering::Relaxed); self.job_tx.take(); for t in self.threads.drain(..) { let _ = t.join(); } }
 }

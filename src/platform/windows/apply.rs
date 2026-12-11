@@ -13,7 +13,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{GUID, PCSTR, PCWSTR, PWSTR};
 
 use crate::domain::matcher::{AdapterKind, classify_adapter};
-use crate::domain::profile::{DnsPair, DnsTransport, NetworkProfile, ProfileMode};
+use crate::domain::profile::{DnsEndpointKind, DnsPair, NetworkProfile, ProfileMode};
 use crate::platform::{AdapterSnapshot, PlatformError};
 use super::inspect::{WinAdapterInfo, list_adapters_with_luids};
 
@@ -115,18 +115,31 @@ pub fn apply_profile(profile: &NetworkProfile, target_adapter: &str, skip_dns: b
         }
     }
     if !skip_dns {
-        let mut dns4 = profile.dns4;
-        if let DnsTransport::DoH { url } = &profile.transport && super::extras::supports_native_doh() && !profile.use_local_engine {
-            if dns4.is_empty() && profile.dns6.is_empty()
-                && let Some(host) = url.strip_prefix("https://").and_then(|s| s.split(['/', ':']).next())
-                && let Ok(mut addrs) = (host, 443).to_socket_addrs()
-                && let Some(IpAddr::V4(v4)) = addrs.find(|a| a.is_ipv4()).map(|a| a.ip())
-            {
-                dns4.primary = Some(v4);
+        let doh_eps: Vec<_> = profile.enabled_dns().filter(|e| e.kind == DnsEndpointKind::DoH).collect();
+        if !doh_eps.is_empty() && super::extras::supports_native_doh() && !profile.requires_local_engine(true) {
+            let mut v4_list = Vec::new();
+            let mut v6_list = Vec::new();
+            let mut pairs = Vec::new();
+            for ep in doh_eps {
+                let url = ep.target.trim();
+                let resolved_ip = ep.secondary.trim().parse::<IpAddr>().ok().or_else(|| {
+                    let host = url.strip_prefix("https://")?.split(['/', ':']).next()?;
+                    (host, 443).to_socket_addrs().ok()?.next().map(|a| a.ip())
+                });
+                if let Some(ip) = resolved_ip {
+                    match ip {
+                        IpAddr::V4(v4) if v4_list.len() < 2 => v4_list.push(v4),
+                        IpAddr::V6(v6) if v6_list.len() < 2 => v6_list.push(v6),
+                        _ => {}
+                    }
+                    pairs.push((ip, url.to_string()));
+                }
             }
-            apply_dns(target_adapter, dns4, profile.dns6)?;
+            let dns4 = DnsPair { primary: v4_list.first().copied(), secondary: v4_list.get(1).copied() };
+            let dns6 = DnsPair { primary: v6_list.first().copied(), secondary: v6_list.get(1).copied() };
+            apply_dns(target_adapter, dns4, dns6)?;
             let mut registered = false;
-            for ip in dns4.servers().into_iter().map(IpAddr::V4).chain(profile.dns6.servers().into_iter().map(IpAddr::V6)) {
+            for (ip, url) in pairs {
                 let srv = format!("server={ip}");
                 let tpl = format!("dohtemplate={url}");
                 if run_netsh(&["dns", "add", "encryption", &srv, &tpl, "autoupgrade=yes", "udpfallback=no"]).is_ok() {
@@ -134,11 +147,11 @@ pub fn apply_profile(profile: &NetworkProfile, target_adapter: &str, skip_dns: b
                 }
             }
             if !registered {
-                return Err(PlatformError::CommandFailed { command: "netsh dns add encryption".into(), details: "Native DoH registration failed on this Windows build".into() });
+                return Err(PlatformError::CommandFailed { command: "netsh dns add encryption".into(), details: "Native DoH registration failed".into() });
             }
             return Ok(());
         }
-        apply_dns(target_adapter, dns4, profile.dns6)?;
+        apply_dns(target_adapter, profile.plain_dns4(), profile.plain_dns6())?;
     }
     Ok(())
 }

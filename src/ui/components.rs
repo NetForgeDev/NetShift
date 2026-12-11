@@ -52,7 +52,7 @@ pub fn suggest_box_origin(anchor: Point, scale: f32) -> Point {
 
 pub fn floating_suggestions_overlay<'a>(preset: ThemePreset, editor: &ProfileEditorState, learned: &LearnedHistory, anchor: Point, scale: f32) -> Option<Element<'a, Message>> {
     let field = editor.focused_field?;
-    let items = suggestions_for(field, editor.value(field), learned);
+    let items = suggestions_for(field, editor.value(field), editor.new_dns_kind, learned);
     if items.is_empty() { return None; }
     let t = tokens(preset);
     let origin = suggest_box_origin(anchor, scale);

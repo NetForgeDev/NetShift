@@ -100,3 +100,17 @@ where
 {
     Task::perform(async move { work() }, Message::ServiceActionDone)
 }
+
+pub fn handoff_to_service(
+    engine: &Arc<Mutex<Option<LocalDnsServer>>>,
+    watchdog: &Arc<Mutex<Option<usize>>>,
+    autostart: bool,
+) -> Task<Message> {
+    let eng = engine.clone();
+    let wd = watchdog.clone();
+    run_service_bg(move || {
+        if let Ok(mut g) = eng.lock() { *g = None; }
+        crate::app_actions::signal_watchdog_clean_exit(&wd);
+        service::install_and_start(autostart).map(|()| "Windows Service active (handoff complete)".into()).map_err(|e| e.to_string())
+    })
+}

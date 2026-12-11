@@ -27,6 +27,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("--service") => {
             netshift::platform::windows::service::run_service_dispatcher()?;
         }
+        Some("--watchdog") => {
+            let pid: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let ev = args.get(2).map(String::as_str).unwrap_or("");
+            run_watchdog(pid, ev);
+        }
         Some("status") => {
             let def = backend.default_active_adapter()?.unwrap_or_else(|| "None".into());
             println!("Elevated: {} | Default adapter: {def}", backend.is_elevated());
@@ -62,6 +67,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(other) => return Err(format!("Unknown command '{other}'. Try: status | apply <name> | reset <adapter> | flush-dns").into()),
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn run_watchdog(pid: u32, event_name: &str) {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{INFINITE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE, SYNCHRONIZATION_ACCESS_RIGHTS, WaitForMultipleObjects};
+    use windows::core::PCWSTR;
+    if pid == 0 || event_name.is_empty() { return; }
+    let ev_w: Vec<u16> = event_name.encode_utf16().chain(Some(0)).collect();
+    let Ok(proc_h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else { return; };
+    let Ok(ev_h) = (unsafe { OpenEventW(SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000), false, PCWSTR(ev_w.as_ptr())) }) else {
+        let _ = unsafe { CloseHandle(proc_h) };
+        return;
+    };
+    let handles = [ev_h, proc_h];
+    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+    let _ = unsafe { CloseHandle(ev_h) };
+    let _ = unsafe { CloseHandle(proc_h) };
+    if wait != WAIT_OBJECT_0 && let Ok(adapters) = netshift::platform::windows::inspect::list_adapters_with_luids() {
+        for a in adapters {
+            if a.state.dns4.iter().any(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53) {
+                let _ = netshift::platform::windows::apply::reset_adapter(&a.state.name, false, true);
+            }
+        }
+    }
 }
 
 fn main() -> ExitCode {

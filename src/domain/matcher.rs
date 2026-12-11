@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use super::profile::{AdapterTarget, DnsPair, DnsTransport, NetworkProfile, ProfileMode};
+use super::profile::{AdapterTarget, DnsEndpointKind, DnsPair, NetworkProfile, ProfileMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
@@ -82,24 +82,19 @@ pub fn resolve_target_adapter<'a>(
 }
 
 pub fn matches_profile(profile: &NetworkProfile, state: &AdapterState) -> bool {
-    if !matches!(profile.transport, DnsTransport::Plain) || profile.use_local_engine {
-        let local_loopback = state.dns4.first().is_some_and(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53);
-        if local_loopback {
-            return false;
-        }
+    if (profile.use_local_engine || profile.enabled_dns().any(|e| e.kind != DnsEndpointKind::Plain))
+        && state.dns4.first().is_some_and(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53)
+    {
+        return false;
     }
+    let dns4 = profile.plain_dns4();
+    let dns6 = profile.plain_dns6();
     match profile.mode {
         ProfileMode::DnsOnly => {
             let v4_match = state.dns4_static
-                && profile.dns4.primary.is_some_and(|d1| {
-                    state.dns4.first() == Some(&d1)
-                        && profile.dns4.secondary.is_none_or(|d2| state.dns4.get(1) == Some(&d2))
-                });
+                && dns4.primary.is_some_and(|d1| state.dns4.first() == Some(&d1) && dns4.secondary.is_none_or(|d2| state.dns4.get(1) == Some(&d2)));
             let v6_match = state.dns6_static
-                && profile.dns6.primary.is_some_and(|d1| {
-                    state.dns6.first() == Some(&d1)
-                        && profile.dns6.secondary.is_none_or(|d2| state.dns6.get(1) == Some(&d2))
-                });
+                && dns6.primary.is_some_and(|d1| state.dns6.first() == Some(&d1) && dns6.secondary.is_none_or(|d2| state.dns6.get(1) == Some(&d2)));
             v4_match || v6_match
         }
         ProfileMode::StaticIpAndDns => {
@@ -146,11 +141,11 @@ pub fn plan_profile_reset(
 
     if resetting.mode == ProfileMode::DnsOnly {
         if let Some(static_p) = same_adapter_others().find(|p| {
-            p.mode == ProfileMode::StaticIpAndDns && (!p.dns4.is_empty() || !p.dns6.is_empty())
+            p.mode == ProfileMode::StaticIpAndDns && (!p.plain_dns4().is_empty() || !p.plain_dns6().is_empty())
         }) {
             return ResetAction::RevertDnsToProfile {
-                dns4: static_p.dns4,
-                dns6: static_p.dns6,
+                dns4: static_p.plain_dns4(),
+                dns6: static_p.plain_dns6(),
                 source_name: static_p.name.clone(),
             };
         }
