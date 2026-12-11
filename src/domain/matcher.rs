@@ -49,7 +49,7 @@ pub fn classify_adapter(name: &str) -> AdapterKind {
     let lower = name.to_ascii_lowercase();
     let has = |keys: &[&str]| keys.iter().any(|k| lower.contains(k));
 
-    if has(&["vpn", "wireguard", "tap", "tun", "wintun", "sing-box", "clash", "v2ray", "xray", "tailscale", "zerotier", "throne"]) {
+    if has(&["vpn", "wireguard", "tap", "tun", "wintun", "sing-box", "clash", "v2ray", "xray", "tailscale", "zerotier", "throne", "warp", "mullvad", "nordlynx", "nekoray", "nekobox", "hiddify", "outline", "amnezia", "proton"]) {
         AdapterKind::Vpn
     } else if has(&["local area connection*", "vethernet", "vmware", "virtual", "vbox", "hyper-v", "wsl"]) {
         AdapterKind::Virtual

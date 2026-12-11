@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,11 +29,30 @@ pub struct EngineStats {
 
 type DnsCache = Mutex<HashMap<(String, u16), (Instant, Vec<u8>)>>;
 
+const MAX_WORKERS: usize = 48;
+
 struct SharedEngine {
     cfg: RwLock<EngineConfig>,
     cache: DnsCache,
+    in_flight: Mutex<HashMap<(String, u16), usize>>,
+    loop_hits: Mutex<HashMap<String, (u8, Instant)>>,
+    bypass_domains: Mutex<HashMap<String, Instant>>,
+    active_workers: AtomicUsize,
     stats: EngineStats,
     stop: AtomicBool,
+}
+
+struct QueryGuard<'a> {
+    shared: &'a SharedEngine,
+    key: (String, u16),
+}
+
+impl Drop for QueryGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.shared.in_flight.lock() && let Some(c) = map.get_mut(&self.key) {
+            if *c <= 1 { map.remove(&self.key); } else { *c -= 1; }
+        }
+    }
 }
 
 pub struct LocalDnsServer {
@@ -54,6 +73,38 @@ fn forward_custom_dns(server: &str, query: &[u8]) -> Result<Vec<u8>, String> {
         s.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("Invalid DNS server")?
     };
     forward_udp(addr, query)
+}
+
+fn url_host(raw: &str) -> Option<String> {
+    let s = raw.trim().split("://").nth(1).unwrap_or(raw.trim());
+    let hp = s.rsplit_once('@').map_or(s, |(_, r)| r).split('/').next()?;
+    let h = hp.strip_prefix('[').and_then(|r| r.split(']').next()).unwrap_or_else(|| hp.split(':').next().unwrap_or(""));
+    (!h.is_empty() && h.parse::<IpAddr>().is_err()).then(|| h.to_ascii_lowercase())
+}
+
+fn is_transport_host(cfg: &EngineConfig, qname: &str) -> bool {
+    let q = qname.to_ascii_lowercase();
+    let hosts: Vec<String> = match &cfg.transport {
+        DnsTransport::Plain => Vec::new(),
+        DnsTransport::DoH { url } => url_host(url).into_iter().collect(),
+        DnsTransport::DoT { host, .. } | DnsTransport::DoQ { host, .. } => vec![host.to_ascii_lowercase()],
+        DnsTransport::Proxy { proxy_url, upstream } => [url_host(proxy_url), url_host(upstream)].into_iter().flatten().collect(),
+    };
+    hosts.into_iter().any(|h| q == h)
+}
+
+fn resolve_direct_bypass(cfg: &EngineConfig, query: &[u8]) -> Result<Vec<u8>, String> {
+    let mut cands = Vec::new();
+    for ip in [cfg.fallback_dns, cfg.bootstrap].into_iter().flatten() {
+        if !ip.is_loopback() && !cands.contains(&ip) { cands.push(ip); }
+    }
+    for def in [IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))] {
+        if !cands.contains(&def) { cands.push(def); }
+    }
+    for ip in cands {
+        if let Ok(resp) = forward_udp(SocketAddr::new(ip, 53), query) { return Ok(resp); }
+    }
+    Err("All direct bypass DNS servers failed".into())
 }
 
 fn resolve_query(shared: &SharedEngine, query: &[u8]) -> Vec<u8> {
@@ -78,16 +129,38 @@ fn resolve_query(shared: &SharedEngine, query: &[u8]) -> Vec<u8> {
         return resp;
     }
 
-    let res = match &cfg.transport {
-        DnsTransport::Plain => {
-            let upstream = cfg.fallback_dns.or(cfg.bootstrap).unwrap_or(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)));
-            forward_udp(SocketAddr::new(upstream, 53), query)
-                .or_else(|e| if upstream.is_ipv6() { forward_udp(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53), query) } else { Err(e) })
+    let is_bypassed = is_transport_host(&cfg, &q.qname)
+        || shared.bypass_domains.lock().ok().and_then(|m| m.get(&q.qname).copied()).is_some_and(|exp| exp > Instant::now());
+    let reentrant = shared.in_flight.lock().ok().is_some_and(|mut m| {
+        let count = m.entry(key.clone()).or_insert(0);
+        let already = *count > 0;
+        *count += 1;
+        already
+    });
+    let _guard = QueryGuard { shared, key: key.clone() };
+
+    if reentrant && let Ok(mut hits) = shared.loop_hits.lock() {
+        let entry = hits.entry(q.qname.clone()).or_insert((0, Instant::now()));
+        if entry.1.elapsed() > Duration::from_secs(10) { *entry = (1, Instant::now()); } else { entry.0 += 1; }
+        if entry.0 >= 2 && let Ok(mut bp) = shared.bypass_domains.lock() {
+            bp.insert(q.qname.clone(), Instant::now() + Duration::from_secs(600));
         }
-        DnsTransport::DoH { url } => forward_doh(url, query, None),
-        DnsTransport::DoT { host, port } => forward_dot(host, *port, cfg.bootstrap, query),
-        DnsTransport::DoQ { host, port } => forward_doq(host, *port, cfg.bootstrap, query),
-        DnsTransport::Proxy { proxy_url, upstream } => forward_via_proxy(proxy_url, upstream, query),
+    }
+
+    let res = if is_bypassed || reentrant {
+        resolve_direct_bypass(&cfg, query)
+    } else {
+        match &cfg.transport {
+            DnsTransport::Plain => {
+                let upstream = cfg.fallback_dns.or(cfg.bootstrap).unwrap_or(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)));
+                forward_udp(SocketAddr::new(upstream, 53), query)
+                    .or_else(|e| if upstream.is_ipv6() { forward_udp(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53), query) } else { Err(e) })
+            }
+            DnsTransport::DoH { url } => forward_doh(url, query, None),
+            DnsTransport::DoT { host, port } => forward_dot(host, *port, cfg.bootstrap, query),
+            DnsTransport::DoQ { host, port } => forward_doq(host, *port, cfg.bootstrap, query),
+            DnsTransport::Proxy { proxy_url, upstream } => forward_via_proxy(proxy_url, upstream, query),
+        }
     };
 
     match res {
@@ -130,8 +203,11 @@ fn spawn_udp_loop(udp: UdpSocket, shared: Arc<SharedEngine>) -> Result<JoinHandl
             let pkt = buf[..n].to_vec();
             let sh = shared.clone();
             let sock = udp_send.try_clone().ok();
+            if sh.active_workers.load(Ordering::Relaxed) >= MAX_WORKERS { continue; }
+            sh.active_workers.fetch_add(1, Ordering::Relaxed);
             std::thread::spawn(move || {
                 let resp = resolve_query(&sh, &pkt);
+                sh.active_workers.fetch_sub(1, Ordering::Relaxed);
                 if let Some(s) = sock && !resp.is_empty() { let _ = s.send_to(&resp, peer); }
             });
         }
@@ -143,8 +219,13 @@ fn spawn_tcp_loop(tcp: TcpListener, shared: Arc<SharedEngine>) -> JoinHandle<()>
         while !shared.stop.load(Ordering::Relaxed) {
             match tcp.accept() {
                 Ok((mut stream, _)) => {
+                    if shared.active_workers.load(Ordering::Relaxed) >= MAX_WORKERS { continue; }
                     let sh = shared.clone();
-                    std::thread::spawn(move || handle_tcp_client(&sh, &mut stream));
+                    sh.active_workers.fetch_add(1, Ordering::Relaxed);
+                    std::thread::spawn(move || {
+                        handle_tcp_client(&sh, &mut stream);
+                        sh.active_workers.fetch_sub(1, Ordering::Relaxed);
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(120)),
                 Err(_) => break,
@@ -159,6 +240,10 @@ impl LocalDnsServer {
         let shared = Arc::new(SharedEngine {
             cfg: RwLock::new(cfg),
             cache: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(HashMap::new()),
+            loop_hits: Mutex::new(HashMap::new()),
+            bypass_domains: Mutex::new(HashMap::new()),
+            active_workers: AtomicUsize::new(0),
             stats: EngineStats::default(),
             stop: AtomicBool::new(false),
         });
@@ -181,6 +266,7 @@ impl LocalDnsServer {
     pub fn update_config(&self, cfg: EngineConfig) {
         if let Ok(mut w) = self.shared.cfg.write() { *w = cfg; }
         if let Ok(mut c) = self.shared.cache.lock() { c.clear(); }
+        if let Ok(mut bp) = self.shared.bypass_domains.lock() { bp.clear(); }
     }
 
     pub fn stats(&self) -> (u64, u64, u64) {

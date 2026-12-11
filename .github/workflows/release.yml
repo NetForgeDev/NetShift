@@ -29,7 +29,7 @@ jobs:
       - name: Package Portable ZIP and NSIS Installer
         shell: pwsh
         run: |
-          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) { $env:PATH += ";C:\Program Files (x86)\NSIS" }
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;${env:ProgramFiles}\NSIS" }
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
           makensis "/DVERSION=$ver" installer/netshift.nsi
 
