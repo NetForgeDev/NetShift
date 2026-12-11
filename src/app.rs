@@ -58,8 +58,9 @@ fn launch_gui() -> iced::Result {
     let init_scale = load_store(&default_config_path()).map_or(1.08, |s| s.settings.ui_scale);
     iced::application(NetShiftApp::boot, NetShiftApp::update, NetShiftApp::view)
         .title("NetShift").theme(NetShiftApp::theme).scale_factor(NetShiftApp::scale_factor)
-        .subscription(NetShiftApp::subscription).exit_on_close_request(false)
+        .subscription(NetShiftApp::subscription)
         .window(window::Settings { min_size: Some(Size::new(780.0, 520.0)), icon: window::icon::from_rgba(crate::ui::icon::render_rgba(32), 32, 32).ok(), ..Default::default() })
+        .exit_on_close_request(false)
         .window_size(window_size_for(init_scale)).centered().run()
 }
 
