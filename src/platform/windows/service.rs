@@ -13,6 +13,7 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
+use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
 use crate::domain::profile::DnsTransport;
 use crate::platform::PlatformError;
@@ -164,7 +165,11 @@ fn service_main(_args: Vec<OsString>) {
     let cfg_path = default_config_path();
     let store = load_store(&cfg_path).unwrap_or_default();
     let bind_ip: Ipv4Addr = store.settings.local_dns_ip.parse().unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
-    let server = LocalDnsServer::start(bind_ip, build_engine_cfg(&store)).ok();
+    let logger = ServiceFileLogger::new(service_log_path(&cfg_path));
+    let server = match LocalDnsServer::start_with_logger(bind_ip, build_engine_cfg(&store), Some(logger.clone())) {
+        Ok(s) => Some(s),
+        Err(e) => { logger.log_error("SERVICE", &format!("Failed to bind DNS server: {e}")); None }
+    };
     let mut last_mod: Option<SystemTime> = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
 
     while !stop.load(Ordering::Relaxed) {

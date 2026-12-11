@@ -11,6 +11,7 @@ use crate::app_actions::{ApplyProfileParams, apply_profile_task, cleanup_local_d
 use crate::app_ops::{check_update_task, engine_stats_stream, install_update_task, load_network_snapshot, monitor_stream, rollback_tick_stream, run_profiles_bench_task, spawn_bg, toast_timeout_task, tray_stream};
 use crate::app_ui_ops::{apply_hosts_import, get_target_text, refresh_telemetry, run_host_test, run_service_bg, set_target_text, sync_engine_rules};
 use crate::dns_engine::server::LocalDnsServer;
+use crate::dns_engine::log::service_log_path;
 use crate::domain::matcher::{AdapterState, matches_profile};
 use crate::domain::hosts::{export_host_rules, parse_host_rules_bulk};
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
@@ -19,7 +20,7 @@ use crate::platform::{AdapterSnapshot, NetworkBackend};
 use crate::platform::windows::{WindowsBackend, extras, service, tray::TrayCommand};
 use crate::storage::{BackgroundMode, ProfileStore, default_config_path, load_store, save_store};
 use crate::ui::components::{confirm_dialog, context_menu_overlay, floating_suggestions_overlay, floating_toast, suggest_box_origin};
-use crate::ui::hosts_view::view_hosts;
+use crate::ui::hosts_view::{HostsViewProps, view_hosts};
 use crate::ui::messages::{ActionFeedback, ActiveTab, AdapterChoice, ConfirmAction, ContextMenuTarget, EngineTelemetry, HostRuleDraft, Message, ModeFilter, NetworkSnapshotData, ProfileEditorState, ToastKind, UpdateStatus};
 use crate::ui::profiles_view::{ProfilesViewProps, view_profiles};
 use crate::ui::settings_view::{SettingsViewProps, view_settings};
@@ -32,6 +33,7 @@ pub struct NetShiftApp {
     active_tab: ActiveTab, search: String, mode_filter: ModeFilter, editor: Option<ProfileEditorState>,
     host_draft: HostRuleDraft, engine: Arc<Mutex<Option<LocalDnsServer>>>, engine_telemetry: EngineTelemetry,
     bulk_mode: bool, bulk_content: text_editor::Content, active_local_adapter: Option<String>,
+    show_live_log: bool, log_paused: bool,
     undo_snapshot: Option<AdapterSnapshot>, pending_rollback: Option<(AdapterSnapshot, u64)>, pending_confirm: Option<ConfirmAction>,
     toast: Option<(u64, ToastKind, String)>, toast_seq: u64, latencies: HashMap<String, Option<u32>>,
     benching: bool, sort_by_ping: bool, update_status: UpdateStatus, last_auto_ssid: Option<String>,
@@ -70,9 +72,9 @@ impl NetShiftApp {
         let (store, warn) = match load_store(&config_path) { Ok(s) => (s, None), Err(e) => (ProfileStore::default(), Some(format!("Config warning: {e}"))) };
         let auto_upd = store.settings.auto_check_updates;
         let engine = Arc::new(Mutex::new(None));
-        let engine_telemetry = refresh_telemetry(&store, &engine);
+        let engine_telemetry = refresh_telemetry(&store, &engine, false);
         let mut app = Self {
-            config_path, store, editor: None, host_draft: HostRuleDraft::default(), bulk_mode: false, bulk_content: text_editor::Content::new(), active_local_adapter: None, engine, engine_telemetry,
+            config_path, store, editor: None, host_draft: HostRuleDraft::default(), bulk_mode: false, bulk_content: text_editor::Content::new(), show_live_log: false, log_paused: false, active_local_adapter: None, engine, engine_telemetry,
             snapshot: NetworkSnapshotData { elevated: false, is_win11: false, default_adapter: None, adapters: Vec::new(), default_metric_adapter: None, current_ssid: None },
             inspected: AdapterChoice::Auto(None), active_tab: ActiveTab::Profiles, search: String::new(), mode_filter: ModeFilter::All,
             undo_snapshot: None, pending_rollback: None, pending_confirm: None, toast: None, toast_seq: 0,
@@ -134,14 +136,14 @@ impl NetShiftApp {
         match msg {
             Message::SwitchTab(t) => self.active_tab = t,
             Message::RefreshNetwork | Message::NetworkEventTick => return Self::refresh_task(),
-            Message::EngineStatsTick => self.engine_telemetry = refresh_telemetry(&self.store, &self.engine),
+            Message::EngineStatsTick => self.engine_telemetry = refresh_telemetry(&self.store, &self.engine, self.show_live_log && !self.log_paused),
             Message::NetworkLoaded(Ok(data)) => {
                 if let AdapterChoice::Auto(_) = self.inspected { self.inspected = AdapterChoice::Auto(data.default_adapter.clone()); }
                 let newly_up: Vec<String> = data.adapters.iter().filter(|a| a.is_up && !self.snapshot.adapters.iter().any(|old| old.name == a.name && old.is_up)).map(|a| a.name.clone()).collect();
                 let old_def = self.snapshot.default_adapter.clone();
                 let ssid = data.current_ssid.clone();
                 self.snapshot = data;
-                self.engine_telemetry = refresh_telemetry(&self.store, &self.engine);
+                self.engine_telemetry = refresh_telemetry(&self.store, &self.engine, self.show_live_log && !self.log_paused);
                 let first_load = !self.trimmed_once;
                 if first_load {
                     self.trimmed_once = true;
@@ -235,7 +237,7 @@ impl NetShiftApp {
                     } else { Task::none() },
                 };
             }
-            Message::ActionFinished(Ok(fb)) => { self.busy = false; if let Some(s) = fb.rollback_snapshot { self.pending_rollback = Some((s, self.store.settings.rollback_confirm_secs)); } self.engine_telemetry = refresh_telemetry(&self.store, &self.engine); let t = self.show_toast(ToastKind::Success, fb.message); return Task::batch([Self::refresh_task(), t]); }
+            Message::ActionFinished(Ok(fb)) => { self.busy = false; if let Some(s) = fb.rollback_snapshot { self.pending_rollback = Some((s, self.store.settings.rollback_confirm_secs)); } self.engine_telemetry = refresh_telemetry(&self.store, &self.engine, self.show_live_log && !self.log_paused); let t = self.show_toast(ToastKind::Success, fb.message); return Task::batch([Self::refresh_task(), t]); }
             Message::ActionFinished(Err(e)) => { self.busy = false; return self.show_toast(ToastKind::Error, e); }
             Message::SearchChanged(s) => self.search = s,
             Message::SetModeFilter(f) => self.mode_filter = f,
@@ -290,6 +292,13 @@ impl NetShiftApp {
                 Ok(rules) => { let count = rules.len(); self.store.host_rules = rules; self.bulk_mode = false; sync_engine_rules(&self.store, &self.engine); return Task::batch([self.persist_store(), self.show_toast(ToastKind::Success, format!("Saved {count} host rules"))]); }
                 Err(e) => return self.show_toast(ToastKind::Warning, e),
             },
+            Message::ToggleLiveLog => { self.show_live_log = !self.show_live_log; self.bulk_mode = false; self.engine_telemetry = refresh_telemetry(&self.store, &self.engine, self.show_live_log); }
+            Message::ToggleLogPause => self.log_paused = !self.log_paused,
+            Message::ClearLiveLogs => { if let Ok(g) = self.engine.lock() && let Some(s) = g.as_ref() { s.clear_logs(); } self.engine_telemetry.live_logs.clear(); }
+            Message::OpenServiceLog => {
+                let p = service_log_path(&self.config_path);
+                if p.exists() { let _ = extras::open_url(&p.to_string_lossy()); } else { return self.show_toast(ToastKind::Info, "No service errors logged yet"); }
+            }
             Message::DismissToast => self.toast = None,
             Message::ToastExpired(id) => { if self.toast.as_ref().is_some_and(|(cur, _, _)| *cur == id) { self.toast = None; } }
             Message::RunBenchmark => { self.benching = true; return run_profiles_bench_task(&self.store.profiles); }
@@ -305,7 +314,7 @@ impl NetShiftApp {
             Message::ToggleServiceAutostart(v) => match service::set_service_autostart(v) { Ok(()) => { self.store.settings.start_service_with_windows = v; return self.persist_store(); } Err(e) => return self.show_toast(ToastKind::Error, e.to_string()) },
             Message::ServiceInstallStart => { let auto = self.store.settings.start_service_with_windows; return run_service_bg(move || service::install_and_start(auto).map(|()| "Windows Service started".into()).map_err(|e| e.to_string())); }
             Message::ServiceStopRemove => return run_service_bg(|| service::stop_and_uninstall().map(|()| "Windows Service removed".into()).map_err(|e| e.to_string())),
-            Message::ServiceActionDone(Ok(m)) => { self.engine_telemetry = refresh_telemetry(&self.store, &self.engine); return self.show_toast(ToastKind::Success, m); }
+            Message::ServiceActionDone(Ok(m)) => { self.engine_telemetry = refresh_telemetry(&self.store, &self.engine, self.show_live_log && !self.log_paused); return self.show_toast(ToastKind::Success, m); }
             Message::ServiceActionDone(Err(e)) => return self.show_toast(ToastKind::Error, e),
             Message::CheckForUpdates => { self.update_status = UpdateStatus::Checking; return check_update_task(); }
             Message::UpdateCheckFinished(Ok(Some(info))) => self.update_status = UpdateStatus::Available(info),
@@ -369,7 +378,7 @@ impl NetShiftApp {
         }
         let body = match self.active_tab {
             ActiveTab::Profiles => view_profiles(ProfilesViewProps { preset, profiles: &self.store.profiles, active_names: &active_names, search: &self.search, filter: self.mode_filter, editor: self.editor.as_ref(), adapter_names: &adapter_names, default_active: self.snapshot.default_adapter.clone(), latencies: &self.latencies, benching: self.benching, sort_by_ping: self.sort_by_ping, busy: self.busy, learned: &self.store.learned, is_win11: self.snapshot.is_win11 }),
-            ActiveTab::Hosts => view_hosts(preset, &self.store.host_rules, &self.host_draft, &self.engine_telemetry, self.bulk_mode, &self.bulk_content),
+            ActiveTab::Hosts => view_hosts(HostsViewProps { preset, rules: &self.store.host_rules, draft: &self.host_draft, engine: &self.engine_telemetry, bulk_mode: self.bulk_mode, bulk_content: &self.bulk_content, show_live_log: self.show_live_log, log_paused: self.log_paused }),
             ActiveTab::Settings => view_settings(SettingsViewProps { settings: &self.store.settings, engine: &self.engine_telemetry, update_status: &self.update_status }),
         };
 

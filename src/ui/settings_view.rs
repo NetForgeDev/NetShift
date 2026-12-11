@@ -46,6 +46,7 @@ pub fn view_settings<'a>(props: SettingsViewProps<'a>) -> Element<'a, Message> {
     if svc.installed {
         svc_btns = svc_btns.push(button(text("Stop & Remove").size(12)).padding([6, 12]).style(btn_style(preset, BtnTone::Danger)).on_press(Message::ServiceStopRemove));
     }
+    svc_btns = svc_btns.push(button(text("Service Log").size(12)).padding([6, 10]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::OpenServiceLog));
 
     let engine_card = section_card(preset, column![
         row![

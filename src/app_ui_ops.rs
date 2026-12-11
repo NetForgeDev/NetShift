@@ -17,7 +17,7 @@ pub fn sync_engine_rules(store: &ProfileStore, engine: &Arc<Mutex<Option<LocalDn
     }
 }
 
-pub fn refresh_telemetry(store: &ProfileStore, engine: &Arc<Mutex<Option<LocalDnsServer>>>) -> EngineTelemetry {
+pub fn refresh_telemetry(store: &ProfileStore, engine: &Arc<Mutex<Option<LocalDnsServer>>>, include_logs: bool) -> EngineTelemetry {
     let svc = service::query_service_status();
     if let Ok(guard) = engine.lock() && let Some(srv) = guard.as_ref() {
         let (queries, hosts_hits, cache_hits) = srv.stats();
@@ -26,6 +26,7 @@ pub fn refresh_telemetry(store: &ProfileStore, engine: &Arc<Mutex<Option<LocalDn
             bound_ip: srv.bound_ip.to_string(),
             active_profile: store.active_local_profile.clone(),
             queries, hosts_hits, cache_hits, service: svc,
+            live_logs: if include_logs { srv.recent_logs() } else { Vec::new() },
         };
     }
     EngineTelemetry {

@@ -1,12 +1,14 @@
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 static DIRECT_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static PROXY_AGENTS: OnceLock<Mutex<HashMap<String, ureq::Agent>>> = OnceLock::new();
 static TLS_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 static QUIC_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
@@ -37,20 +39,26 @@ pub fn resolve_socket_addr(host: &str, port: u16, bootstrap: Option<IpAddr>) -> 
         .ok_or_else(|| format!("Failed to resolve {host}:{port}"))
 }
 
-pub fn forward_udp(server: SocketAddr, query: &[u8]) -> Result<Vec<u8>, String> {
+pub fn forward_udp_timeout(server: SocketAddr, query: &[u8], timeout_ms: u64) -> Result<Vec<u8>, String> {
     let bind: SocketAddr = if server.is_ipv4() {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
     } else {
         SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
     };
     let sock = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
-    let _ = sock.set_read_timeout(Some(Duration::from_secs(3)));
+    let dur = Some(Duration::from_millis(timeout_ms));
+    let _ = sock.set_read_timeout(dur);
+    let _ = sock.set_write_timeout(dur);
     sock.connect(server).map_err(|e| e.to_string())?;
     sock.send(query).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; 4096];
     let n = sock.recv(&mut buf).map_err(|e| e.to_string())?;
     buf.truncate(n);
     Ok(buf)
+}
+
+pub fn forward_udp(server: SocketAddr, query: &[u8]) -> Result<Vec<u8>, String> {
+    forward_udp_timeout(server, query, 3000)
 }
 
 pub fn write_tcp_dns(stream: &mut impl Write, query: &[u8]) -> Result<(), String> {
@@ -69,10 +77,23 @@ pub fn read_tcp_dns(stream: &mut impl Read) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn get_proxy_agent(proxy_url: &str) -> Result<ureq::Agent, String> {
+    let map = PROXY_AGENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() && let Some(cached) = guard.get(proxy_url) {
+        return Ok(cached.clone());
+    }
+    let proxy = ureq::Proxy::new(proxy_url).map_err(|e| e.to_string())?;
+    let agent: ureq::Agent = ureq::Agent::config_builder().proxy(Some(proxy)).timeout_global(Some(Duration::from_secs(5))).build().into();
+    if let Ok(mut guard) = map.lock() {
+        if guard.len() >= 16 { guard.clear(); }
+        guard.insert(proxy_url.to_string(), agent.clone());
+    }
+    Ok(agent)
+}
+
 pub fn forward_doh(url: &str, query: &[u8], proxy_url: Option<&str>) -> Result<Vec<u8>, String> {
-    let agent: ureq::Agent = if let Some(p) = proxy_url {
-        let proxy = ureq::Proxy::new(p).map_err(|e| e.to_string())?;
-        ureq::Agent::config_builder().proxy(Some(proxy)).timeout_global(Some(Duration::from_secs(5))).build().into()
+    let agent = if let Some(p) = proxy_url {
+        get_proxy_agent(p)?
     } else {
         DIRECT_AGENT.get_or_init(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into()).clone()
     };
@@ -91,6 +112,8 @@ pub fn forward_dot(host: &str, port: u16, bootstrap: Option<IpAddr>, query: &[u8
     let addr = resolve_socket_addr(host, port, bootstrap)?;
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| e.to_string())?;
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(3)));
+    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(3)));
     let sni = ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
     let conn = ClientConnection::new(tls_config().clone(), sni).map_err(|e| e.to_string())?;
     let mut tls = StreamOwned::new(conn, tcp);

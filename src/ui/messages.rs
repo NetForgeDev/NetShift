@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::domain::matcher::AdapterState;
+use crate::dns_engine::log::DnsLogEntry;
 use crate::domain::profile::ProfileMode;
 use crate::platform::AdapterSnapshot;
 use crate::platform::windows::service::ServiceStatusInfo;
@@ -47,6 +48,7 @@ pub struct EngineTelemetry {
     pub hosts_hits: u64,
     pub cache_hits: u64,
     pub service: ServiceStatusInfo,
+    pub live_logs: Vec<DnsLogEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +90,7 @@ pub enum Message {
     ApplyPresetToEditor(&'static str), PickSuggestion(EditorField, String), SaveEditor, DeleteProfile(String),
     HostDraftChanged(HostDraftField, String), HostKindChanged(HostRuleKind),
     SaveHostRule, EditHostRule(usize), CancelHostEdit, ToggleHostRule(usize, bool), DeleteHostRule(usize),
-    ToggleHostImport, ApplyHostImport, TestHostDomain, ToggleBulkHostEdit, HostBulkAction(iced::widget::text_editor::Action), SaveBulkHosts,
+    ToggleHostImport, ApplyHostImport, TestHostDomain, ToggleBulkHostEdit, HostBulkAction(iced::widget::text_editor::Action), SaveBulkHosts, ToggleLiveLog, ToggleLogPause, ClearLiveLogs, OpenServiceLog,
     DismissToast, ToastExpired(u64), NetworkEventTick, EngineStatsTick,
     RequestConfirm(ConfirmAction), ExecuteConfirmed, CancelConfirm,
     RunBenchmark, BenchmarkFinished(Vec<(String, Option<u32>)>), ToggleSortByPing, ImportGlobalPresets,
