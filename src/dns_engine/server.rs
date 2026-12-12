@@ -22,6 +22,7 @@ pub struct EngineConfig {
     pub host_rules: Vec<HostRule>,
     pub poison_ips: Vec<String>,
     pub optimize_fastest_ip: bool,
+    pub has_ipv6: bool,
 }
 
 #[derive(Default)]
@@ -33,8 +34,8 @@ struct SharedEngine {
     cfg: RwLock<EngineConfig>, cache: DnsCache, in_flight: Mutex<HashMap<(String, u16), usize>>,
     bound_ip: Ipv4Addr, sni_rules: Arc<RwLock<Vec<HostRule>>>,
     bypass_domains: Mutex<HashMap<String, Instant>>, health: HealthMap,
-    proxy_pids_cache: Mutex<(Instant, Vec<u32>)>, ring_log: RingLog, file_logger: Option<ServiceFileLogger>,
-    stats: EngineStats, stop: AtomicBool, sem: Arc<Semaphore>,
+    proxy_pids_cache: Mutex<(Instant, Vec<u32>)>, ring_log: Arc<RingLog>, file_logger: Option<ServiceFileLogger>,
+    sni_stop: Arc<AtomicBool>, stats: EngineStats, stop: AtomicBool, sem: Arc<Semaphore>,
 }
 
 struct QueryGuard<'a> { shared: &'a SharedEngine, key: (String, u16) }
@@ -54,9 +55,9 @@ fn probe_sender(peer: SocketAddr, is_tcp: bool) -> Option<u32> { crate::platform
 fn probe_sender(_peer: SocketAddr, _is_tcp: bool) -> Option<u32> { None }
 
 #[cfg(windows)]
-fn probe_proc_name(pid: Option<u32>) -> Option<String> { pid.and_then(crate::platform::windows::pid_probe::process_name_for_pid) }
+fn probe_proc_path(pid: Option<u32>) -> Option<String> { pid.and_then(crate::platform::windows::pid_probe::process_path_for_pid) }
 #[cfg(not(windows))]
-fn probe_proc_name(_pid: Option<u32>) -> Option<String> { None }
+fn probe_proc_path(_pid: Option<u32>) -> Option<String> { None }
 
 fn probe_fastest_v4(ips: &[Ipv4Addr]) -> Option<Ipv4Addr> {
     if ips.len() < 2 { return None; }
@@ -167,8 +168,9 @@ fn resolve_query_sync(shared: &SharedEngine, query: &[u8], sender_pid: Option<u3
     let cfg = shared.cfg.read().expect("engine rwlock").clone();
     let ms = || started.elapsed().as_millis().max(1) as u32;
 
-    let app_name = probe_proc_name(sender_pid).unwrap_or_default();
-    if let Some(rule) = find_matching_rule_for_app(&cfg.host_rules, &q.qname, (!app_name.is_empty()).then_some(app_name.as_str())) {
+    let proc_path = probe_proc_path(sender_pid);
+    let app_name = proc_path.as_deref().and_then(|p| p.rsplit(['\\', '/']).next()).unwrap_or("").to_string();
+    if let Some(rule) = find_matching_rule_for_app(&cfg.host_rules, &q.qname, proc_path.as_deref()) {
         shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
         let (route, res) = match &rule.action {
             HostAction::StaticIps { ipv4, ipv6 } => {
@@ -178,9 +180,10 @@ fn resolve_query_sync(shared: &SharedEngine, query: &[u8], sender_pid: Option<u3
             }
             HostAction::TunnelProxy { .. } => {
                 let pkt = build_static_response(query, &q, &[shared.bound_ip], &[]);
-                shared.ring_log.push(q.qname, q.qtype, "SNI-PROXY", "OK", ms(), shared.bound_ip.to_string(), app_name);
+                shared.ring_log.push(q.qname, q.qtype, "SNI-DNS", "OK", ms(), format_answer_summary(&pkt), app_name);
                 return pkt;
             }
+            HostAction::Bypass => ("BYPASS", resolve_direct_bypass(&cfg, query)),
             HostAction::ForwardDns { server } => ("HOST-DNS", forward_custom_dns(server, query)),
             HostAction::ForwardProxy { proxy_url, upstream } => ("HOST-PROXY", forward_via_proxy(proxy_url, upstream, query)),
         };
@@ -188,6 +191,12 @@ fn resolve_query_sync(shared: &SharedEngine, query: &[u8], sender_pid: Option<u3
             Ok(mut r) => { rewrite_tx_id(&mut r, q.tx_id); shared.ring_log.push(q.qname, q.qtype, route, "OK", ms(), format_answer_summary(&r), app_name); r }
             Err(e) => { if let Some(fl) = &shared.file_logger { fl.log_error(route, &format!("{}: {e}", q.qname)); } shared.ring_log.push(q.qname, q.qtype, route, "ERR", ms(), e, app_name); build_servfail(query) }
         };
+    }
+
+    if q.qtype == 28 && !cfg.has_ipv6 {
+        let pkt = build_static_response(query, &q, &[], &[]);
+        shared.ring_log.push(q.qname, q.qtype, "NO-V6", "OK", ms(), "IPv6 disabled (no IPv6 route)".into(), app_name);
+        return pkt;
     }
 
     let key = (q.qname.clone(), q.qtype);
@@ -207,7 +216,7 @@ fn resolve_query_sync(shared: &SharedEngine, query: &[u8], sender_pid: Option<u3
 
     let mut last_err = None;
     let mut final_hit: Option<(&'static str, Vec<u8>)> = None;
-    if depth == 0 {
+    if depth < 3 {
         let candidates: Vec<&DnsEndpoint> = cfg.endpoints.iter().filter(|e| e.enabled && !(skip_proxy && e.kind == DnsEndpointKind::Proxy)).collect();
         let any_healthy = candidates.iter().any(|e| !is_tripped(shared, &ep_key(e)));
         for ep in candidates {
@@ -228,7 +237,7 @@ fn resolve_query_sync(shared: &SharedEngine, query: &[u8], sender_pid: Option<u3
             }
         }
     }
-    if final_hit.is_none() && (skip_proxy || depth >= 1 || cfg.endpoints.iter().all(|e| !e.enabled)) {
+    if final_hit.is_none() && (skip_proxy || depth >= 3 || cfg.endpoints.iter().all(|e| !e.enabled)) {
         match resolve_direct_bypass(&cfg, query) { Ok(r) => final_hit = Some(("BYPASS", r)), Err(e) => if last_err.is_none() { last_err = Some(("BYPASS", e)); } }
     }
 
@@ -260,7 +269,7 @@ async fn resolve_async(shared: Arc<SharedEngine>, pkt: Vec<u8>, pid: Option<u32>
     let Ok(_permit) = shared.sem.clone().try_acquire_owned() else { return build_servfail(&pkt); };
     let fallback = build_servfail(&pkt);
     let fut = tokio::task::spawn_blocking(move || resolve_query_sync(&shared, &pkt, pid));
-    match tokio::time::timeout(Duration::from_secs(5), fut).await { Ok(Ok(r)) => r, _ => fallback }
+    match tokio::time::timeout(Duration::from_secs(8), fut).await { Ok(Ok(r)) => r, _ => fallback }
 }
 
 fn spawn_async_udp(rt: &tokio::runtime::Runtime, std_udp: UdpSocket, sh: Arc<SharedEngine>) -> Result<(), String> {
@@ -271,7 +280,7 @@ fn spawn_async_udp(rt: &tokio::runtime::Runtime, std_udp: UdpSocket, sh: Arc<Sha
         while !sh.stop.load(Ordering::Relaxed) {
             let Ok((n, peer)) = sock.recv_from(&mut buf).await else { continue; };
             let pkt = buf[..n].to_vec();
-            let has_proxy = sh.cfg.read().ok().is_some_and(|c| c.endpoints.iter().any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy));
+            let has_proxy = sh.cfg.read().ok().is_some_and(|c| c.endpoints.iter().any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy) || c.host_rules.iter().any(|r| r.enabled && !r.app.trim().is_empty() && r.app.trim() != "*"));
             let pid = if has_proxy { probe_sender(peer, false) } else { None };
             let (s_clone, sh_clone) = (sock.clone(), sh.clone());
             tokio::spawn(async move { let r = resolve_async(sh_clone, pkt, pid).await; if !r.is_empty() { let _ = s_clone.send_to(&r, peer).await; } });
@@ -286,7 +295,7 @@ fn spawn_async_tcp(rt: &tokio::runtime::Runtime, std_tcp: TcpListener, sh: Arc<S
     rt.spawn(async move {
         while !sh.stop.load(Ordering::Relaxed) {
             let Ok((mut stream, peer)) = listener.accept().await else { continue; };
-            let has_proxy = sh.cfg.read().ok().is_some_and(|c| c.endpoints.iter().any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy));
+            let has_proxy = sh.cfg.read().ok().is_some_and(|c| c.endpoints.iter().any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy) || c.host_rules.iter().any(|r| r.enabled && !r.app.trim().is_empty() && r.app.trim() != "*"));
             let pid = if has_proxy { probe_sender(peer, true) } else { None };
             let sh_clone = sh.clone();
             tokio::spawn(async move {
@@ -324,8 +333,9 @@ impl LocalDnsServer {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(64).enable_all().build().map_err(|e| e.to_string())?;
         let sni_rules = Arc::new(RwLock::new(cfg.host_rules.clone()));
         let sni_stop = Arc::new(AtomicBool::new(false));
-        super::sni_proxy::spawn_sni_listeners(bound_ip, sni_stop, sni_rules.clone());
-        let shared = Arc::new(SharedEngine { bound_ip, sni_rules, cfg: RwLock::new(cfg), cache: Mutex::new(HashMap::new()), in_flight: Mutex::new(HashMap::new()), bypass_domains: Mutex::new(HashMap::new()), health: Mutex::new(HashMap::new()), proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())), ring_log: RingLog::default(), file_logger, stats: EngineStats::default(), stop: AtomicBool::new(false), sem: Arc::new(Semaphore::new(96)) });
+        let ring_log = Arc::new(RingLog::default());
+        super::sni_proxy::spawn_sni_listeners(bound_ip, sni_stop.clone(), sni_rules.clone(), ring_log.clone(), file_logger.clone());
+        let shared = Arc::new(SharedEngine { bound_ip, sni_rules, cfg: RwLock::new(cfg), cache: Mutex::new(HashMap::new()), in_flight: Mutex::new(HashMap::new()), bypass_domains: Mutex::new(HashMap::new()), health: Mutex::new(HashMap::new()), proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())), ring_log, file_logger, sni_stop, stats: EngineStats::default(), stop: AtomicBool::new(false), sem: Arc::new(Semaphore::new(96)) });
         spawn_async_udp(&rt, udp, shared.clone())?;
         spawn_async_tcp(&rt, tcp, shared.clone())?;
         let mut bound_ip6 = None;
@@ -351,5 +361,5 @@ impl LocalDnsServer {
 }
 
 impl Drop for LocalDnsServer {
-    fn drop(&mut self) { self.shared.stop.store(true, Ordering::Relaxed); if let Some(rt) = self.rt.take() { rt.shutdown_timeout(Duration::from_millis(300)); } }
+    fn drop(&mut self) { self.shared.stop.store(true, Ordering::Relaxed); self.shared.sni_stop.store(true, Ordering::Relaxed); if let Some(rt) = self.rt.take() { rt.shutdown_timeout(Duration::from_millis(300)); } }
 }

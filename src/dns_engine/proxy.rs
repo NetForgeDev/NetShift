@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::upstream::{forward_doh, read_tcp_dns, write_tcp_dns};
 
-type TcpPoolMap = HashMap<(String, String), Vec<TcpStream>>;
+type TcpPoolMap = HashMap<(String, String), Vec<(TcpStream, Instant)>>;
 static TCP_POOL: OnceLock<Mutex<TcpPoolMap>> = OnceLock::new();
 
 struct ProxyEndpoint<'a> {
@@ -157,15 +157,23 @@ pub fn open_proxy_tunnel(proxy_url: &str, dst_host: &str, dst_port: u16) -> Resu
 
 fn take_pooled_stream(key: &(String, String)) -> Option<TcpStream> {
     let pool = TCP_POOL.get_or_init(|| Mutex::new(HashMap::new()));
-    pool.lock().ok()?.get_mut(key)?.pop()
+    let mut map = pool.lock().ok()?;
+    let list = map.get_mut(key)?;
+    while let Some((stream, ts)) = list.pop() {
+        if ts.elapsed() < Duration::from_secs(8) {
+            return Some(stream);
+        }
+    }
+    None
 }
 
 fn return_pooled_stream(key: (String, String), stream: TcpStream) {
     let pool = TCP_POOL.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut map) = pool.lock() {
         let list = map.entry(key).or_default();
+        list.retain(|(_, ts)| ts.elapsed() < Duration::from_secs(8));
         if list.len() < 4 {
-            list.push(stream);
+            list.push((stream, Instant::now()));
         }
     }
 }

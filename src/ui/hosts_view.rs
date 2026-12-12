@@ -17,6 +17,7 @@ fn rule_summary(r: &HostRule) -> (&'static str, String) {
         HostAction::ForwardDns { server } => ("DNS", server.clone()),
         HostAction::ForwardProxy { proxy_url, upstream } => ("PROXY-DNS", format!("{proxy_url} -> {upstream}")),
         HostAction::TunnelProxy { proxy_url } => ("SNI-TUNNEL", format!("Traffic via {proxy_url}")),
+        HostAction::Bypass => ("BYPASS", "Direct System DNS (skips proxy/tunnel)".into()),
     }
 }
 
@@ -30,7 +31,7 @@ pub struct HostsViewProps<'a> {
 pub fn view_hosts<'a>(props: HostsViewProps<'a>) -> Element<'a, Message> {
     let HostsViewProps { preset, rules, draft, engine, bulk_mode, bulk_content, show_live_log, log_paused, log_filter, log_search, log_content } = props;
     let t = tokens(preset);
-    let kinds = vec![HostRuleKind::StaticIps, HostRuleKind::ForwardDns, HostRuleKind::ForwardProxy, HostRuleKind::TunnelProxy];
+    let kinds = vec![HostRuleKind::StaticIps, HostRuleKind::ForwardDns, HostRuleKind::ForwardProxy, HostRuleKind::TunnelProxy, HostRuleKind::Bypass];
 
     let engine_badge = if engine.running_in_app {
         badge(format!("Engine Active · {}:53", engine.bound_ip), t.success)
@@ -66,7 +67,7 @@ pub fn view_hosts<'a>(props: HostsViewProps<'a>) -> Element<'a, Message> {
     if bulk_mode {
         return section_card(preset, column![
             row![text("Bulk Hosts & Split-DNS Editor").size(16).color(t.text_primary), space().width(Length::Fill), engine_badge].align_y(Alignment::Center),
-            text("Syntax: `IP1,IP2 domain [@app.exe]` | `dns://srv domain` | `proxy://url|up domain` | `tunnel://url domain` | `#!` = disabled").size(11).color(t.text_dim),
+            text("Syntax: `IP1,IP2 domain [@app_or_folder]` | `dns://srv domain` | `proxy://url|up domain` | `tunnel://url domain` | `bypass * @C:\\Folder\\` | `#!` = disabled").size(11).color(t.text_dim),
             text_editor(bulk_content).on_action(Message::HostBulkAction).height(Length::Fill).padding(10).style(editor_box_style(preset)),
             row![
                 button(text("Save All Rules").size(13)).padding([7, 16]).style(btn_style(preset, BtnTone::Success)).on_press(Message::SaveBulkHosts),
@@ -85,6 +86,7 @@ pub fn view_hosts<'a>(props: HostsViewProps<'a>) -> Element<'a, Message> {
         HostRuleKind::ForwardDns => field("Target DNS (IP or https:// DoH)", "178.22.122.100 or https://free.shecan.ir/dns-query", HostDraftField::ForwardDns),
         HostRuleKind::ForwardProxy => row![field("Proxy URL", "socks5://127.0.0.1:2080", HostDraftField::ProxyUrl), field("Upstream DNS", "https://1.1.1.1/dns-query", HostDraftField::ProxyUpstream)].spacing(8).into(),
         HostRuleKind::TunnelProxy => field("SOCKS5 / HTTP Proxy URL (tunnels HTTPS/443 & HTTP/80 traffic via SNI)", "socks5://127.0.0.1:2080", HostDraftField::ProxyUrl),
+        HostRuleKind::Bypass => text("Matches bypass proxy/tunnel rules and resolve directly via system/router DNS.").size(12).color(t.text_dim).into(),
     };
 
     let mut actions = row![
@@ -97,9 +99,9 @@ pub fn view_hosts<'a>(props: HostsViewProps<'a>) -> Element<'a, Message> {
     let mut builder_col = column![
         row![text("Internal Hosts & Split-DNS Rules").size(16).color(t.text_primary), space().width(Length::Fill), engine_badge, button(text("Live Log").size(12)).padding([4, 10]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::ToggleLiveLog), button(text("Bulk Edit").size(12)).padding([4, 10]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::ToggleBulkHostEdit)].spacing(8).align_y(Alignment::Center),
         row![
-            field("Domain Pattern (*.sub, **.all, or *)", "**.spotify.com", HostDraftField::Pattern),
+            field("Domain (empty = * if App set)", "**.spotify.com or *", HostDraftField::Pattern),
             column![text("Rule Action").size(12).color(t.text_muted), pick_list(kinds, Some(draft.kind), Message::HostKindChanged).width(Length::Fill).padding([6, 10]).text_size(12).style(pick_style(preset))].spacing(3).width(Length::Fill),
-            field("App Filter (opt)", "spotify.exe or *", HostDraftField::App),
+            field("App / Folder Path (opt)", "spotify.exe or C:\\Games\\", HostDraftField::App),
             field("Note (opt)", "Anti-Filter / Work", HostDraftField::Note),
         ].spacing(8),
         target_row,

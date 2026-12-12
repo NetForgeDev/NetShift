@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use iced::widget::{Stack, button, column, container, row, space, text, text_editor};
 use iced::{Alignment, Element, Length, Point, Size, Subscription, Task, Theme, window};
 
-use crate::app_actions::{ApplyProfileParams, apply_profile_task, cleanup_local_dns_on_exit, flush_dns_task, import_global_presets, quick_reset_task, reset_profile_task, resolve_target, save_editor_to_store, signal_watchdog_clean_exit, undo_task};
+use crate::app_actions::{ApplyProfileParams, apply_profile_task, cleanup_local_dns_on_exit, flush_dns_task, import_global_presets, quick_reset_task, reset_profile_task, resolve_target, save_editor_to_store, undo_task};
 use crate::app_ops::{check_update_task, engine_stats_stream, install_update_task, load_network_snapshot, monitor_stream, rollback_tick_stream, run_profiles_bench_task, spawn_bg, toast_timeout_task, tray_stream};
 use crate::app_ui_ops::{apply_hosts_import, format_filtered_log_text, get_target_text, handoff_service_to_in_app, handoff_to_service, refresh_telemetry, run_host_test, run_service_bg, set_target_text, sync_engine_rules};
 use crate::dns_engine::server::LocalDnsServer;
@@ -33,7 +33,7 @@ pub struct NetShiftApp {
     active_tab: ActiveTab, search: String, mode_filter: ModeFilter, editor: Option<ProfileEditorState>,
     host_draft: HostRuleDraft, engine: Arc<Mutex<Option<LocalDnsServer>>>, engine_telemetry: EngineTelemetry,
     bulk_mode: bool, bulk_content: text_editor::Content, active_local_adapter: Option<String>,
-    show_live_log: bool, log_paused: bool, log_filter: LogFilter, log_search: String, log_content: text_editor::Content, show_filter_editor: bool, filter_content: text_editor::Content, watchdog: Arc<Mutex<Option<usize>>>,
+    show_live_log: bool, log_paused: bool, log_filter: LogFilter, log_search: String, log_content: text_editor::Content, show_filter_editor: bool, filter_content: text_editor::Content,
     undo_snapshot: Option<AdapterSnapshot>, pending_rollback: Option<(AdapterSnapshot, u64)>, pending_confirm: Option<ConfirmAction>,
     toast: Option<(u64, ToastKind, String)>, toast_seq: u64, latencies: HashMap<String, Option<u32>>,
     benching: bool, sort_by_ping: bool, update_status: UpdateStatus, last_auto_ssid: Option<String>,
@@ -84,7 +84,7 @@ impl NetShiftApp {
         let engine = Arc::new(Mutex::new(None));
         let engine_telemetry = refresh_telemetry(&store, &engine, false);
         let mut app = Self {
-            config_path, store, editor: None, host_draft: HostRuleDraft::default(), bulk_mode: false, bulk_content: text_editor::Content::new(), show_live_log: false, log_paused: false, log_filter: LogFilter::All, log_search: String::new(), log_content: text_editor::Content::new(), show_filter_editor: false, filter_content: text_editor::Content::new(), active_local_adapter: None, engine, watchdog: Arc::new(Mutex::new(None)), engine_telemetry,
+            config_path, store, editor: None, host_draft: HostRuleDraft::default(), bulk_mode: false, bulk_content: text_editor::Content::new(), show_live_log: false, log_paused: false, log_filter: LogFilter::All, log_search: String::new(), log_content: text_editor::Content::new(), show_filter_editor: false, filter_content: text_editor::Content::new(), active_local_adapter: None, engine, engine_telemetry,
             snapshot: NetworkSnapshotData { elevated: false, is_win11: false, default_adapter: None, adapters: Vec::new(), default_metric_adapter: None, current_ssid: None },
             inspected: AdapterChoice::Auto(None), active_tab: ActiveTab::Profiles, search: String::new(), mode_filter: ModeFilter::All,
             undo_snapshot: None, pending_rollback: None, pending_confirm: None, toast: None, toast_seq: 0,
@@ -130,6 +130,10 @@ impl NetShiftApp {
         match &self.inspected { AdapterChoice::Auto(_) => self.snapshot.default_adapter.as_deref(), AdapterChoice::Named(n) => Some(n.as_str()) }
     }
 
+    fn has_ipv6_route(&self) -> bool {
+        self.snapshot.adapters.iter().any(|a| a.is_up && a.ipv6.is_some() && a.gateway6.is_some())
+    }
+
     fn active_names_for(&self, adapter: &str) -> Vec<String> {
         let Some(state) = self.snapshot.adapters.iter().find(|a| a.name == adapter) else { return Vec::new(); };
         let is_local = state.dns4.first().is_some_and(|ip| ip.octets()[0] == 127 && ip.octets()[1] == 53);
@@ -171,6 +175,7 @@ impl NetShiftApp {
                 let ssid = data.current_ssid.clone();
                 self.snapshot = data;
                 self.engine_telemetry = refresh_telemetry(&self.store, &self.engine, self.show_live_log && !self.log_paused);
+                if self.engine_telemetry.running_in_app { sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route()); }
                 let first_load = !self.trimmed_once;
                 if first_load {
                     self.trimmed_once = true;
@@ -222,9 +227,10 @@ impl NetShiftApp {
                     apply_profile_task(ApplyProfileParams {
                         profile: p, target, active_refs: refs, default_adapter: self.snapshot.default_adapter.as_deref(),
                         prev, system_dns_fallback: sys_fallback, rollback_secs: self.store.settings.rollback_confirm_secs,
-                        host_rules: self.store.host_rules.clone(), poison_ips: self.store.settings.poison_ips.clone(), optimize_fastest_ip: self.store.settings.optimize_fastest_ip, local_ip,
-                        engine: self.engine.clone(),
-                    }, self.watchdog.clone())
+                        host_rules: self.store.host_rules.clone(), poison_ips: self.store.settings.poison_ips.clone(),
+                        optimize_fastest_ip: self.store.settings.optimize_fastest_ip, has_ipv6: self.has_ipv6_route(),
+                        local_ip, engine: self.engine.clone(),
+                    })
                 };
                 if let Some(fb) = sys_fallback { self.store.last_system_dns = Some(fb); } self.store.active_local_profile = needs_local.then_some(name); self.store.active_local_adapter = needs_local.then_some(target_copy.clone());
                 self.active_local_adapter = needs_local.then_some(target_copy);
@@ -241,14 +247,14 @@ impl NetShiftApp {
                     let refs: Vec<_> = self.store.profiles.iter().filter(|c| active.contains(&c.name)).collect();
                     reset_profile_task(&p, target, &refs, self.snapshot.default_adapter.as_deref(), self.engine.clone())
                 };
-                signal_watchdog_clean_exit(&self.watchdog);
+                
                 self.store.active_local_profile = None;
                 self.store.active_local_adapter = None;
                 let save_t = self.persist_store();
                 self.busy = true;
                 return Task::batch([save_t, task]);
             }
-            Message::QuickResetDhcp => { let Some(t) = self.resolved_inspected_name().map(str::to_string) else { return Task::none(); }; signal_watchdog_clean_exit(&self.watchdog); self.store.active_local_profile = None; self.store.active_local_adapter = None; let s = self.persist_store(); self.undo_snapshot = self.snapshot_for(&t); self.busy = true; return Task::batch([s, quick_reset_task(t, self.engine.clone())]); }
+            Message::QuickResetDhcp => { let Some(t) = self.resolved_inspected_name().map(str::to_string) else { return Task::none(); };  self.store.active_local_profile = None; self.store.active_local_adapter = None; let s = self.persist_store(); self.undo_snapshot = self.snapshot_for(&t); self.busy = true; return Task::batch([s, quick_reset_task(t, self.engine.clone())]); }
             Message::FlushDns => { self.busy = true; return flush_dns_task(); }
             Message::UndoLastChange | Message::CancelRollback => { let Some(s) = self.pending_rollback.take().map(|(s, _)| s).or_else(|| self.undo_snapshot.take()) else { return Task::none(); }; self.busy = true; return undo_task(s); }
             Message::ConfirmRollback => { if let Some((s, _)) = self.pending_rollback.take() { self.undo_snapshot = Some(s); return self.show_toast(ToastKind::Success, "Configuration confirmed"); } }
@@ -327,20 +333,20 @@ impl NetShiftApp {
             Message::HostDraftChanged(f, v) => self.host_draft.set_value(f, v),
             Message::HostKindChanged(k) => self.host_draft.kind = k,
             Message::SaveHostRule => match self.host_draft.to_rule() {
-                Ok(r) => { if let Some(i) = self.host_draft.editing_idx { self.store.host_rules[i] = r; } else { self.store.host_rules.push(r); } self.host_draft = HostRuleDraft::default(); sync_engine_rules(&self.store, &self.engine); return Task::batch([self.persist_store(), self.show_toast(ToastKind::Success, "Host rule saved")]); }
+                Ok(r) => { if let Some(i) = self.host_draft.editing_idx { self.store.host_rules[i] = r; } else { self.store.host_rules.push(r); } self.host_draft = HostRuleDraft::default(); sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route()); return Task::batch([self.persist_store(), self.show_toast(ToastKind::Success, "Host rule saved")]); }
                 Err(e) => return self.show_toast(ToastKind::Warning, e),
             },
             Message::EditHostRule(i) => { if let Some(r) = self.store.host_rules.get(i) { self.host_draft = HostRuleDraft::from_rule(i, r); } }
             Message::CancelHostEdit => self.host_draft = HostRuleDraft::default(),
-            Message::ToggleHostRule(i, v) => { if let Some(r) = self.store.host_rules.get_mut(i) { r.enabled = v; sync_engine_rules(&self.store, &self.engine); return self.persist_store(); } }
-            Message::DeleteHostRule(i) => { if i < self.store.host_rules.len() { self.store.host_rules.remove(i); sync_engine_rules(&self.store, &self.engine); return Task::batch([self.persist_store(), self.show_toast(ToastKind::Info, "Host rule removed")]); } }
+            Message::ToggleHostRule(i, v) => { if let Some(r) = self.store.host_rules.get_mut(i) { r.enabled = v; sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route()); return self.persist_store(); } }
+            Message::DeleteHostRule(i) => { if i < self.store.host_rules.len() { self.store.host_rules.remove(i); sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route()); return Task::batch([self.persist_store(), self.show_toast(ToastKind::Info, "Host rule removed")]); } }
             Message::ToggleHostImport => self.host_draft.show_import = !self.host_draft.show_import,
-            Message::ApplyHostImport => { let n = apply_hosts_import(&mut self.store, &mut self.host_draft); sync_engine_rules(&self.store, &self.engine); return Task::batch([self.persist_store(), self.show_toast(ToastKind::Success, format!("Imported {n} host rules"))]); }
+            Message::ApplyHostImport => { let n = apply_hosts_import(&mut self.store, &mut self.host_draft); sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route()); return Task::batch([self.persist_store(), self.show_toast(ToastKind::Success, format!("Imported {n} host rules"))]); }
             Message::TestHostDomain => run_host_test(&self.store, &mut self.host_draft),
             Message::ToggleBulkHostEdit => { self.bulk_mode = !self.bulk_mode; if self.bulk_mode { self.bulk_content = text_editor::Content::with_text(&export_host_rules(&self.store.host_rules)); } }
             Message::HostBulkAction(act) => self.bulk_content.perform(act),
             Message::SaveBulkHosts => match parse_host_rules_bulk(&self.bulk_content.text()) {
-                Ok(rules) => { let count = rules.len(); self.store.host_rules = rules; self.bulk_mode = false; sync_engine_rules(&self.store, &self.engine); return Task::batch([self.persist_store(), self.show_toast(ToastKind::Success, format!("Saved {count} host rules"))]); }
+                Ok(rules) => { let count = rules.len(); self.store.host_rules = rules; self.bulk_mode = false; sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route()); return Task::batch([self.persist_store(), self.show_toast(ToastKind::Success, format!("Saved {count} host rules"))]); }
                 Err(e) => return self.show_toast(ToastKind::Warning, e),
             },
             Message::ToggleLiveLog => { self.show_live_log = !self.show_live_log; self.bulk_mode = false; self.engine_telemetry = refresh_telemetry(&self.store, &self.engine, self.show_live_log); self.sync_log_editor(); }
@@ -367,7 +373,7 @@ impl NetShiftApp {
                         added += 1;
                     }
                 }
-                sync_engine_rules(&self.store, &self.engine);
+                sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route());
                 return Task::batch([self.persist_store(), self.show_toast(ToastKind::Success, format!("Added {added} anti-sanction rules"))]);
             }
             Message::OpenServiceLog => {
@@ -391,15 +397,15 @@ impl NetShiftApp {
                 }
                 let save_t = self.persist_store();
                 if m == BackgroundMode::TrayWhenEngineActive && self.engine_telemetry.service.running {
-                    return Task::batch([save_t, handoff_service_to_in_app(self.store.clone(), self.config_path.clone(), &self.engine, &self.watchdog)]);
+                    return Task::batch([save_t, handoff_service_to_in_app(self.store.clone(), self.config_path.clone(), &self.engine, self.has_ipv6_route())]);
                 }
                 if m == BackgroundMode::WindowsService && self.engine_telemetry.running_in_app {
-                    return Task::batch([save_t, handoff_to_service(&self.engine, &self.watchdog, self.store.settings.start_with_windows)]);
+                    return Task::batch([save_t, handoff_to_service(&self.engine,  self.store.settings.start_with_windows)]);
                 }
                 return save_t;
             }
             Message::SetLocalDnsIp(ip) => { self.store.settings.local_dns_ip = ip; return self.persist_store(); }
-            Message::ToggleFastestIp(v) => { self.store.settings.optimize_fastest_ip = v; sync_engine_rules(&self.store, &self.engine); return self.persist_store(); }
+            Message::ToggleFastestIp(v) => { self.store.settings.optimize_fastest_ip = v; sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route()); return self.persist_store(); }
             Message::ToggleFilterIpsEditor => {
                 self.show_filter_editor = !self.show_filter_editor;
                 if self.show_filter_editor { self.filter_content = text_editor::Content::with_text(&self.store.settings.poison_ips.join("\n")); }
@@ -408,7 +414,7 @@ impl NetShiftApp {
             Message::SaveFilterIpsEditor => {
                 self.store.settings.poison_ips = self.filter_content.text().split(['\n', '\r', ',', ';', ' ']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                 self.show_filter_editor = false;
-                sync_engine_rules(&self.store, &self.engine);
+                sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route());
                 return Task::batch([self.persist_store(), self.show_toast(ToastKind::Success, format!("Saved {} filter IPs", self.store.settings.poison_ips.len()))]);
             }
             Message::AddFilterIpPreset => {
@@ -416,7 +422,7 @@ impl NetShiftApp {
                     if !self.store.settings.poison_ips.iter().any(|x| x == ip) { self.store.settings.poison_ips.push(ip.into()); }
                 }
                 if self.show_filter_editor { self.filter_content = text_editor::Content::with_text(&self.store.settings.poison_ips.join("\n")); }
-                sync_engine_rules(&self.store, &self.engine);
+                sync_engine_rules(&self.store, &self.engine, self.has_ipv6_route());
                 return Task::batch([self.persist_store(), self.show_toast(ToastKind::Info, "Added filter detection IPs")]);
             }
             Message::ToggleStartWithWindows(v) => {
@@ -431,7 +437,7 @@ impl NetShiftApp {
             }
             Message::ServiceInstallStart => {
                 let auto = self.store.settings.start_with_windows && self.store.settings.background_mode == BackgroundMode::WindowsService;
-                return handoff_to_service(&self.engine, &self.watchdog, auto);
+                return handoff_to_service(&self.engine,  auto);
             }
             Message::ServiceStopRemove => return run_service_bg(|| service::stop_and_uninstall().map(|()| "Windows Service removed".into()).map_err(|e| e.to_string())),
             Message::ServiceActionDone(Ok(m)) => { self.engine_telemetry = refresh_telemetry(&self.store, &self.engine, self.show_live_log && !self.log_paused); return self.show_toast(ToastKind::Success, m); }
@@ -469,7 +475,7 @@ impl NetShiftApp {
             Message::TrayEvent(TrayCommand::ResetActive) => return self.update(Message::QuickResetDhcp),
             Message::TrayEvent(TrayCommand::Quit) => {
                 cleanup_local_dns_on_exit(self.active_local_adapter.as_deref(), self.undo_snapshot.as_ref(), &self.engine);
-                signal_watchdog_clean_exit(&self.watchdog);
+                
                 if self.engine_telemetry.running_in_app { self.store.active_local_profile = None; self.store.active_local_adapter = None; let _ = save_store(&self.config_path, &self.store); }
                 return iced::exit();
             }
@@ -477,7 +483,7 @@ impl NetShiftApp {
                 let tray = self.engine_telemetry.running_in_app && self.store.settings.background_mode == BackgroundMode::TrayWhenEngineActive;
                 if tray { return window::set_mode(id, window::Mode::Hidden); }
                 cleanup_local_dns_on_exit(self.active_local_adapter.as_deref(), self.undo_snapshot.as_ref(), &self.engine);
-                signal_watchdog_clean_exit(&self.watchdog);
+                
                 if self.engine_telemetry.running_in_app { self.store.active_local_profile = None; self.store.active_local_adapter = None; let _ = save_store(&self.config_path, &self.store); }
                 return iced::exit();
             }

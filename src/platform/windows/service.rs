@@ -17,7 +17,7 @@ use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
 
 use crate::platform::PlatformError;
-use super::apply;
+use super::{apply, inspect};
 use crate::storage::{ProfileStore, default_config_path, load_store, save_store};
 
 pub const SERVICE_NAME: &str = "NetShiftDns";
@@ -105,13 +105,20 @@ pub fn stop_and_uninstall() -> Result<(), PlatformError> {
     svc.delete().map_err(svc_err)
 }
 
+fn system_has_ipv6() -> bool {
+    inspect::list_adapters_with_luids().ok().is_some_and(|list| {
+        list.iter().any(|a| a.state.is_up && a.state.ipv6.is_some() && a.state.gateway6.is_some())
+    })
+}
+
 fn build_engine_cfg(store: &ProfileStore) -> EngineConfig {
+    let has_ipv6 = system_has_ipv6();
     let active = store.active_local_profile.as_deref().and_then(|n| store.profiles.iter().find(|p| p.name == n));
     if let Some(p) = active {
         let fb = p.plain_dns4().primary.map(IpAddr::V4).or_else(|| p.plain_dns6().primary.map(IpAddr::V6)).or(store.last_system_dns);
-        EngineConfig { profile_name: p.name.clone(), endpoints: p.dns_list.clone(), fallback_dns: fb, host_rules: store.host_rules.clone(), poison_ips: store.settings.poison_ips.clone(), optimize_fastest_ip: store.settings.optimize_fastest_ip }
+        EngineConfig { profile_name: p.name.clone(), endpoints: p.dns_list.clone(), fallback_dns: fb, host_rules: store.host_rules.clone(), poison_ips: store.settings.poison_ips.clone(), optimize_fastest_ip: store.settings.optimize_fastest_ip, has_ipv6 }
     } else {
-        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: store.last_system_dns, host_rules: store.host_rules.clone(), poison_ips: store.settings.poison_ips.clone(), optimize_fastest_ip: store.settings.optimize_fastest_ip }
+        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: store.last_system_dns, host_rules: store.host_rules.clone(), poison_ips: store.settings.poison_ips.clone(), optimize_fastest_ip: store.settings.optimize_fastest_ip, has_ipv6 }
     }
 }
 

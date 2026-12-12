@@ -22,6 +22,7 @@ pub enum HostAction {
     TunnelProxy {
         proxy_url: String,
     },
+    Bypass,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,12 +79,18 @@ pub fn match_domain_specificity(pattern: &str, domain: &str) -> Option<u8> {
     None
 }
 
-pub fn app_matches(rule_app: &str, proc_name: Option<&str>) -> bool {
-    let ra = rule_app.trim().to_ascii_lowercase();
+pub fn app_matches(rule_app: &str, proc_path: Option<&str>) -> bool {
+    let ra = rule_app.trim().replace('\\', "/").to_ascii_lowercase();
     if ra.is_empty() || ra == "*" { return true; }
-    proc_name.is_some_and(|p| {
-        let pl = p.to_ascii_lowercase();
-        pl == ra || pl.trim_end_matches(".exe") == ra.trim_end_matches(".exe")
+    proc_path.is_some_and(|raw| {
+        let pl = raw.replace('\\', "/").to_ascii_lowercase();
+        if ra.contains('/') {
+            let dir = if ra.ends_with('/') { ra.clone() } else { format!("{ra}/") };
+            pl == ra || pl.starts_with(&dir)
+        } else {
+            let fname = pl.rsplit('/').next().unwrap_or(&pl);
+            fname == ra || fname.trim_end_matches(".exe") == ra.trim_end_matches(".exe")
+        }
     })
 }
 
@@ -144,6 +151,7 @@ pub fn export_host_rules(rules: &[HostRule]) -> String {
             HostAction::ForwardDns { server } => format!("dns://{server}"),
             HostAction::ForwardProxy { proxy_url, upstream } => format!("proxy://{proxy_url}|{upstream}"),
             HostAction::TunnelProxy { proxy_url } => format!("tunnel://{proxy_url}"),
+            HostAction::Bypass => "bypass".to_string(),
         };
         let app_tag = if r.app.trim().is_empty() { String::new() } else { format!(" @{}", r.app.trim()) };
         let note = if r.note.trim().is_empty() { String::new() } else { format!(" # {}", r.note.trim()) };
@@ -179,7 +187,9 @@ pub fn parse_host_rules_bulk(raw: &str) -> Result<Vec<HostRule>, String> {
         }
         if hosts.is_empty() { return Err(format!("Line {line_no}: missing domain pattern")); }
 
-        let action = if let Some(srv) = target.strip_prefix("dns://") {
+        let action = if target.eq_ignore_ascii_case("bypass") {
+            HostAction::Bypass
+        } else if let Some(srv) = target.strip_prefix("dns://") {
             if srv.is_empty() { return Err(format!("Line {line_no}: empty dns:// target")); }
             HostAction::ForwardDns { server: srv.to_string() }
         } else if let Some(p) = target.strip_prefix("tunnel://") {

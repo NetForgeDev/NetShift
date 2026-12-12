@@ -55,16 +55,18 @@ pub fn sender_pid_for_peer(peer: SocketAddr, is_tcp: bool) -> Option<u32> {
     rows.iter().find(|r| u16::from_be(r.dwLocalPort as u16) == port && u16::from_be(r.dwRemotePort as u16) == 53).map(|r| r.dwOwningPid)
 }
 
-pub fn process_name_for_pid(pid: u32) -> Option<String> {
+pub fn process_path_for_pid(pid: u32) -> Option<String> {
     if pid == 0 { return None; }
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buf = [0u16; 260];
     let mut len = buf.len() as u32;
     let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok();
     let _ = unsafe { CloseHandle(h) };
-    if !ok { return None; }
-    let full = String::from_utf16_lossy(&buf[..len as usize]);
-    full.rsplit(['\\', '/']).next().map(|s| s.to_ascii_lowercase())
+    ok.then(|| String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase())
+}
+
+pub fn process_name_for_pid(pid: u32) -> Option<String> {
+    process_path_for_pid(pid).and_then(|p| p.rsplit(['\\', '/']).next().map(str::to_string))
 }
 
 pub fn is_vpn_or_proxy_pid(pid: u32, proxy_pids: &[u32]) -> bool {

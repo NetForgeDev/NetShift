@@ -10,9 +10,9 @@ use crate::storage::ProfileStore;
 use crate::dns_engine::log::DnsLogEntry;
 use crate::ui::messages::{ContextMenuTarget, EngineTelemetry, HostRuleDraft, LogFilter, Message, ProfileEditorState};
 
-pub fn sync_engine_rules(store: &ProfileStore, engine: &Arc<Mutex<Option<LocalDnsServer>>>) {
+pub fn sync_engine_rules(store: &ProfileStore, engine: &Arc<Mutex<Option<LocalDnsServer>>>, has_ipv6: bool) {
     let active_p = store.active_local_profile.as_deref().and_then(|n| store.profiles.iter().find(|p| p.name == n));
-    let cfg = build_engine_cfg(active_p, &store.host_rules, store.last_system_dns, store.settings.poison_ips.clone(), store.settings.optimize_fastest_ip);
+    let cfg = build_engine_cfg(active_p, &store.host_rules, store.last_system_dns, store.settings.poison_ips.clone(), store.settings.optimize_fastest_ip, has_ipv6);
     if let Ok(guard) = engine.lock() && let Some(srv) = guard.as_ref() {
         srv.update_config(cfg);
     }
@@ -52,6 +52,7 @@ pub fn run_host_test(store: &ProfileStore, draft: &mut HostRuleDraft) {
             HostAction::ForwardDns { server } => format!("Matched '{}' -> DNS {server}", r.pattern),
             HostAction::ForwardProxy { proxy_url, .. } => format!("Matched '{}' -> Proxy {proxy_url}", r.pattern),
             HostAction::TunnelProxy { proxy_url } => format!("Matched '{}' -> SNI Tunnel via {proxy_url}", r.pattern),
+            HostAction::Bypass => format!("Matched '{}' -> Bypass (Direct System DNS)", r.pattern),
         },
         None => "No host rule matched (uses profile upstream)".into(),
     });
@@ -108,8 +109,8 @@ pub fn format_filtered_log_text(logs: &[DnsLogEntry], filter: LogFilter, search:
         };
         f_ok && (q.is_empty() || e.domain.to_ascii_lowercase().contains(&q) || e.answer.to_ascii_lowercase().contains(&q) || e.app.to_ascii_lowercase().contains(&q) || e.route.to_ascii_lowercase().contains(&q))
     }).map(|e| {
-        let app = if e.app.is_empty() { String::new() } else { format!(" [{}]", e.app) };
-        format!("[{}] [{:<4} {:>4}ms] [{:<9}]{} {} ({}) -> {}", e.time, e.status, e.elapsed_ms, e.route, app, e.domain, e.qtype, e.answer)
+        let app = if e.app.is_empty() { String::new() } else { format!("{}  ", e.app) };
+        format!("{}  {}  {}ms  {}  {}{} ({}) -> {}", e.time, e.status, e.elapsed_ms, e.route, app, e.domain, e.qtype, e.answer)
     }).collect();
     if lines.is_empty() { "No matching DNS log entries.".into() } else { lines.join("\n") }
 }
@@ -118,10 +119,9 @@ pub fn handoff_service_to_in_app(
     store: ProfileStore,
     config_path: std::path::PathBuf,
     engine: &Arc<Mutex<Option<LocalDnsServer>>>,
-    watchdog: &Arc<Mutex<Option<usize>>>,
+    has_ipv6: bool,
 ) -> Task<Message> {
     let eng = engine.clone();
-    let wd = watchdog.clone();
     run_service_bg(move || {
         let saved_prof = store.active_local_profile.clone();
         let saved_adp = store.active_local_adapter.clone();
@@ -134,11 +134,10 @@ pub fn handoff_service_to_in_app(
             restored.active_local_adapter = Some(adp.clone());
             let _ = crate::storage::save_store(&config_path, &restored);
             let bind_ip: std::net::Ipv4Addr = restored.settings.local_dns_ip.parse().unwrap_or(std::net::Ipv4Addr::new(127, 53, 53, 1));
-            let cfg = build_engine_cfg(Some(prof), &restored.host_rules, restored.last_system_dns, restored.settings.poison_ips.clone(), restored.settings.optimize_fastest_ip);
+            let cfg = build_engine_cfg(Some(prof), &restored.host_rules, restored.last_system_dns, restored.settings.poison_ips.clone(), restored.settings.optimize_fastest_ip, has_ipv6);
             let srv = LocalDnsServer::start(bind_ip, cfg)?;
             let (b4, b6) = (srv.bound_ip, srv.bound_ip6);
             if let Ok(mut g) = eng.lock() { *g = Some(srv); }
-            crate::app_actions::ensure_watchdog(&wd);
             crate::platform::windows::apply::apply_local_dns_redirect(&adp, b4, b6).map_err(|e| e.to_string())?;
             return Ok(format!("Switched '{pname}' to In-App Local Engine ({b4}:53)"));
         }
@@ -155,14 +154,11 @@ where
 
 pub fn handoff_to_service(
     engine: &Arc<Mutex<Option<LocalDnsServer>>>,
-    watchdog: &Arc<Mutex<Option<usize>>>,
     autostart: bool,
 ) -> Task<Message> {
     let eng = engine.clone();
-    let wd = watchdog.clone();
     run_service_bg(move || {
         if let Ok(mut g) = eng.lock() { *g = None; }
-        crate::app_actions::signal_watchdog_clean_exit(&wd);
         service::install_and_start(autostart).map(|()| "Windows Service active (handoff complete)".into()).map_err(|e| e.to_string())
     })
 }

@@ -9,6 +9,7 @@ pub enum HostRuleKind {
     ForwardDns,
     ForwardProxy,
     TunnelProxy,
+    Bypass,
 }
 
 impl fmt::Display for HostRuleKind {
@@ -17,6 +18,7 @@ impl fmt::Display for HostRuleKind {
             Self::StaticIps => write!(f, "Static IP(s)"),
             Self::ForwardDns => write!(f, "Custom DNS Server"),
             Self::TunnelProxy => write!(f, "Tunnel Traffic via Proxy (SNI)"),
+            Self::Bypass => write!(f, "Bypass (Direct System DNS)"),
             Self::ForwardProxy => write!(f, "SOCKS5 / HTTP Proxy (DNS)"),
         }
     }
@@ -76,6 +78,7 @@ impl HostRuleDraft {
             HostAction::ForwardDns { server } => { d.kind = HostRuleKind::ForwardDns; d.forward_dns = server.clone(); }
             HostAction::ForwardProxy { proxy_url, upstream } => { d.kind = HostRuleKind::ForwardProxy; d.proxy_url = proxy_url.clone(); d.proxy_upstream = upstream.clone(); }
             HostAction::TunnelProxy { proxy_url } => { d.kind = HostRuleKind::TunnelProxy; d.proxy_url = proxy_url.clone(); }
+            HostAction::Bypass => { d.kind = HostRuleKind::Bypass; }
         }
         d
     }
@@ -102,8 +105,11 @@ impl HostRuleDraft {
     }
 
     pub fn to_rule(&self) -> Result<HostRule, String> {
-        let pattern = normalize_domain(&self.pattern);
-        if pattern.is_empty() { return Err("Domain pattern cannot be empty".into()); }
+        let mut pattern = normalize_domain(&self.pattern);
+        if pattern.is_empty() {
+            if !self.app.trim().is_empty() { pattern = "*".into(); }
+            else { return Err("Enter a domain pattern or an App / Folder path".into()); }
+        }
         let action = match self.kind {
             HostRuleKind::StaticIps => {
                 let (mut v4, mut v6) = (Vec::new(), Vec::new());
@@ -133,6 +139,7 @@ impl HostRuleDraft {
                 if p.is_empty() { return Err("Enter a socks5:// or http:// proxy URL".into()); }
                 HostAction::TunnelProxy { proxy_url: p }
             }
+            HostRuleKind::Bypass => HostAction::Bypass,
         };
         Ok(HostRule { pattern, action, enabled: true, note: self.note.trim().into(), app: self.app.trim().into() })
     }

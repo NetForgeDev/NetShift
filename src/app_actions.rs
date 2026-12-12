@@ -14,41 +14,15 @@ use crate::platform::windows::{WindowsBackend, apply, extras, service};
 use crate::storage::ProfileStore;
 use crate::ui::messages::{ActionFeedback, Message, ProfileEditorState};
 
-pub fn build_engine_cfg(p: Option<&NetworkProfile>, rules: &[HostRule], system_fallback: Option<IpAddr>, poison_ips: Vec<String>, optimize_fastest_ip: bool) -> EngineConfig {
+pub fn build_engine_cfg(p: Option<&NetworkProfile>, rules: &[HostRule], system_fallback: Option<IpAddr>, poison_ips: Vec<String>, optimize_fastest_ip: bool, has_ipv6: bool) -> EngineConfig {
     if let Some(prof) = p {
         let fb = prof.plain_dns4().primary.map(IpAddr::V4).or_else(|| prof.plain_dns6().primary.map(IpAddr::V6)).or(system_fallback);
-        EngineConfig { profile_name: prof.name.clone(), endpoints: prof.dns_list.clone(), fallback_dns: fb, host_rules: rules.to_vec(), poison_ips, optimize_fastest_ip }
+        EngineConfig { profile_name: prof.name.clone(), endpoints: prof.dns_list.clone(), fallback_dns: fb, host_rules: rules.to_vec(), poison_ips, optimize_fastest_ip, has_ipv6 }
     } else {
-        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: system_fallback, host_rules: rules.to_vec(), poison_ips, optimize_fastest_ip }
+        EngineConfig { profile_name: "Hosts Only".into(), endpoints: Vec::new(), fallback_dns: system_fallback, host_rules: rules.to_vec(), poison_ips, optimize_fastest_ip, has_ipv6 }
     }
 }
 
-pub fn ensure_watchdog(guard_handle: &Arc<Mutex<Option<usize>>>) {
-    use std::os::windows::process::CommandExt;
-    use windows::Win32::System::Threading::CreateEventW;
-    use windows::core::PCWSTR;
-    let Ok(mut g) = guard_handle.lock() else { return; };
-    if g.is_some() { return; }
-    let pid = std::process::id();
-    let ev_name = format!("Local\\NetShiftCleanExit_{pid}");
-    let ev_w: Vec<u16> = ev_name.encode_utf16().chain(Some(0)).collect();
-    if let Ok(h) = unsafe { CreateEventW(None, true, false, PCWSTR(ev_w.as_ptr())) } {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).args(["--watchdog", &pid.to_string(), &ev_name]).creation_flags(0x0800_0000).spawn();
-        }
-        *g = Some(h.0 as usize);
-    }
-}
-
-pub fn signal_watchdog_clean_exit(guard_handle: &Arc<Mutex<Option<usize>>>) {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::System::Threading::SetEvent;
-    if let Ok(mut g) = guard_handle.lock() && let Some(raw) = g.take() {
-        let h = HANDLE(raw as *mut std::ffi::c_void);
-        let _ = unsafe { SetEvent(h) };
-        let _ = unsafe { CloseHandle(h) };
-    }
-}
 
 pub struct ApplyProfileParams<'a> {
     pub profile: NetworkProfile,
@@ -61,6 +35,7 @@ pub struct ApplyProfileParams<'a> {
     pub host_rules: Vec<HostRule>,
     pub poison_ips: Vec<String>,
     pub optimize_fastest_ip: bool,
+    pub has_ipv6: bool,
     pub local_ip: Ipv4Addr,
     pub engine: Arc<Mutex<Option<LocalDnsServer>>>,
 }
@@ -85,19 +60,18 @@ fn start_or_update_local(
     Ok(res)
 }
 
-pub fn apply_profile_task(params: ApplyProfileParams<'_>, watchdog: Arc<Mutex<Option<usize>>>) -> Task<Message> {
-    let ApplyProfileParams { profile: p, target, active_refs, default_adapter, prev, system_dns_fallback, rollback_secs, host_rules, poison_ips, optimize_fastest_ip, local_ip, engine } = params;
+pub fn apply_profile_task(params: ApplyProfileParams<'_>) -> Task<Message> {
+    let ApplyProfileParams { profile: p, target, active_refs, default_adapter, prev, system_dns_fallback, rollback_secs, host_rules, poison_ips, optimize_fastest_ip, has_ipv6, local_ip, engine } = params;
     let skip_dns = should_preserve_active_dns(&p, &target, &active_refs, default_adapter);
     let ask_rollback = p.mode == ProfileMode::StaticIpAndDns && rollback_secs > 0;
     let native_doh = extras::supports_native_doh();
     let needs_local = p.requires_local_engine(native_doh) && !skip_dns;
     let has_doh = p.enabled_dns().any(|e| e.kind == DnsEndpointKind::DoH);
-    let cfg = build_engine_cfg(Some(&p), &host_rules, system_dns_fallback, poison_ips, optimize_fastest_ip);
+    let cfg = build_engine_cfg(Some(&p), &host_rules, system_dns_fallback, poison_ips, optimize_fastest_ip, has_ipv6);
 
     spawn_bg(move || {
         if !needs_local {
             if let Ok(mut guard) = engine.lock() { *guard = None; }
-            signal_watchdog_clean_exit(&watchdog);
             match WindowsBackend.apply_profile(&p, &target, skip_dns) {
                 Ok(()) => return Ok(ActionFeedback {
                     message: if skip_dns { format!("Applied '{}' IP (DNS preserved)", p.name) } else { format!("Applied '{}' to '{target}'", p.name) },
@@ -109,7 +83,6 @@ pub fn apply_profile_task(params: ApplyProfileParams<'_>, watchdog: Arc<Mutex<Op
         }
         let using_svc = service::query_service_status().running;
         let (bound4, bound6) = start_or_update_local(&engine, local_ip, cfg)?;
-        if !using_svc { ensure_watchdog(&watchdog); }
         WindowsBackend.apply_profile(&p, &target, true).map_err(|e| e.to_string())?;
         apply::apply_local_dns_redirect(&target, bound4, bound6).map_err(|e| e.to_string())?;
         let via = if using_svc { "Windows Service" } else { "Local Engine" };

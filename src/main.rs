@@ -19,18 +19,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let backend = WindowsBackend;
     match args.first().map(String::as_str) {
         None => {
+            let Some(_guard) = acquire_single_instance() else { return Ok(()); };
             netshift::app::run_gui()?;
         }
         Some("--autostart") => {
+            let Some(_guard) = acquire_single_instance() else { return Ok(()); };
             netshift::app::run_gui_autostart()?;
         }
         Some("--service") => {
             netshift::platform::windows::service::run_service_dispatcher()?;
-        }
-        Some("--watchdog") => {
-            let pid: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let ev = args.get(2).map(String::as_str).unwrap_or("");
-            run_watchdog(pid, ev);
         }
         Some("status") => {
             let def = backend.default_active_adapter()?.unwrap_or_else(|| "None".into());
@@ -70,24 +67,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(windows)]
-fn run_watchdog(pid: u32, event_name: &str) {
-    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows::Win32::System::Threading::{INFINITE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE, SYNCHRONIZATION_ACCESS_RIGHTS, WaitForMultipleObjects};
-    use windows::core::PCWSTR;
-    if pid == 0 || event_name.is_empty() { return; }
-    let ev_w: Vec<u16> = event_name.encode_utf16().chain(Some(0)).collect();
-    let Ok(proc_h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else { return; };
-    let Ok(ev_h) = (unsafe { OpenEventW(SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000), false, PCWSTR(ev_w.as_ptr())) }) else {
-        let _ = unsafe { CloseHandle(proc_h) };
-        return;
-    };
-    let handles = [ev_h, proc_h];
-    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-    let _ = unsafe { CloseHandle(ev_h) };
-    let _ = unsafe { CloseHandle(proc_h) };
-    if wait != WAIT_OBJECT_0 {
-        netshift::platform::windows::apply::reset_dangling_local_dns(None);
+struct SingleInstanceGuard(usize);
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(self.0 as *mut std::ffi::c_void)) };
     }
+}
+
+#[cfg(windows)]
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow};
+    use windows::core::PCWSTR;
+
+    let name: Vec<u16> = "Local\\NetShift_SingleInstance_v1".encode_utf16().chain(Some(0)).collect();
+    let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.ok()?;
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        let _ = unsafe { CloseHandle(handle) };
+        let title: Vec<u16> = "NetShift".encode_utf16().chain(Some(0)).collect();
+        if let Ok(hwnd) = unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) } {
+            let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+            let _ = unsafe { SetForegroundWindow(hwnd) };
+        }
+        return None;
+    }
+    Some(SingleInstanceGuard(handle.0 as usize))
 }
 
 fn main() -> ExitCode {
