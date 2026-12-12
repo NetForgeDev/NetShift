@@ -18,7 +18,6 @@ pub struct DnsLogEntry {
     pub status: &'static str,
     pub elapsed_ms: u32,
     pub answer: String,
-    pub app: String,
 }
 
 pub fn qtype_label(qtype: u16) -> &'static str {
@@ -50,13 +49,12 @@ impl RingLog {
     pub fn set_enabled(&self, on: bool) { self.enabled.store(on, Ordering::Relaxed); }
     pub fn is_enabled(&self) -> bool { self.enabled.load(Ordering::Relaxed) }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn push(&self, domain: String, qtype: u16, route: &'static str, status: &'static str, elapsed_ms: u32, answer: String, app: String) {
+    pub fn push(&self, domain: String, qtype: u16, route: &'static str, status: &'static str, elapsed_ms: u32, answer: String) {
         if !self.is_enabled() { return; }
         let Ok(mut q) = self.entries.lock() else { return; };
         if q.len() >= MAX_RING_ENTRIES { q.pop_front(); }
         q.push_back(DnsLogEntry {
-            time: utc_hms(), domain, qtype: qtype_label(qtype), route, status, elapsed_ms, answer, app,
+            time: utc_hms(), domain, qtype: qtype_label(qtype), route, status, elapsed_ms, answer,
         });
     }
 

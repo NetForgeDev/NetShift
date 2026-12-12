@@ -17,7 +17,6 @@ pub struct SidebarProps<'a, 'b> {
     pub inspected_state: Option<&'a AdapterState>,
     pub active_names: &'b [String],
     pub engine: &'a EngineTelemetry,
-    pub can_undo: bool,
     pub busy: bool,
 }
 
@@ -44,7 +43,7 @@ fn kind_tag(kind: AdapterKind) -> &'static str {
 }
 
 pub fn view_sidebar<'a>(props: SidebarProps<'a, '_>) -> Element<'a, Message> {
-    let SidebarProps { preset, ui_scale, snap, inspected, inspected_state, active_names, engine, can_undo, busy } = props;
+    let SidebarProps { preset, ui_scale, snap, inspected, inspected_state, active_names, engine, busy } = props;
     let t = tokens(preset);
     let mut adapter_opts = vec![AdapterChoice::Auto(snap.default_adapter.clone())];
     adapter_opts.extend(snap.adapters.iter().map(|a| AdapterChoice::Named(a.name.clone())));
@@ -104,13 +103,10 @@ pub fn view_sidebar<'a>(props: SidebarProps<'a, '_>) -> Element<'a, Message> {
         button(text("USER ↗").size(11)).padding([3, 8]).style(btn_style(preset, BtnTone::Danger)).on_press(Message::RelaunchAsAdmin).into()
     };
 
-    let mut actions = column![
+    let actions = column![
         button(text("Flush DNS Cache").size(13)).width(Length::Fill).padding([8, 12]).style(btn_style(preset, BtnTone::Subtle)).on_press_maybe((!busy).then_some(Message::RequestConfirm(ConfirmAction::FlushDns))),
         button(text("Reset Adapter to DHCP").size(13)).width(Length::Fill).padding([8, 12]).style(btn_style(preset, BtnTone::Danger)).on_press_maybe((!busy).then_some(Message::RequestConfirm(ConfirmAction::QuickResetDhcp))),
     ].spacing(7);
-    if can_undo {
-        actions = actions.push(button(text("Undo Last Change").size(13)).width(Length::Fill).padding([8, 12]).style(btn_style(preset, BtnTone::Primary)).on_press_maybe((!busy).then_some(Message::UndoLastChange)));
-    }
 
     let middle = scrollable(column![
         text("INSPECTED ADAPTER").size(11).color(t.text_dim),

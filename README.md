@@ -16,14 +16,13 @@ A fast, lightweight, native Windows network profile, encrypted DNS, Split-DNS, a
 
 ## ✨ Features
 
-- **Native Win32 Core:** Reads adapter telemetry, DHCP/Static state, link speed, and static DNS directly via `iphlpapi` and Windows Registry—locale-independent and instant.
-- **Encrypted & Proxy DNS:** Full support for **Plain**, **DoH**, **DoT (TLS 1.3)**, **DoQ (QUIC)**, and **SOCKS5 / HTTP Proxy DNS** (including DoH tunneled over SOCKS5/HTTP).
-- **OS-Aware Execution:** Uses **Native Windows 11 DoH** automatically when supported (zero background process), or routes seamlessly through the conflict-free **Local DNS Engine (`127.53.53.1:53` + `[::1]:53`)** on Windows 10 and unsupported builds.
-- **Internal Hosts & Split-DNS Rules:** Map exact domains, `*.subdomains`, or `**.domain` to single/multiple IPs, custom DNS servers, or specific SOCKS5/HTTP proxies—with a multi-line **Bulk Editor**, `/etc/hosts` import, and live match testing.
-- **Headless Service or Smart Tray:** Run the local DNS engine as a lightweight **Windows Service** (`NetShiftDns`) or smart **System Tray** (only stays in tray while the in-app engine is active).
-- **Per-Profile Auto-Switch:** Trigger profiles automatically on **any adapter connect** (Ethernet, USB, VPN, Wi-Fi) or **Wi-Fi SSID**.
-- **Power-User UX:** Concurrent UDP DNS & ICMP latency benchmarking, ping sorting, right-click Cut/Copy/Paste menu, learning autocomplete suggestions, 15s Static IP rollback safety net, and 4 customizable themes with live UI scaling.
-- **Portable & Installer Editions:** Available as `NetShift-Setup.exe` (NSIS installer) and `NetShift-Portable.zip`, with edition-aware self-updates from [GitHub Releases](https://github.com/NetForgeDev/NetShift/releases).
+- **Native Win32 Core:** Reads and applies adapter telemetry, DHCP/Static IP, metric priority, and DNS directly via `iphlpapi` and Windows Registry—locale-independent and instant.
+- **Ordered Multi-DNS Failover Chain:** Add unlimited **Plain**, **DoH**, **DoT (TLS 1.3)**, **DoQ (QUIC)**, and **SOCKS5 / HTTP Proxy** DNS entries per profile with drag-and-drop ordering, per-entry toggle/edit, and automatic circuit-breaker failover.
+- **OS-Aware Execution:** Automatically uses **Native Windows DoH** when supported by the OS (zero background daemon), or routes through the conflict-free **Local DNS Engine (`127.53.53.1:53`)** on Windows 10 and advanced protocols.
+- **Internal Hosts & Split-DNS Rules:** Map exact domains, `*.subdomains`, or `**.domain` to single/multiple IPs, custom DNS servers, specific proxies, or direct `Bypass`—with a multi-line **Bulk Editor**, `/etc/hosts` import, and match tester.
+- **Resilient Proxy & IP Filtering:** Persistent SOCKS5/TCP connection pooling, PID-aware proxy loop protection, configurable **Poison / Filter IP** detection (exact IP or CIDR), optional **Fastest-IP** selector, and automatic IPv6 skip when no IPv6 route exists.
+- **Headless Service or Smart Tray:** Run the local DNS engine as a lightweight **Windows Service** (`NetShiftDns`) or smart **System Tray** with seamless hot-handoff, single-instance lock, and automatic DNS cleanup on exit/shutdown.
+- **Power-User UX:** Concurrent DNS/ICMP benchmarking, ping sorting, right-click Copy/Paste, learning autocomplete, opt-in zero-lag live DNS log viewer, 4 themes, live UI scaling, and edition-aware self-updates (`NetShift-Setup.exe` & `NetShift-Portable.zip`).
 
 ## 💻 System Requirements & Build
 

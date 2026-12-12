@@ -51,7 +51,6 @@ pub fn run_host_test(store: &ProfileStore, draft: &mut HostRuleDraft) {
             HostAction::StaticIps { ipv4, ipv6 } => format!("Matched '{}' -> {} v4 / {} v6 IP(s)", r.pattern, ipv4.len(), ipv6.len()),
             HostAction::ForwardDns { server } => format!("Matched '{}' -> DNS {server}", r.pattern),
             HostAction::ForwardProxy { proxy_url, .. } => format!("Matched '{}' -> Proxy {proxy_url}", r.pattern),
-            HostAction::TunnelProxy { proxy_url } => format!("Matched '{}' -> SNI Tunnel via {proxy_url}", r.pattern),
             HostAction::Bypass => format!("Matched '{}' -> Bypass (Direct System DNS)", r.pattern),
         },
         None => "No host rule matched (uses profile upstream)".into(),
@@ -78,7 +77,7 @@ pub fn get_target_text(
         ContextMenuTarget::Editor(f) => editor.map_or(String::new(), |e| e.value(f).to_string()),
         ContextMenuTarget::Host(f) => draft.value(f).to_string(),
         ContextMenuTarget::Search => search.to_string(),
-        ContextMenuTarget::LocalDnsIp | ContextMenuTarget::PoisonIps => local_ip.to_string(),
+        ContextMenuTarget::LocalDnsIp => local_ip.to_string(),
     }
 }
 
@@ -94,7 +93,7 @@ pub fn set_target_text(
         ContextMenuTarget::Editor(f) => { if let Some(ed) = editor { ed.set_value(f, val); } }
         ContextMenuTarget::Host(f) => draft.set_value(f, val),
         ContextMenuTarget::Search => *search = val,
-        ContextMenuTarget::LocalDnsIp | ContextMenuTarget::PoisonIps => *local_ip = val,
+        ContextMenuTarget::LocalDnsIp => *local_ip = val,
     }
 }
 
@@ -104,13 +103,12 @@ pub fn format_filtered_log_text(logs: &[DnsLogEntry], filter: LogFilter, search:
         let f_ok = match filter {
             LogFilter::All => true,
             LogFilter::Errors => !matches!(e.status, "OK" | "NXD"),
-            LogFilter::Hosts => e.route.starts_with("HOST") || e.route == "SNI-PROXY",
-            LogFilter::Encrypted => matches!(e.route, "DoH" | "DoT" | "DoQ" | "PROXY" | "SNI-PROXY"),
+            LogFilter::Hosts => e.route.starts_with("HOST") || e.route == "BYPASS",
+            LogFilter::Encrypted => matches!(e.route, "DoH" | "DoT" | "DoQ" | "PROXY"),
         };
-        f_ok && (q.is_empty() || e.domain.to_ascii_lowercase().contains(&q) || e.answer.to_ascii_lowercase().contains(&q) || e.app.to_ascii_lowercase().contains(&q) || e.route.to_ascii_lowercase().contains(&q))
+        f_ok && (q.is_empty() || e.domain.to_ascii_lowercase().contains(&q) || e.answer.to_ascii_lowercase().contains(&q) || e.route.to_ascii_lowercase().contains(&q))
     }).map(|e| {
-        let app = if e.app.is_empty() { String::new() } else { format!("{}  ", e.app) };
-        format!("{}  {}  {}ms  {}  {}{} ({}) -> {}", e.time, e.status, e.elapsed_ms, e.route, app, e.domain, e.qtype, e.answer)
+        format!("{}  {}  {}ms  {}  {} ({}) -> {}", e.time, e.status, e.elapsed_ms, e.route, e.domain, e.qtype, e.answer)
     }).collect();
     if lines.is_empty() { "No matching DNS log entries.".into() } else { lines.join("\n") }
 }

@@ -130,9 +130,6 @@ pub fn flush_dns_task() -> Task<Message> {
     spawn_bg(|| { WindowsBackend.flush_dns_cache().map_err(|e| e.to_string())?; Ok(ActionFeedback { message: "Windows DNS resolver cache flushed".into(), rollback_snapshot: None }) }, Message::ActionFinished)
 }
 
-pub fn undo_task(snap: AdapterSnapshot) -> Task<Message> {
-    spawn_bg(move || { WindowsBackend.restore_snapshot(&snap).map_err(|e| e.to_string())?; Ok(ActionFeedback { message: format!("Restored '{}'", snap.adapter_name), rollback_snapshot: None }) }, Message::ActionFinished)
-}
 
 pub fn resolve_target(target: &AdapterTarget, def: Option<&str>) -> Option<String> { resolve_target_adapter(target, def).map(str::to_string) }
 

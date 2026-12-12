@@ -70,7 +70,6 @@ pub fn view_settings<'a>(props: SettingsViewProps<'a>) -> Element<'a, Message> {
             text("Poison / Filter IPs:").size(13).color(t.text_muted).width(Length::Fixed(130.0)),
             badge(format!("{} configured", props.settings.poison_ips.len()), t.warning),
             space().width(Length::Fill),
-            button(text("+ Iran Filter Preset").size(12)).padding([5, 10]).style(btn_style(preset, BtnTone::Subtle)).on_press(Message::AddFilterIpPreset),
             button(text(if props.show_filter_editor { "Close List" } else { "Edit IPs List" }).size(12)).padding([5, 10]).style(btn_style(preset, BtnTone::Primary)).on_press(Message::ToggleFilterIpsEditor),
         ].spacing(8).align_y(Alignment::Center),
         if props.show_filter_editor {
