@@ -286,10 +286,17 @@ pub fn reset_adapter(
     let info = find_adapter(target_adapter)?;
     let guid = parse_guid(&info.guid)
         .ok_or_else(|| PlatformError::AdapterNotFound(target_adapter.into()))?;
+    if reset_dns {
+        apply_dns_family(guid, &[], false)?;
+        apply_dns_family(guid, &[], true)?;
+    }
     if reset_ip {
         let name_arg = format!("name={target_adapter}");
         let iface_arg = format!("interface={target_adapter}");
-        run_netsh(&["interface", "ipv4", "set", "address", &name_arg, "source=dhcp"])?;
+        // Only invoke netsh ipv4 source=dhcp when adapter is currently static (netsh returns exit code 1 if already DHCP)
+        if !info.state.dhcp_enabled {
+            run_netsh(&["interface", "ipv4", "set", "address", &name_arg, "source=dhcp"])?;
+        }
         let _ = run_netsh(&["interface", "ipv6", "set", "address", &iface_arg, "source=dhcp"]);
         let _ = run_netsh(&[
             "interface",
@@ -301,11 +308,53 @@ pub fn reset_adapter(
         ]);
         let _ = run_netsh(&["interface", "ipv6", "delete", "route", "prefix=::/0", &iface_arg]);
     }
-    if reset_dns {
-        apply_dns_family(guid, &[], false)?;
-        apply_dns_family(guid, &[], true)?;
-    }
     Ok(())
+}
+
+/// Manages Windows Defender Firewall rules allowing inbound LAN DNS (UDP/TCP 53, localsubnet only).
+pub fn set_lan_dns_firewall(allow: bool) {
+    let _ = run_netsh(&[
+        "advfirewall",
+        "firewall",
+        "delete",
+        "rule",
+        "name=NetShift LAN DNS (UDP 53)",
+    ]);
+    let _ = run_netsh(&[
+        "advfirewall",
+        "firewall",
+        "delete",
+        "rule",
+        "name=NetShift LAN DNS (TCP 53)",
+    ]);
+    if allow {
+        let _ = run_netsh(&[
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            "name=NetShift LAN DNS (UDP 53)",
+            "dir=in",
+            "action=allow",
+            "protocol=UDP",
+            "localport=53",
+            "remoteip=localsubnet",
+            "profile=private,domain",
+        ]);
+        let _ = run_netsh(&[
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            "name=NetShift LAN DNS (TCP 53)",
+            "dir=in",
+            "action=allow",
+            "protocol=TCP",
+            "localport=53",
+            "remoteip=localsubnet",
+            "profile=private,domain",
+        ]);
+    }
 }
 
 pub fn restore_snapshot(snapshot: &AdapterSnapshot) -> Result<(), PlatformError> {

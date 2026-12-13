@@ -8,8 +8,9 @@ use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
 use crate::domain::hosts::collect_effective_rules;
 use crate::domain::matcher::{
-    AdapterState, find_auto_triggered_profile, is_local_engine_dns, matches_profile,
-    plan_profile_reset, resolve_target_adapter, should_preserve_active_dns,
+    AdapterKind, AdapterState, classify_adapter, find_auto_triggered_profile, is_local_engine_dns,
+    is_virtual_or_tun_ip, matches_profile, plan_profile_reset, resolve_target_adapter,
+    should_preserve_active_dns,
 };
 use crate::domain::profile::{AdapterTarget, DnsEndpointKind, NetworkProfile};
 use crate::platform::NetworkBackend;
@@ -20,8 +21,30 @@ use crate::platform::windows::monitor::NetworkMonitor;
 use crate::platform::windows::{WindowsBackend, apply, extras, inspect};
 use crate::storage::{
     EmergencySnapshot, ProfileStore, clear_emergency_snapshot, default_config_path,
-    load_all_enabled_blocked_domains, load_store, save_emergency_snapshot, save_store,
+    load_all_enabled_blocked_domains, load_stats, load_store, record_profile_usage,
+    save_emergency_snapshot, save_stats, save_store,
 };
+
+pub fn physical_lan_ipv4s(adapters: &[AdapterState]) -> Vec<Ipv4Addr> {
+    let mut ips = Vec::new();
+    for a in adapters {
+        if !a.is_up {
+            continue;
+        }
+        if matches!(classify_adapter(&a.name), AdapterKind::Vpn | AdapterKind::Virtual) {
+            continue;
+        }
+        if let Some(ip) = a.ipv4
+            && !ip.is_loopback()
+            && !ip.is_unspecified()
+            && !is_virtual_or_tun_ip(ip)
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    ips
+}
 
 pub fn system_has_ipv6(adapters: &[AdapterState]) -> bool {
     adapters
@@ -29,12 +52,24 @@ pub fn system_has_ipv6(adapters: &[AdapterState]) -> bool {
         .any(|a| a.is_up && a.ipv6.is_some() && a.gateway6.is_some())
 }
 
-pub fn build_engine_cfg(config_path: &Path, store: &ProfileStore, has_ipv6: bool) -> EngineConfig {
+pub fn build_engine_cfg(
+    config_path: &Path,
+    store: &ProfileStore,
+    has_ipv6: bool,
+    lan_bind_ips: Vec<Ipv4Addr>,
+) -> EngineConfig {
     let effective_rules = collect_effective_rules(&store.host_rules, &store.rule_groups);
     let blocked_domains = Arc::new(load_all_enabled_blocked_domains(
         config_path,
         &store.rule_groups,
     ));
+    let ps = load_stats(config_path);
+    let initial_stats = (
+        ps.total_queries,
+        ps.hosts_hits,
+        ps.cache_hits,
+        ps.blocked_hits,
+    );
     let active = store
         .active_local_profile
         .as_deref()
@@ -56,6 +91,8 @@ pub fn build_engine_cfg(config_path: &Path, store: &ProfileStore, has_ipv6: bool
             poison_ips: store.settings.poison_ips.clone(),
             optimize_fastest_ip: store.settings.optimize_fastest_ip,
             has_ipv6,
+            lan_bind_ips,
+            initial_stats,
         }
     } else {
         EngineConfig {
@@ -68,6 +105,8 @@ pub fn build_engine_cfg(config_path: &Path, store: &ProfileStore, has_ipv6: bool
             poison_ips: store.settings.poison_ips.clone(),
             optimize_fastest_ip: store.settings.optimize_fastest_ip,
             has_ipv6,
+            lan_bind_ips,
+            initial_stats,
         }
     }
 }
@@ -81,15 +120,49 @@ struct HostState {
 }
 
 impl HostState {
-    fn ensure_server_matches_store(&mut self, has_ipv6: bool) -> Result<Option<(Ipv4Addr, Option<std::net::Ipv6Addr>)>, String> {
+    fn persist_live_stats(&self) {
+        if let Some(srv) = &self.server {
+            let (q, h, c, b) = srv.stats();
+            let mut ps = load_stats(&self.config_path);
+            ps.total_queries = q;
+            ps.hosts_hits = h;
+            ps.cache_hits = c;
+            ps.blocked_hits = b;
+            let _ = save_stats(&self.config_path, &ps);
+        }
+    }
+
+    fn ensure_server_matches_store(
+        &mut self,
+        has_ipv6: bool,
+        adapters: &[AdapterState],
+    ) -> Result<Option<(Ipv4Addr, Option<std::net::Ipv6Addr>)>, String> {
         if self.store.active_local_profile.is_none() {
+            self.persist_live_stats();
             self.server = None;
             return Ok(None);
         }
-        let cfg = build_engine_cfg(&self.config_path, &self.store, has_ipv6);
+        let desired_lan = if self.store.settings.allow_lan_dns {
+            physical_lan_ipv4s(adapters)
+        } else {
+            Vec::new()
+        };
+        let needs_rebind = self
+            .server
+            .as_ref()
+            .is_some_and(|srv| srv.bound_lan_ips != desired_lan);
+        if needs_rebind {
+            self.persist_live_stats();
+            self.server = None;
+            apply::set_lan_dns_firewall(self.store.settings.allow_lan_dns);
+        }
+        let cfg = build_engine_cfg(&self.config_path, &self.store, has_ipv6, desired_lan);
         if let Some(srv) = &self.server {
             srv.update_config(cfg);
             return Ok(Some((srv.bound_ip, srv.bound_ip6)));
+        }
+        if self.store.settings.allow_lan_dns {
+            apply::set_lan_dns_firewall(true);
         }
         let bind_ip: Ipv4Addr = self
             .store
@@ -169,10 +242,12 @@ impl HostState {
         if !needs_local {
             match WindowsBackend.apply_profile(&profile, &target, skip_dns) {
                 Ok(()) => {
+                    self.persist_live_stats();
                     self.server = None;
                     self.store.active_local_profile = None;
                     self.store.active_local_adapter = None;
                     let _ = save_store(&self.config_path, &self.store);
+                    record_profile_usage(&self.config_path, &profile.name);
                     return Ok(if skip_dns {
                         format!("Applied '{}' IP (DNS preserved)", profile.name)
                     } else {
@@ -187,9 +262,10 @@ impl HostState {
         self.store.active_local_profile = Some(profile.name.clone());
         self.store.active_local_adapter = Some(target.clone());
         let _ = save_store(&self.config_path, &self.store);
+        record_profile_usage(&self.config_path, &profile.name);
 
         let has_v6 = system_has_ipv6(&adapters);
-        let Some((b4, b6)) = self.ensure_server_matches_store(has_v6)? else {
+        let Some((b4, b6)) = self.ensure_server_matches_store(has_v6, &adapters)? else {
             return Err("Failed to initialize local DNS engine".into());
         };
         WindowsBackend
@@ -204,6 +280,7 @@ impl HostState {
 
     fn reset_adapter(&mut self, adapter: &str, reset_ip: bool, reset_dns: bool) -> Result<String, String> {
         if reset_dns {
+            self.persist_live_stats();
             self.server = None;
             self.store.active_local_profile = None;
             self.store.active_local_adapter = None;
@@ -223,6 +300,7 @@ impl HostState {
                 host_mode: self.host_mode.clone(),
                 running: true,
                 bound_ip: srv.bound_ip.to_string(),
+                lan_ips: srv.bound_lan_ips.iter().map(ToString::to_string).collect(),
                 active_profile: self.store.active_local_profile.clone(),
                 active_adapter: self.store.active_local_adapter.clone(),
                 queries,
@@ -233,12 +311,18 @@ impl HostState {
                 uptime_secs: srv.uptime_secs(),
             }
         } else {
+            let ps = load_stats(&self.config_path);
             EngineStatusDto {
                 host_mode: self.host_mode.clone(),
                 running: false,
                 bound_ip: self.store.settings.local_dns_ip.clone(),
+                lan_ips: Vec::new(),
                 active_profile: self.store.active_local_profile.clone(),
                 active_adapter: self.store.active_local_adapter.clone(),
+                queries: ps.total_queries,
+                hosts_hits: ps.hosts_hits,
+                cache_hits: ps.cache_hits,
+                blocked_hits: ps.blocked_hits,
                 ..Default::default()
             }
         }
@@ -350,7 +434,7 @@ pub fn run_headless_engine(
     if let Ok(mut st) = state.lock()
         && st.store.active_local_profile.is_some()
     {
-        match st.ensure_server_matches_store(init_v6) {
+        match st.ensure_server_matches_store(init_v6, &init_adapters) {
             Ok(Some((b4, b6))) => {
                 if let Some(adp) = st.store.active_local_adapter.clone() {
                     for _ in 0..5 {
@@ -448,13 +532,22 @@ pub fn run_headless_engine(
                     st.store.last_system_dns = Some(fb);
                 }
 
-                // Purge zombie TLS/QUIC/SOCKS5 sockets, reset tripped circuit breakers, and sync IPv6 state
+                // Purge zombie TLS/QUIC/SOCKS5 sockets, reset tripped circuit breakers, and sync IPv6/LAN state
                 if (new_v6 != prev_v6 || ips_or_gw_changed || new_def != prev_def || ssid_changed)
                     && st.server.is_some()
                 {
-                    let cfg = build_engine_cfg(&st.config_path, &st.store, new_v6);
-                    if let Some(srv) = &st.server {
-                        srv.on_network_change(cfg);
+                    let lan_ips = if st.store.settings.allow_lan_dns {
+                        physical_lan_ipv4s(&new_adapters)
+                    } else {
+                        Vec::new()
+                    };
+                    if st.server.as_ref().is_some_and(|s| s.bound_lan_ips != lan_ips) {
+                        let _ = st.ensure_server_matches_store(new_v6, &new_adapters);
+                    } else {
+                        let cfg = build_engine_cfg(&st.config_path, &st.store, new_v6, lan_ips);
+                        if let Some(srv) = &st.server {
+                            srv.on_network_change(cfg);
+                        }
                     }
                 }
 
@@ -606,16 +699,15 @@ pub fn run_headless_engine(
                 }
                 blocking_req => tokio::task::spawn_blocking(move || match blocking_req {
                     IpcRequest::ReloadConfig => {
-                        let has_v6 = inspect::list_adapters_with_luids()
-                            .map(|l| {
-                                system_has_ipv6(&l.into_iter().map(|a| a.state).collect::<Vec<_>>())
-                            })
-                            .unwrap_or(false);
+                        let adapters: Vec<AdapterState> = inspect::list_adapters_with_luids()
+                            .map(|l| l.into_iter().map(|a| a.state).collect())
+                            .unwrap_or_default();
+                        let has_v6 = system_has_ipv6(&adapters);
                         let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
                         match load_store(&g.config_path) {
                             Ok(s) => {
                                 g.store = s;
-                                match g.ensure_server_matches_store(has_v6) {
+                                match g.ensure_server_matches_store(has_v6, &adapters) {
                                     Ok(_) => {
                                         if is_tray_worker && g.server.is_none() {
                                             skip_arc.store(true, Ordering::Relaxed);
@@ -657,16 +749,15 @@ pub fn run_headless_engine(
                         reset_dns,
                     } => {
                         let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
-                        match g.reset_adapter(&adapter, reset_ip, reset_dns) {
-                            Ok(message) => {
-                                if is_tray_worker && g.server.is_none() {
-                                    skip_arc.store(true, Ordering::Relaxed);
-                                    clear_arc.store(false, Ordering::Relaxed);
-                                    stop_arc.store(true, Ordering::Relaxed);
-                                    crate::platform::windows::tray::wake_and_quit_tray();
-                                }
-                                IpcResponse::Ok { message }
-                            }
+                        let res = g.reset_adapter(&adapter, reset_ip, reset_dns);
+                        if is_tray_worker && g.server.is_none() {
+                            skip_arc.store(true, Ordering::Relaxed);
+                            clear_arc.store(false, Ordering::Relaxed);
+                            stop_arc.store(true, Ordering::Relaxed);
+                            crate::platform::windows::tray::wake_and_quit_tray();
+                        }
+                        match res {
+                            Ok(message) => IpcResponse::Ok { message },
                             Err(message) => IpcResponse::Error { message },
                         }
                     }
@@ -712,6 +803,7 @@ pub fn run_headless_engine(
 
     // Graceful cleanup on stop / shutdown (skipped when handing off or already cleanly transitioned to plain DNS)
     let saved_adapter = if let Ok(mut g) = state.lock() {
+        g.persist_live_stats();
         g.server = None;
         let adp = g.store.active_local_adapter.clone();
         if clear_saved_on_stop.load(Ordering::Relaxed) {
@@ -725,5 +817,8 @@ pub fn run_headless_engine(
     };
     if !skip_adapter_cleanup.load(Ordering::Relaxed) {
         apply::restore_emergency_or_reset(&cfg_path, saved_adapter.as_deref());
+    }
+    if is_tray_worker {
+        crate::platform::windows::tray::wake_and_quit_tray();
     }
 }

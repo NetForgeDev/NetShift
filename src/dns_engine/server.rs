@@ -34,6 +34,8 @@ pub struct EngineConfig {
     pub poison_ips: Vec<String>,
     pub optimize_fastest_ip: bool,
     pub has_ipv6: bool,
+    pub lan_bind_ips: Vec<Ipv4Addr>,
+    pub initial_stats: (u64, u64, u64, u64),
 }
 
 #[derive(Default)]
@@ -67,6 +69,7 @@ struct SharedEngine {
 pub struct LocalDnsServer {
     pub bound_ip: Ipv4Addr,
     pub bound_ip6: Option<Ipv6Addr>,
+    pub bound_lan_ips: Vec<Ipv4Addr>,
     shared: Arc<SharedEngine>,
     rt: Option<tokio::runtime::Runtime>,
 }
@@ -797,6 +800,8 @@ impl LocalDnsServer {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
+        let (init_q, init_h, init_c, init_b) = cfg.initial_stats;
+        let lan_targets = cfg.lan_bind_ips.clone();
         let shared = Arc::new(SharedEngine {
             cfg: RwLock::new(cfg),
             cache: DnsCache::default(),
@@ -808,7 +813,12 @@ impl LocalDnsServer {
             proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
             ring_log: RingLog::default(),
             file_logger,
-            stats: EngineStats::default(),
+            stats: EngineStats {
+                total_queries: AtomicU64::new(init_q),
+                hosts_hits: AtomicU64::new(init_h),
+                cache_hits: AtomicU64::new(init_c),
+                blocked_hits: AtomicU64::new(init_b),
+            },
             stop: AtomicBool::new(false),
             sem: Arc::new(Semaphore::new(128)),
             started_at: Instant::now(),
@@ -829,9 +839,31 @@ impl LocalDnsServer {
                 bound_ip6 = Some(Ipv6Addr::LOCALHOST);
             }
         }
+
+        // Optional LAN DNS listeners bound specifically to physical LAN IPv4s (no conflict with 127.53.53.x)
+        let mut bound_lan_ips = Vec::new();
+        for lan_ip in lan_targets {
+            if lan_ip.is_loopback() || lan_ip.is_unspecified() {
+                continue;
+            }
+            let addr = SocketAddr::new(IpAddr::V4(lan_ip), 53);
+            if let Ok(ul) = UdpSocket::bind(addr)
+                && let Ok(tl) = TcpListener::bind(addr)
+            {
+                let _ = ul.set_nonblocking(true);
+                let _ = tl.set_nonblocking(true);
+                if spawn_async_udp(&rt, ul, shared.clone()).is_ok()
+                    && spawn_async_tcp(&rt, tl, shared.clone()).is_ok()
+                {
+                    bound_lan_ips.push(lan_ip);
+                }
+            }
+        }
+
         Ok(Self {
             bound_ip,
             bound_ip6,
+            bound_lan_ips,
             shared,
             rt: Some(rt),
         })

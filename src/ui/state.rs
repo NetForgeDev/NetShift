@@ -22,7 +22,8 @@ use crate::platform::{AdapterSnapshot, NetworkBackend};
 use crate::platform::windows::ipc::{self, DnsLogDto, EngineStatusDto, IpcRequest, IpcResponse};
 use crate::platform::windows::{WindowsBackend, extras, inspect, service};
 use crate::storage::{
-    BackgroundMode, ProfileStore, default_config_path, is_portable_mode, load_store, save_store,
+    BackgroundMode, ProfileStore, default_config_path, is_portable_mode, load_stats, load_store,
+    record_profile_usage, save_store,
 };
 use crate::updater::{CURRENT_VERSION, ReleaseInfo};
 
@@ -505,14 +506,28 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     app.set_profiles(ModelRc::new(VecModel::from(profile_items)));
     app.set_sort_by_ping(st.sort_by_ping);
 
-    let pinned: Vec<&NetworkProfile> = st.store.profiles.iter().filter(|p| p.pinned).collect();
-    let (quick_src, hint) = if pinned.is_empty() {
+    let stats = load_stats(&st.config_path);
+    let mut ranked: Vec<(usize, &NetworkProfile)> = st.store.profiles.iter().enumerate().collect();
+    ranked.sort_by_key(|(idx, p)| {
+        let is_act = active_names.iter().any(|n| n == &p.name);
+        let uses = stats.profile_usage.get(&p.name).copied().unwrap_or(0);
         (
-            st.store.profiles.iter().take(5).collect::<Vec<_>>(),
-            "Showing top profiles (pin favorites in Profiles tab)",
+            !is_act,
+            !p.pinned,
+            std::cmp::Reverse(uses),
+            *idx,
         )
+    });
+    let has_pinned = st.store.profiles.iter().any(|p| p.pinned);
+    let quick_src: Vec<&NetworkProfile> = ranked
+        .into_iter()
+        .map(|(_, p)| p)
+        .take(if has_pinned { 6 } else { 5 })
+        .collect();
+    let hint = if has_pinned {
+        "Active first · Pinned & most used"
     } else {
-        (pinned, "Pinned favorites (click pin in Profiles to customize)")
+        "Active first · Sorted by most used"
     };
     app.set_quick_profiles_hint(hint.into());
     let quick_items: Vec<ProfileItem> = quick_src
@@ -575,6 +590,7 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     });
     app.set_local_dns_ip(st.store.settings.local_dns_ip.clone().into());
     app.set_app_proxy(st.store.settings.app_proxy.clone().into());
+    app.set_allow_lan_dns(st.store.settings.allow_lan_dns);
     app.set_start_with_windows(st.store.settings.start_with_windows);
     app.set_optimize_fastest_ip(st.store.settings.optimize_fastest_ip);
     app.set_auto_check_updates(st.store.settings.auto_check_updates);
@@ -614,13 +630,30 @@ pub fn sync_live_telemetry(app: &AppWindow, st: &AppState) {
         app.set_engine_pill_sub("Direct system / native DoH".into());
     }
 
-    app.set_stat_queries(eng.queries.to_string().into());
-    let hit_pct = (eng.cache_hits * 100).checked_div(eng.queries).unwrap_or(0);
+    let (queries, hosts_hits, cache_hits, blocked_hits) = if eng.running {
+        (eng.queries, eng.hosts_hits, eng.cache_hits, eng.blocked_hits)
+    } else {
+        let ps = load_stats(&st.config_path);
+        (ps.total_queries, ps.hosts_hits, ps.cache_hits, ps.blocked_hits)
+    };
+    app.set_stat_queries(queries.to_string().into());
+    let hit_pct = (cache_hits * 100).checked_div(queries).unwrap_or(0);
     app.set_stat_cache_rate(format!("{hit_pct}%").into());
-    app.set_stat_cache_sub(format!("{} cache hits", eng.cache_hits).into());
-    app.set_stat_hosts(eng.hosts_hits.to_string().into());
-    app.set_stat_blocked(eng.blocked_hits.to_string().into());
+    app.set_stat_cache_sub(format!("{cache_hits} cache hits").into());
+    app.set_stat_hosts(hosts_hits.to_string().into());
+    app.set_stat_blocked(blocked_hits.to_string().into());
     app.set_log_enabled(eng.log_enabled);
+
+    let lan_lbl = if !st.store.settings.allow_lan_dns {
+        String::new()
+    } else if !eng.lan_ips.is_empty() {
+        format!("LAN: {}:53", eng.lan_ips.join(", "))
+    } else if eng.running {
+        "LAN bind pending".into()
+    } else {
+        "Ready (activate local DNS profile)".into()
+    };
+    app.set_lan_dns_status(lan_lbl.into());
 }
 
 pub fn refresh_snapshot_async(weak: Weak<AppWindow>, state: Arc<Mutex<AppState>>) {
@@ -722,7 +755,10 @@ pub fn trigger_apply_profile(weak: Weak<AppWindow>, state: Arc<Mutex<AppState>>,
             match target {
                 Ok(t) => WindowsBackend
                     .apply_profile(&prof, &t, false)
-                    .map(|()| format!("Applied '{}' to '{t}'", prof.name))
+                    .map(|()| {
+                        record_profile_usage(&default_config_path(), &prof.name);
+                        format!("Applied '{}' to '{t}'", prof.name)
+                    })
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             }

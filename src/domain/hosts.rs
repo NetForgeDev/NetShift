@@ -91,7 +91,7 @@ pub const GLOBAL_BLOCKLIST_PRESETS: &[BlocklistPreset] = &[
         id: "hagezi_light",
         name: "HaGeZi Multi Light",
         description: "Lightweight privacy, telemetry & ad blocklist",
-        url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/light.txt",
+        url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt",
     },
 ];
 

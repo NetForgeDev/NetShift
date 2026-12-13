@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use crate::domain::hosts::{CompactBlocklist, domain_hash128};
 
 use serde::{Deserialize, Serialize};
@@ -163,6 +164,8 @@ pub struct AppSettings {
     pub fallback_profile: Option<String>,
     #[serde(default)]
     pub app_proxy: String,
+    #[serde(default)]
+    pub allow_lan_dns: bool,
 }
 
 impl Default for AppSettings {
@@ -179,6 +182,7 @@ impl Default for AppSettings {
             optimize_fastest_ip: false,
             fallback_profile: None,
             app_proxy: String::new(),
+            allow_lan_dns: false,
         }
     }
 }
@@ -200,6 +204,54 @@ pub struct ProfileStore {
 pub struct EmergencySnapshot {
     pub adapter_name: String,
     pub previous_state: AdapterState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PersistedStats {
+    pub total_queries: u64,
+    pub hosts_hits: u64,
+    pub cache_hits: u64,
+    pub blocked_hits: u64,
+    pub profile_usage: HashMap<String, u64>,
+}
+
+pub fn stats_path(config_path: &Path) -> PathBuf {
+    config_path.with_file_name("stats.json")
+}
+
+pub fn load_stats(config_path: &Path) -> PersistedStats {
+    let p = stats_path(config_path);
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_stats(config_path: &Path, stats: &PersistedStats) -> Result<(), StorageError> {
+    let p = stats_path(config_path);
+    if let Some(parent) = p.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(stats)?;
+    let tmp = p.with_extension(format!("json.tmp.{}", std::process::id()));
+    fs::write(&tmp, json)?;
+    if let Err(err) = atomic_replace(&tmp, &p) {
+        let _ = fs::remove_file(&tmp);
+        return Err(StorageError::Io(err));
+    }
+    Ok(())
+}
+
+pub fn record_profile_usage(config_path: &Path, profile_name: &str) {
+    let mut stats = load_stats(config_path);
+    *stats
+        .profile_usage
+        .entry(profile_name.to_string())
+        .or_insert(0) += 1;
+    let _ = save_stats(config_path, &stats);
 }
 
 #[derive(Debug, Error)]

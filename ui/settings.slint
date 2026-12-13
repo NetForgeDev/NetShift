@@ -11,6 +11,8 @@ export component SettingsView inherits VerticalLayout {
     in-out property <bool> auto-check-updates;
     in-out property <string> poison-ips-text;
     in-out property <string> app-proxy;
+    in-out property <bool> allow-lan-dns;
+    in property <string> lan-dns-status;
 
     in property <string> service-status-label;
     in property <bool> service-installed;
@@ -27,6 +29,7 @@ export component SettingsView inherits VerticalLayout {
     callback local-ip-saved(string);
     callback ui-scale-changed(float);
     callback app-proxy-saved(string);
+    callback toggle-lan-dns(bool);
     callback toggle-autostart(bool);
     callback toggle-fastest-ip(bool);
     callback toggle-auto-updates(bool);
@@ -144,6 +147,22 @@ export component SettingsView inherits VerticalLayout {
                         text: "Optimize Multi-IP Responses (Reorder fastest reachable IP first via TCP probe)";
                         checked <=> root.optimize-fastest-ip;
                         toggled => { root.toggle-fastest-ip(self.checked); }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        CheckBox {
+                            text: "Allow LAN Devices to Use This PC as DNS Server (Port 53 · LocalSubnet Firewall)";
+                            checked <=> root.allow-lan-dns;
+                            toggled => { root.toggle-lan-dns(self.checked); }
+                        }
+                        if root.lan-dns-status != "": VerticalLayout {
+                            alignment: center;
+                            NsBadge {
+                                label: root.lan-dns-status;
+                                badge-color: root.allow-lan-dns ? Theme.success : Theme.text-dim;
+                            }
+                        }
                     }
                     CheckBox {
                         text: root.bg-mode-idx == 1

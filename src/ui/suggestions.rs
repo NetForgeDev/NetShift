@@ -110,8 +110,9 @@ pub fn suggestions_for(
         if (q.is_empty() || item.to_ascii_lowercase().contains(&q))
             && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(item))
         {
+            let limit = if item.len() > 22 { 2 } else { 4 };
             out.push(item.to_string());
-            if out.len() >= 6 {
+            if out.len() >= limit {
                 break;
             }
         }

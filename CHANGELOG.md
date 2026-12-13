@@ -2,6 +2,19 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.0.1] - 2026-12-13
+
+### Added
+- **LAN DNS Sharing (Port 53):** Optional setting allowing phones, TVs, and other devices on your local network to use your PC's LAN IP as an encrypted DNS & Adblock server (automatically configures a LocalSubnet-scoped Windows Firewall rule).
+- **Persistent Engine Stats & Smart Quick Switch:** Query/cache/host/blocked counters now persist cleanly in `stats.json`, and Overview Quick Switch sorts automatically by Active → Pinned → Most Used.
+- **App Download Proxy & Live UI Scale:** Configure an optional `socks5://` / `http://` proxy for GitHub updates & blocklist fetches, plus live `90%–130%` UI scaling.
+- **5× Lower Blocklist Memory (`CompactBlocklist`):** Replaced `HashSet<String>` with a sorted 128-bit hash slice (~5.4 MB for 355k domains, zero per-domain heap allocations).
+
+### Fixed
+- Fixed `Reset Adapter to DHCP` leaving Tray Worker open when the adapter was already using DHCP.
+- Updated `HaGeZi Multi Light` blocklist preset URL to official `raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt` (fixing HTTP 403).
+- Fixed horizontal scrollbar overflow in the Profile Editor Drawer caused by wide suggestion chip rows.
+
 ## [2.0.0] - 2026-12-13
 
 ### Added

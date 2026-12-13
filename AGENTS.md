@@ -11,7 +11,7 @@ Native, ultra-lightweight Windows network profile, encrypted DNS, Split-DNS, and
 
 ## Architecture & Strict Layer Boundaries
 - `src/domain/`: Pure Rust business logic (`NetworkProfile`, `UpstreamStrategy`, `DnsEndpoint`, `HostRule` with `Block` & `~keyword`, `RuleGroup`, CIDR & MAC helpers, `AutoTrigger` including `OnGatewayMac`, `GLOBAL_DNS_PRESETS`). **FORBIDDEN:** Never import `windows`, `slint`, `tokio`, `std::fs`, or OS-specific APIs here. Keep presets strictly global.
-- `src/storage.rs`: Windows-safe atomic JSON persistence (`MoveFileExW` replacement) at `%ProgramData%\NetShift\config.json` (or portable `netshift.json` via `.portable` marker), separate `blocklists/<id>.txt` domain cache files (keeping `config.json` tiny), backward-compatible `migrate_legacy_json` from v1.x configs, and `EmergencySnapshot` recovery persistence.
+- `src/storage.rs`: Windows-safe atomic JSON persistence (`MoveFileExW` replacement) at `%ProgramData%\NetShift\config.json` (or portable `netshift.json` via `.portable` marker), separate `blocklists/<id>.txt` compiled into `CompactBlocklist` (`Box<[u128]>`, ~5.4 MB per 355k domains), `stats.json` (`PersistedStats` for cumulative counters & profile usage), backward-compatible `migrate_legacy_json`, and `EmergencySnapshot` recovery persistence.
 - `src/dns_engine/`: Pure-async Tokio DNS server (`127.53.53.x:53` & `[::1]:53`) with zero `spawn_blocking` on hot paths:
   - `codec.rs`: Packet builder/parser, `TC` truncation detection, clean `reorder_a_records_in_place` (swaps best IP to index 0 without duplicating records), `Block` responder, IPv4/IPv6 CIDR poison filter.
   - `cache.rs`: Bounded LRU TTL cache + `Singleflight` request coalescing (keyed with `skip_proxy` to prevent loop-guard deadlocks).

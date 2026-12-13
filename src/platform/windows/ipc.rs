@@ -15,6 +15,7 @@ pub struct EngineStatusDto {
     pub host_mode: String,
     pub running: bool,
     pub bound_ip: String,
+    pub lan_ips: Vec<String>,
     pub active_profile: Option<String>,
     pub active_adapter: Option<String>,
     pub queries: u64,

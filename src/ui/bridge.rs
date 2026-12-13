@@ -32,7 +32,7 @@ use crate::engine_host::reset_profile_direct;
 use crate::platform::NetworkBackend;
 use crate::platform::windows::ipc::{self, EngineStatusDto, IpcRequest, IpcResponse};
 use crate::platform::windows::monitor::NetworkMonitor;
-use crate::platform::windows::{WindowsBackend, extras, service};
+use crate::platform::windows::{WindowsBackend, apply, extras, service};
 use crate::storage::{
     BackgroundMode, ThemePreset, default_config_path, delete_blocklist_file, export_profile_json,
     import_global_presets, load_store, sanitize_group_id, save_blocklist_domains, save_store,
@@ -46,16 +46,25 @@ fn utc_short_stamp() -> String {
     format!("{:02}:{:02} UTC", secs / 3600, (secs % 3600) / 60)
 }
 
+fn migrate_blocklist_url(raw: &str) -> &str {
+    if raw.contains("cdn.jsdelivr.net/gh/hagezi/dns-blocklists") && raw.ends_with("domains/light.txt") {
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
+    } else {
+        raw
+    }
+}
+
 fn fetch_and_store_blocklist(
     config_path: &Path,
     group_id: &str,
     source_url: &str,
     proxy_url: Option<&str>,
 ) -> Result<(usize, String), String> {
-    let raw = if source_url.to_ascii_lowercase().starts_with("http") {
+    let effective_url = migrate_blocklist_url(source_url);
+    let raw = if effective_url.to_ascii_lowercase().starts_with("http") {
         let agent = build_http_agent(proxy_url, 45)?;
         agent
-            .get(source_url)
+            .get(effective_url)
             .header("User-Agent", "NetShift/2.0")
             .call()
             .map_err(|e| e.to_string())?
@@ -1588,6 +1597,7 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                                 && let Some(g) = st.store.rule_groups.get_mut(i)
                             {
                                 g.id = gid;
+                                g.source_url = migrate_blocklist_url(&g.source_url).into();
                                 g.rule_count = count;
                                 g.last_updated = stamp;
                                 g.rules.clear();
@@ -1656,6 +1666,7 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                         for (i, gid, count, stamp) in updated {
                             if let Some(g) = st.store.rule_groups.get_mut(i) {
                                 g.id = gid;
+                                g.source_url = migrate_blocklist_url(&g.source_url).into();
                                 g.rule_count = count;
                                 g.last_updated = stamp;
                                 g.rules.clear();
@@ -1999,6 +2010,35 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                 let _ = st.save();
             }
             notify_engine_reload();
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_toggle_lan_dns(move |v| {
+            if let Ok(mut st) = st_arc.lock() {
+                st.store.settings.allow_lan_dns = v;
+                let _ = st.save();
+            }
+            let w2 = weak.clone();
+            let s2 = st_arc.clone();
+            std::thread::spawn(move || {
+                apply::set_lan_dns_firewall(v);
+                notify_engine_reload();
+                let _ = slint::invoke_from_event_loop(move || {
+                    show_toast(
+                        &w2,
+                        &s2,
+                        1,
+                        if v {
+                            "LAN DNS sharing enabled (Port 53 · LocalSubnet)"
+                        } else {
+                            "LAN DNS sharing disabled"
+                        },
+                    );
+                    refresh_snapshot_async(w2, s2);
+                });
+            });
         });
     }
     {
