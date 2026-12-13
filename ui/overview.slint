@@ -42,9 +42,12 @@ export component OverviewView inherits VerticalLayout {
 
     spacing: 14px;
 
-    VerticalLayout {
-        spacing: 8px;
+    HorizontalLayout {
+        spacing: 10px;
         VerticalLayout {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            alignment: center;
             spacing: 2px;
             Text {
                 text: "Network Overview";
@@ -52,35 +55,45 @@ export component OverviewView inherits VerticalLayout {
                 font-size: Theme.fs-xl;
                 font-weight: 700;
                 font-family: Theme.font-sans;
+                overflow: elide;
             }
             Text {
                 text: "Live adapter telemetry, routing priority, and engine metrics";
                 color: Theme.text-muted;
                 font-size: Theme.fs-sm;
+                overflow: elide;
             }
         }
         HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            ComboBox {
-                horizontal-stretch: 1;
-                preferred-width: 0px;
-                max-width: 280px;
-                height: Theme.h-ctrl;
-                model: root.adapter-names;
-                current-index <=> root.selected-adapter-idx;
-                selected => { root.adapter-selected(self.current-index); }
+            spacing: 6px;
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                ComboBox {
+                    width: 180px;
+                    height: Theme.h-compact;
+                    model: root.adapter-names;
+                    current-index <=> root.selected-adapter-idx;
+                    selected => { root.adapter-selected(self.current-index); }
+                }
             }
-            NsButton {
-                icon-name: "refresh";
-                label: "Refresh";
-                enabled: !root.busy;
-                clicked => { root.refresh-clicked(); }
+            VerticalLayout {
+                alignment: center;
+                NsButton {
+                    icon-name: "refresh";
+                    compact: true;
+                    enabled: !root.busy;
+                    clicked => { root.refresh-clicked(); }
+                }
             }
-            NsButton {
-                label: "Renew DHCP";
-                enabled: !root.busy;
-                clicked => { root.renew-dhcp-clicked(); }
+            VerticalLayout {
+                alignment: center;
+                NsButton {
+                    label: "Renew DHCP";
+                    compact: true;
+                    enabled: !root.busy;
+                    clicked => { root.renew-dhcp-clicked(); }
+                }
             }
         }
     }

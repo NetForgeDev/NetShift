@@ -99,6 +99,16 @@ pub fn normalize_domain(raw: &str) -> String {
     raw.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Upgrades legacy/deprecated preset blocklist URLs to their current canonical locations.
+pub fn normalize_blocklist_url(raw: &str) -> &str {
+    if raw.contains("cdn.jsdelivr.net/gh/hagezi/dns-blocklists") && raw.ends_with("domains/light.txt")
+    {
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
+    } else {
+        raw
+    }
+}
+
 pub fn match_domain_specificity(pattern: &str, domain: &str) -> Option<u8> {
     let pat = normalize_domain(pattern);
     let dom = normalize_domain(domain);

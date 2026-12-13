@@ -2,6 +2,13 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.1.1] - 2026-12-13
+
+### Fixed
+- **Automatic Local Profile Resume:** Exiting from System Tray, stopping/restarting the Windows Service, or rebooting Windows (`WM_ENDSESSION`) now cleanly restores adapter DNS while preserving your active local profile so it resumes automatically on next launch or boot.
+- **Overview Header Layout:** Restored adapter selector, Refresh, and Renew DHCP controls inline across from `Network Overview` without wasting vertical space or causing overlap at narrow widths / large scales.
+- **Code Refactoring (DRY):** Consolidated blocklist download/URL normalization (`normalize_blocklist_url` & `fetch_and_store_blocklist`) and DNS kind mapping into single shared helpers.
+
 ## [2.1.0] - 2026-12-13
 
 ### Added

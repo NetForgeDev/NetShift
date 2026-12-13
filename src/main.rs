@@ -11,7 +11,7 @@ fn run_tray_worker() {
         return;
     };
     let stop = Arc::new(AtomicBool::new(false));
-    let clear_on_stop = Arc::new(AtomicBool::new(true));
+    let clear_on_stop = Arc::new(AtomicBool::new(false));
     let (s_eng, c_eng) = (stop.clone(), clear_on_stop.clone());
     let eng_thread = std::thread::spawn(move || {
         netshift::engine_host::run_headless_engine("tray_worker", s_eng, c_eng);

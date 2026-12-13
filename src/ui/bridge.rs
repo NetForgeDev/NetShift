@@ -4,9 +4,6 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 
-use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use super::state::{
     AppState, PendingConfirm, ensure_daemon_running, notify_engine_reload, refresh_snapshot_async,
     show_toast, sync_all_ui, sync_editor_dns, sync_filtered_logs, sync_live_telemetry,
@@ -20,65 +17,42 @@ use crate::diagnostics::dns_bench::{
 use crate::dns_engine::log::service_log_path;
 use crate::domain::hosts::{
     GLOBAL_BLOCKLIST_PRESETS, HostAction, HostRule, RuleGroup, collect_effective_rules,
-    export_host_rules, find_matching_rule, normalize_domain, parse_blocklist_domains,
-    parse_host_rules_bulk,
+    export_host_rules, find_matching_rule, normalize_domain, parse_host_rules_bulk,
 };
+use crate::domain::matcher::is_local_engine_dns;
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
 use crate::domain::profile::{
     AdapterTarget, AutoTrigger, DnsEndpoint, DnsEndpointKind, IpV4Config, IpV6Config,
     NetworkProfile, ProfileMode, UpstreamStrategy, cidr_to_mask, normalize_mac,
 };
-use crate::domain::matcher::is_local_engine_dns;
-use crate::engine_host::{reset_profile_direct, run_due_blocklist_updates};
+use crate::engine_host::{
+    fetch_and_store_blocklist, reset_profile_direct, run_due_blocklist_updates,
+};
 use crate::platform::NetworkBackend;
 use crate::platform::windows::ipc::{self, EngineStatusDto, IpcRequest, IpcResponse};
 use crate::platform::windows::monitor::NetworkMonitor;
 use crate::platform::windows::{WindowsBackend, apply, extras, service};
 use crate::storage::{
     BackgroundMode, ThemePreset, default_config_path, delete_blocklist_file, export_profile_json,
-    import_global_presets, load_store, sanitize_group_id, save_blocklist_domains, save_store,
+    import_global_presets, load_store, sanitize_group_id, save_store,
+};
+use crate::updater::{
+    CURRENT_VERSION, REPO_URL, check_latest_release, download_and_apply_update,
 };
 
-fn utc_short_stamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-        % 86_400;
-    format!("{:02}:{:02} UTC", secs / 3600, (secs % 3600) / 60)
-}
-
-fn migrate_blocklist_url(raw: &str) -> &str {
-    if raw.contains("cdn.jsdelivr.net/gh/hagezi/dns-blocklists") && raw.ends_with("domains/light.txt") {
-        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
-    } else {
-        raw
+const fn dns_kind_from_idx(idx: i32) -> DnsEndpointKind {
+    match idx {
+        1 => DnsEndpointKind::DoH,
+        2 => DnsEndpointKind::DoT,
+        3 => DnsEndpointKind::DoQ,
+        4 => DnsEndpointKind::Proxy,
+        _ => DnsEndpointKind::Plain,
     }
 }
 
-fn fetch_and_store_blocklist(
-    config_path: &Path,
-    group_id: &str,
-    source_url: &str,
-    proxy_url: Option<&str>,
-) -> Result<(usize, String), String> {
-    let effective_url = migrate_blocklist_url(source_url);
-    let raw = if effective_url.to_ascii_lowercase().starts_with("http") {
-        let agent = build_http_agent(proxy_url, 45)?;
-        agent
-            .get(effective_url)
-            .header("User-Agent", "NetShift/2.0")
-            .call()
-            .map_err(|e| e.to_string())?
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| e.to_string())?
-    } else {
-        std::fs::read_to_string(source_url).map_err(|e| e.to_string())?
-    };
-    let domains = parse_blocklist_domains(&raw);
-    let count = domains.len();
-    save_blocklist_domains(config_path, group_id, &domains).map_err(|e| e.to_string())?;
-    Ok((count, utc_short_stamp()))
+fn non_empty_proxy(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
 fn update_editor_suggestions(app: &AppWindow, st: &AppState, field_idx: i32, query: &str) {
@@ -87,13 +61,7 @@ fn update_editor_suggestions(app: &AppWindow, st: &AppState, field_idx: i32, que
         app.set_ed_suggestions(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         return;
     };
-    let kind = match app.get_ed_new_kind_idx() {
-        1 => DnsEndpointKind::DoH,
-        2 => DnsEndpointKind::DoT,
-        3 => DnsEndpointKind::DoQ,
-        4 => DnsEndpointKind::Proxy,
-        _ => DnsEndpointKind::Plain,
-    };
+    let kind = dns_kind_from_idx(app.get_ed_new_kind_idx());
     let items: Vec<SharedString> = suggestions_for(field, query, kind, &st.store.learned)
         .into_iter()
         .map(SharedString::from)
@@ -101,9 +69,6 @@ fn update_editor_suggestions(app: &AppWindow, st: &AppState, field_idx: i32, que
     app.set_ed_suggest_field(field_idx);
     app.set_ed_suggestions(ModelRc::new(VecModel::from(items)));
 }
-use crate::updater::{
-    CURRENT_VERSION, REPO_URL, build_http_agent, check_latest_release, download_and_apply_update,
-};
 
 fn open_confirm(
     weak: &Weak<AppWindow>,
@@ -267,44 +232,42 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::spawn(move || {
             let cfg_path = default_config_path();
             let store = load_store(&cfg_path).unwrap_or_default();
-            if !ipc::is_daemon_alive()
-                && let Ok(list) = crate::platform::windows::inspect::list_adapters_with_luids()
-            {
-                let has_dangling = list
-                    .iter()
-                    .any(|a| a.state.dns4.iter().copied().any(is_local_engine_dns));
-                if has_dangling {
-                    if let Some(active_prof) = store.active_local_profile.clone() {
-                        if ensure_daemon_running(store.settings.background_mode).is_ok() {
-                            let _ = ipc::send_request(&IpcRequest::ApplyProfile {
-                                name: active_prof.clone(),
-                            });
-                            let w2 = weak.clone();
-                            let s2 = st_arc.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                show_toast(
-                                    &w2,
-                                    &s2,
-                                    1,
-                                    format!("Recovered active engine for '{active_prof}'"),
-                                );
-                                refresh_snapshot_async(w2, s2);
-                            });
-                        }
-                    } else {
-                        apply::restore_emergency_or_reset(&cfg_path, None);
+            if !ipc::is_daemon_alive() {
+                if let Some(active_prof) = store.active_local_profile.clone() {
+                    // Automatically resume the last active local profile after Tray exit, reboot, or crash
+                    if ensure_daemon_running(store.settings.background_mode).is_ok() {
+                        let _ = ipc::send_request(&IpcRequest::ApplyProfile {
+                            name: active_prof.clone(),
+                        });
                         let w2 = weak.clone();
                         let s2 = st_arc.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             show_toast(
                                 &w2,
                                 &s2,
-                                2,
-                                "Restored dangling local DNS from previous unexpected exit",
+                                1,
+                                format!("Resumed local DNS profile '{active_prof}'"),
                             );
                             refresh_snapshot_async(w2, s2);
                         });
                     }
+                } else if let Ok(list) = crate::platform::windows::inspect::list_adapters_with_luids()
+                    && list
+                        .iter()
+                        .any(|a| a.state.dns4.iter().copied().any(is_local_engine_dns))
+                {
+                    apply::restore_emergency_or_reset(&cfg_path, None);
+                    let w2 = weak.clone();
+                    let s2 = st_arc.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        show_toast(
+                            &w2,
+                            &s2,
+                            2,
+                            "Restored dangling local DNS from previous unexpected exit",
+                        );
+                        refresh_snapshot_async(w2, s2);
+                    });
                 }
             }
             if run_due_blocklist_updates(&cfg_path) {
@@ -978,13 +941,7 @@ fn wire_profile_and_editor_callbacks(app: &AppWindow, state: &Arc<Mutex<AppState
         let st_arc = state.clone();
         app.on_editor_add_dns(move || {
             let Some(app) = weak.upgrade() else { return };
-            let kind = match app.get_ed_new_kind_idx() {
-                1 => DnsEndpointKind::DoH,
-                2 => DnsEndpointKind::DoT,
-                3 => DnsEndpointKind::DoQ,
-                4 => DnsEndpointKind::Proxy,
-                _ => DnsEndpointKind::Plain,
-            };
+            let kind = dns_kind_from_idx(app.get_ed_new_kind_idx());
             let ep = DnsEndpoint {
                 enabled: true,
                 kind,
@@ -1205,13 +1162,7 @@ fn save_editor_profile(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>) {
         let Ok(mut st) = st_arc.lock() else { return };
         let mut dns_list = st.ed_dns_list.clone();
         if !app.get_ed_new_target().trim().is_empty() {
-            let kind = match app.get_ed_new_kind_idx() {
-                1 => DnsEndpointKind::DoH,
-                2 => DnsEndpointKind::DoT,
-                3 => DnsEndpointKind::DoQ,
-                4 => DnsEndpointKind::Proxy,
-                _ => DnsEndpointKind::Plain,
-            };
+            let kind = dns_kind_from_idx(app.get_ed_new_kind_idx());
             let ep = DnsEndpoint {
                 enabled: true,
                 kind,
@@ -1563,20 +1514,24 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
-                let proxy = (!app_proxy.trim().is_empty()).then_some(app_proxy.as_str());
-                let res = fetch_and_store_blocklist(&cfg_path, preset.id, preset.url, proxy);
+                let res = fetch_and_store_blocklist(
+                    &cfg_path,
+                    preset.id,
+                    preset.url,
+                    non_empty_proxy(&app_proxy),
+                );
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = w2.upgrade() {
                         app.set_blocklists_busy(false);
                     }
                     match res {
-                        Ok((count, stamp)) => {
+                        Ok((url, count, stamp)) => {
                             if let Ok(mut st) = s2.lock() {
                                 st.store.rule_groups.push(RuleGroup {
                                     id: preset.id.into(),
                                     name: preset.name.into(),
                                     enabled: true,
-                                    source_url: preset.url.into(),
+                                    source_url: url,
                                     rule_count: count,
                                     last_updated: stamp,
                                     rules: Vec::new(),
@@ -1621,20 +1576,24 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
-                let proxy = (!app_proxy.trim().is_empty()).then_some(app_proxy.as_str());
-                let res = fetch_and_store_blocklist(&cfg_path, &gid, &gurl, proxy);
+                let res = fetch_and_store_blocklist(
+                    &cfg_path,
+                    &gid,
+                    &gurl,
+                    non_empty_proxy(&app_proxy),
+                );
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = w2.upgrade() {
                         app.set_blocklists_busy(false);
                     }
                     match res {
-                        Ok((count, stamp)) => {
+                        Ok((url, count, stamp)) => {
                             if let Ok(mut st) = s2.lock() {
                                 st.store.rule_groups.push(RuleGroup {
                                     id: gid,
                                     name: gname.clone(),
                                     enabled: true,
-                                    source_url: gurl,
+                                    source_url: url,
                                     rule_count: count,
                                     last_updated: stamp,
                                     rules: Vec::new(),
@@ -1690,19 +1649,23 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
-                let proxy = (!app_proxy.trim().is_empty()).then_some(app_proxy.as_str());
-                let res = fetch_and_store_blocklist(&cfg_path, &gid, &gurl, proxy);
+                let res = fetch_and_store_blocklist(
+                    &cfg_path,
+                    &gid,
+                    &gurl,
+                    non_empty_proxy(&app_proxy),
+                );
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = w2.upgrade() {
                         app.set_blocklists_busy(false);
                     }
                     match res {
-                        Ok((count, stamp)) => {
+                        Ok((url, count, stamp)) => {
                             if let Ok(mut st) = s2.lock()
                                 && let Some(g) = st.store.rule_groups.get_mut(i)
                             {
                                 g.id = gid;
-                                g.source_url = migrate_blocklist_url(&g.source_url).into();
+                                g.source_url = url;
                                 g.rule_count = count;
                                 g.last_updated = stamp;
                                 g.rules.clear();
@@ -1753,13 +1716,13 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
-                let proxy = (!app_proxy.trim().is_empty()).then_some(app_proxy.as_str());
+                let proxy = non_empty_proxy(&app_proxy);
                 let mut updated = Vec::new();
                 for (i, gid, url) in jobs {
-                    if let Ok((count, stamp)) =
+                    if let Ok((new_url, count, stamp)) =
                         fetch_and_store_blocklist(&cfg_path, &gid, &url, proxy)
                     {
-                        updated.push((i, gid, count, stamp));
+                        updated.push((i, gid, new_url, count, stamp));
                     }
                 }
                 let ok_count = updated.len();
@@ -1768,10 +1731,10 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                         app.set_blocklists_busy(false);
                     }
                     if let Ok(mut st) = s2.lock() {
-                        for (i, gid, count, stamp) in updated {
+                        for (i, gid, new_url, count, stamp) in updated {
                             if let Some(g) = st.store.rule_groups.get_mut(i) {
                                 g.id = gid;
-                                g.source_url = migrate_blocklist_url(&g.source_url).into();
+                                g.source_url = new_url;
                                 g.rule_count = count;
                                 g.last_updated = stamp;
                                 g.rules.clear();

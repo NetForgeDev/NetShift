@@ -7,7 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
-use crate::domain::hosts::{collect_effective_rules, parse_blocklist_domains};
+use crate::domain::hosts::{
+    collect_effective_rules, normalize_blocklist_url, parse_blocklist_domains,
+};
 use crate::domain::matcher::{
     AdapterKind, AdapterState, classify_adapter, find_auto_triggered_profile, is_local_engine_dns,
     is_virtual_or_tun_ip, matches_profile, plan_profile_reset, resolve_target_adapter,
@@ -38,6 +40,37 @@ fn short_utc_hm(epoch: u64) -> String {
     format!("{:02}:{:02} UTC", secs / 3600, (secs % 3600) / 60)
 }
 
+/// Single DRY blocklist downloader/parser/cache writer shared by GUI manual updates and background scheduler.
+pub fn fetch_and_store_blocklist(
+    config_path: &Path,
+    group_id: &str,
+    source_url: &str,
+    proxy_url: Option<&str>,
+) -> Result<(String, usize, String), String> {
+    let effective_url = normalize_blocklist_url(source_url);
+    let raw = if effective_url.to_ascii_lowercase().starts_with("http") {
+        let agent = build_http_agent(proxy_url, 45)?;
+        agent
+            .get(effective_url)
+            .header("User-Agent", "NetShift/2.1")
+            .call()
+            .map_err(|e| e.to_string())?
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| e.to_string())?
+    } else {
+        std::fs::read_to_string(effective_url).map_err(|e| e.to_string())?
+    };
+    let domains = parse_blocklist_domains(&raw);
+    let count = domains.len();
+    save_blocklist_domains(config_path, group_id, &domains).map_err(|e| e.to_string())?;
+    Ok((
+        effective_url.to_string(),
+        count,
+        short_utc_hm(now_epoch_secs()),
+    ))
+}
+
 pub fn run_due_blocklist_updates(config_path: &Path) -> bool {
     let Ok(mut store) = load_store(config_path) else {
         return false;
@@ -52,45 +85,23 @@ pub fn run_due_blocklist_updates(config_path: &Path) -> bool {
     }
     let proxy = (!store.settings.app_proxy.trim().is_empty())
         .then_some(store.settings.app_proxy.as_str());
-    let Ok(agent) = build_http_agent(proxy, 45) else {
-        return false;
-    };
 
     let mut any_updated = false;
-    let stamp = short_utc_hm(now);
     for g in store.rule_groups.iter_mut().filter(|g| g.enabled) {
-        let url = if g.source_url.contains("cdn.jsdelivr.net/gh/hagezi/dns-blocklists")
-            && g.source_url.ends_with("domains/light.txt")
+        let gid = if g.id.is_empty() {
+            sanitize_group_id(&g.name)
+        } else {
+            g.id.clone()
+        };
+        if let Ok((url, count, stamp)) =
+            fetch_and_store_blocklist(config_path, &gid, &g.source_url, proxy)
         {
-            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
-        } else {
-            g.source_url.as_str()
-        };
-        let raw_opt = if url.to_ascii_lowercase().starts_with("http") {
-            agent
-                .get(url)
-                .header("User-Agent", "NetShift/2.1")
-                .call()
-                .ok()
-                .and_then(|mut r| r.body_mut().read_to_string().ok())
-        } else {
-            std::fs::read_to_string(url).ok()
-        };
-        if let Some(raw) = raw_opt {
-            let domains = parse_blocklist_domains(&raw);
-            let gid = if g.id.is_empty() {
-                sanitize_group_id(&g.name)
-            } else {
-                g.id.clone()
-            };
-            if save_blocklist_domains(config_path, &gid, &domains).is_ok() {
-                g.id = gid;
-                g.source_url = url.into();
-                g.rule_count = domains.len();
-                g.last_updated = stamp.clone();
-                g.rules.clear();
-                any_updated = true;
-            }
+            g.id = gid;
+            g.source_url = url;
+            g.rule_count = count;
+            g.last_updated = stamp;
+            g.rules.clear();
+            any_updated = true;
         }
     }
     store.settings.last_blocklist_auto_update_epoch = now;
@@ -801,7 +812,8 @@ pub fn run_headless_engine(
                     }
                 }
                 IpcRequest::Shutdown => {
-                    clear_arc.store(true, Ordering::Relaxed);
+                    // Cleanly restore adapter DNS on exit while keeping active_local_profile so reopening NetShift resumes automatically
+                    clear_arc.store(false, Ordering::Relaxed);
                     stop_arc.store(true, Ordering::Relaxed);
                     if is_tray_worker {
                         crate::platform::windows::tray::wake_and_quit_tray();

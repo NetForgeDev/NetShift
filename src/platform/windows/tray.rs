@@ -7,7 +7,7 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MSG, PostQuitMessage, PostThreadMessageW, TranslateMessage,
-    WM_QUIT,
+    WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT,
 };
 
 static TRAY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -123,6 +123,11 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
     let mut msg = MSG::default();
     unsafe {
         while !stop.load(Ordering::Relaxed) && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_QUERYENDSESSION || msg.message == WM_ENDSESSION {
+                stop.store(true, Ordering::Relaxed);
+                let _ = ipc::send_request(&ipc::IpcRequest::Shutdown);
+                break;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
