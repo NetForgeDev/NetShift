@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ NetShift
+# NetShift
 
 **English** | [فارسی](README.fa.md)
 

@@ -16,10 +16,10 @@ export component AppWindow inherits Window {
     in property <image> app-icon;
     title: "NetShift";
     icon: root.app-icon;
-    preferred-width: 1120px;
-    preferred-height: 720px;
-    min-width: 900px;
-    min-height: 600px;
+    preferred-width: 1140px;
+    preferred-height: 730px;
+    min-width: 960px;
+    min-height: 620px;
     background: Theme.bg-root;
 
     in-out property <int> active-tab: 0;
@@ -33,6 +33,7 @@ export component AppWindow inherits Window {
     in property <string> blocklists-count-badge: "0";
     in property <string> blocklists-total-label: "0 domains blocked";
     in property <bool> blocklists-busy: false;
+    in-out property <int> blocklist-auto-update-idx: 3;
     in property <bool> busy: false;
 
     in property <[string]> adapter-names;
@@ -202,6 +203,7 @@ export component AppWindow inherits Window {
     callback add-blocklist-preset(string);
     callback update-rule-group(int);
     callback update-all-rule-groups();
+    callback blocklist-auto-update-changed(int);
 
     callback run-lookup(string, int);
     callback toggle-log-enabled(bool);
@@ -261,7 +263,7 @@ export component AppWindow inherits Window {
             height: 100%;
 
             Rectangle {
-                width: 228px;
+                width: 242px * clamp(Theme.scale, 0.92, 1.22);
                 background: Theme.bg-sidebar;
                 border-width: 1px;
                 border-color: Theme.border;
@@ -271,22 +273,31 @@ export component AppWindow inherits Window {
                     spacing: 12px;
 
                     HorizontalLayout {
-                        spacing: 8px;
-                        Rectangle {
-                            width: 30px; height: 30px; border-radius: 8px;
-                            background: Theme.primary;
-                            NsIcon {
-                                x: 7px; y: 7px;
-                                name: "zap";
-                                icon-color: #ffffff;
-                                icon-size: 16px;
+                        spacing: 9px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 32px * Theme.scale;
+                                height: 32px * Theme.scale;
+                                border-radius: 8px;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.primary;
+                                NsIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    name: "brand";
+                                    icon-color: Theme.accent;
+                                    icon-size: 17px * Theme.scale;
+                                }
                             }
                         }
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            alignment: center;
                             spacing: 0px;
-                            Text { text: "NetShift"; color: Theme.text-primary; font-size: 16px; font-weight: 700; }
-                            Text { text: "v" + root.current-version; color: Theme.text-dim; font-size: 10.5px; font-family: Theme.font-mono; }
+                            Text { text: "NetShift"; color: Theme.text-primary; font-size: Theme.fs-lg; font-weight: 700; }
+                            Text { text: "v" + root.current-version; color: Theme.text-dim; font-size: Theme.fs-xs; font-family: Theme.font-mono; }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -296,7 +307,7 @@ export component AppWindow inherits Window {
                     }
 
                     NsCard {
-                        height: 54px;
+                        height: 60px * Theme.scale;
                         highlighted: root.engine-running;
                         HorizontalLayout {
                             padding-left: 11px; padding-right: 11px;
@@ -313,12 +324,12 @@ export component AppWindow inherits Window {
                                 Text {
                                     text: root.engine-pill-title;
                                     color: root.engine-running ? Theme.success : Theme.text-primary;
-                                    font-size: 12px; font-weight: 600; overflow: elide;
+                                    font-size: Theme.fs-sm; font-weight: 600; overflow: elide;
                                 }
                                 Text {
                                     text: root.engine-pill-sub;
-                                    color: Theme.text-dim;
-                                    font-size: 10.5px; font-family: Theme.font-mono; overflow: elide;
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-xs; font-family: Theme.font-mono; overflow: elide;
                                 }
                             }
                         }
@@ -499,6 +510,7 @@ export component AppWindow inherits Window {
                     total-blocked-label: root.blocklists-total-label;
                     engine-running: root.engine-running;
                     busy: root.blocklists-busy;
+                    auto-update-idx <=> root.blocklist-auto-update-idx;
                     new-name <=> root.host-new-group-name;
                     new-url <=> root.host-new-group-url;
                     add-preset(id) => { root.add-blocklist-preset(id); }
@@ -507,6 +519,7 @@ export component AppWindow inherits Window {
                     update-group(i) => { root.update-rule-group(i); }
                     update-all => { root.update-all-rule-groups(); }
                     delete-group(i) => { root.delete-rule-group(i); }
+                    auto-update-changed(i) => { root.blocklist-auto-update-changed(i); }
                 }
 
                 if root.active-tab == 4: InspectorView {
@@ -624,15 +637,15 @@ export component AppWindow inherits Window {
             background: #00000090;
             TouchArea { clicked => { root.cancel-confirm(); } }
             NsCard {
-                x: (parent.width - 420px) / 2;
-                y: (parent.height - 170px) / 2;
-                width: 420px;
-                height: 170px;
+                x: (parent.width - 440px) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 440px;
+                height: 182px * Theme.scale;
                 TouchArea {}
                 VerticalLayout {
                     padding: 18px; spacing: 12px;
-                    Text { text: root.confirm-title; color: Theme.text-primary; font-size: 16px; font-weight: 700; }
-                    Text { text: root.confirm-body; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; vertical-stretch: 1; }
+                    Text { text: root.confirm-title; color: Theme.text-primary; font-size: Theme.fs-lg; font-weight: 700; }
+                    Text { text: root.confirm-body; color: Theme.text-muted; font-size: Theme.fs-base; wrap: word-wrap; vertical-stretch: 1; }
                     HorizontalLayout {
                         spacing: 8px; alignment: end;
                         NsButton { label: "Cancel"; clicked => { root.cancel-confirm(); } }
@@ -647,11 +660,11 @@ export component AppWindow inherits Window {
         }
 
         if root.toast-visible: Rectangle {
-            x: (parent.width - 420px) / 2;
-            y: parent.height - 58px;
-            width: 420px;
-            height: 40px;
-            border-radius: 20px;
+            x: (parent.width - 440px) / 2;
+            y: parent.height - (60px * Theme.scale);
+            width: 440px;
+            height: 42px * Theme.scale;
+            border-radius: 21px * Theme.scale;
             background: Theme.bg-elevated;
             border-width: 1.2px;
             border-color: root.toast-kind == 1 ? Theme.success

@@ -33,6 +33,9 @@ pub enum PendingConfirm {
     ResetDhcp,
     ResetProfile(String),
     DeleteProfile(String),
+    DeleteHostRule(usize, String),
+    DeleteRuleGroup(usize, String),
+    RemoveService,
     InstallUpdate,
 }
 
@@ -591,6 +594,15 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     app.set_local_dns_ip(st.store.settings.local_dns_ip.clone().into());
     app.set_app_proxy(st.store.settings.app_proxy.clone().into());
     app.set_allow_lan_dns(st.store.settings.allow_lan_dns);
+    let bl_idx = match st.store.settings.blocklist_auto_update_hours {
+        0 => 0,
+        6 => 1,
+        12 => 2,
+        24 => 3,
+        72 => 4,
+        _ => 5,
+    };
+    app.set_blocklist_auto_update_idx(bl_idx);
     app.set_start_with_windows(st.store.settings.start_with_windows);
     app.set_optimize_fastest_ip(st.store.settings.optimize_fastest_ip);
     app.set_auto_check_updates(st.store.settings.auto_check_updates);

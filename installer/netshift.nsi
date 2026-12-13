@@ -81,6 +81,11 @@ Section "Install"
   ${If} $ServiceWasRunning == "1"
     nsExec::ExecToLog 'sc.exe start NetShiftDns'
   ${EndIf}
+
+  ; In silent self-update mode (/S), relaunch NetShift automatically after install completes
+  ${If} ${Silent}
+    Exec '"$INSTDIR\NetShift.exe"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"

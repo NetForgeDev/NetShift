@@ -78,20 +78,50 @@ export component ProfilesView inherits Rectangle {
             Text {
                 text: "Network & DNS Profiles";
                 color: Theme.text-primary;
-                font-size: 20px;
+                font-size: Theme.fs-xl;
                 font-weight: 700;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
+                preferred-width: 0px;
+                overflow: elide;
             }
+            VerticalLayout {
+                alignment: center;
+                NsButton {
+                    icon-name: "plus";
+                    label: "New Profile";
+                    tone: 1;
+                    compact: true;
+                    clicked => { root.open-new-editor(); }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            NsInput {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                text <=> root.search-query;
+                placeholder: "Filter profiles by name or server...";
+                edited(v) => { root.search-changed(v); }
+            }
+            NsChip { label: "All"; active: root.mode-filter == 0; clicked => { root.filter-changed(0); } }
+            NsChip { label: "DNS"; active: root.mode-filter == 1; clicked => { root.filter-changed(1); } }
+            NsChip { label: "Static"; active: root.mode-filter == 2; clicked => { root.filter-changed(2); } }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
             NsButton {
                 label: "+ Global Presets";
                 compact: true;
                 clicked => { root.import-presets(); }
             }
             NsButton {
-                icon-name: "zap";
+                icon-name: "speed";
                 label: root.benching ? "Benchmarking..." : "Benchmark All";
-                tone: 0;
                 compact: true;
                 enabled: !root.benching && root.profiles.length > 0;
                 clicked => { root.run-benchmark(); }
@@ -101,30 +131,11 @@ export component ProfilesView inherits Rectangle {
                 active: root.sort-by-ping;
                 clicked => { root.toggle-sort-ping(); }
             }
-            NsButton {
-                icon-name: "plus";
-                label: "New Profile";
-                tone: 1;
-                compact: true;
-                clicked => { root.open-new-editor(); }
-            }
-        }
-
-        HorizontalLayout {
-            spacing: 6px;
-            NsInput {
-                horizontal-stretch: 1;
-                text <=> root.search-query;
-                placeholder: "Filter profiles by name or server...";
-                edited(v) => { root.search-changed(v); }
-            }
-            NsChip { label: "All"; active: root.mode-filter == 0; clicked => { root.filter-changed(0); } }
-            NsChip { label: "DNS Only"; active: root.mode-filter == 1; clicked => { root.filter-changed(1); } }
-            NsChip { label: "Static IP"; active: root.mode-filter == 2; clicked => { root.filter-changed(2); } }
         }
 
         ScrollView {
             vertical-stretch: 1;
+            viewport-width: self.visible-width;
             VerticalLayout {
                 alignment: start;
                 spacing: 8px;
@@ -148,6 +159,7 @@ export component ProfilesView inherits Rectangle {
                         spacing: 10px;
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            preferred-width: 0px;
                             spacing: 4px;
                             HorizontalLayout {
                                 spacing: 6px;
@@ -155,7 +167,7 @@ export component ProfilesView inherits Rectangle {
                                 Text {
                                     text: p.is-active ? ("● " + p.name) : p.name;
                                     color: p.is-active ? Theme.success : Theme.text-primary;
-                                    font-size: 14px;
+                                    font-size: Theme.fs-md;
                                     font-weight: 600;
                                     vertical-alignment: center;
                                 }
@@ -173,7 +185,7 @@ export component ProfilesView inherits Rectangle {
                             Text {
                                 text: p.summary;
                                 color: Theme.text-muted;
-                                font-size: 11.5px;
+                                font-size: Theme.fs-sm;
                                 font-family: Theme.font-mono;
                                 overflow: elide;
                             }
@@ -393,7 +405,7 @@ export component ProfilesView inherits Rectangle {
                                 VerticalLayout {
                                     spacing: 6px;
                                     for ep[idx] in root.ed-dns-list: Rectangle {
-                                        height: 38px;
+                                        height: 40px * Theme.scale;
                                         border-radius: 6px;
                                         background: root.drag-from == idx ? Theme.primary.transparentize(0.84)
                                             : root.ed-editing-dns-idx == idx ? Theme.bg-active
@@ -445,7 +457,7 @@ export component ProfilesView inherits Rectangle {
                                                     moved => {
                                                         if (root.drag-from == idx) {
                                                             root.drag-target = clamp(
-                                                                idx + round((self.mouse-y - self.pressed-y) / 44px),
+                                                                idx + round((self.mouse-y - self.pressed-y) / (46px * Theme.scale)),
                                                                 0,
                                                                 root.ed-dns-list.length - 1
                                                             );

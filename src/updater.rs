@@ -238,6 +238,15 @@ pub fn download_and_apply_update(info: &ReleaseInfo, proxy_url: Option<&str>) ->
         return Err("Extracted binary is not a valid Windows executable.".into());
     }
 
+    // Release any running portable Tray Worker cleanly before renaming NetShift.exe
+    #[cfg(windows)]
+    {
+        let _ = crate::platform::windows::ipc::send_request(
+            &crate::platform::windows::ipc::IpcRequest::HandoffStop,
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let new_path = exe.with_extension("exe.new");
     let old_path = exe.with_extension("exe.old");

@@ -1,69 +1,82 @@
 export global Theme {
-    // 0 = Fluent Dark, 1 = Fluent Light, 2 = Midnight, 3 = Nord
+    // 0 = Fluent Dark, 1 = Fluent Light, 2 = Midnight Blue, 3 = Nord Slate, 4 = True Dark (AMOLED)
     in-out property <int> theme-index: 0;
     in-out property <float> scale: 1.0;
-    out property <length> fs-xs: 10.5px * scale;
-    out property <length> fs-sm: 11.5px * scale;
-    out property <length> fs-base: 12.5px * scale;
-    out property <length> fs-md: 13.5px * scale;
+
+    // Whole-pixel typography hierarchy for crisp software rendering
+    out property <length> fs-xs: 11px * scale;
+    out property <length> fs-sm: 12px * scale;
+    out property <length> fs-base: 13px * scale;
+    out property <length> fs-md: 14px * scale;
     out property <length> fs-lg: 16px * scale;
-    out property <length> fs-xl: 20px * scale;
-    out property <length> h-ctrl: 32px * scale;
-    out property <length> h-compact: 28px * scale;
+    out property <length> fs-xl: 21px * scale;
+    out property <length> h-ctrl: 34px * scale;
+    out property <length> h-compact: 29px * scale;
 
     out property <color> bg-root: theme-index == 1 ? #f3f6fa
         : theme-index == 2 ? #090f1d
         : theme-index == 3 ? #242933
-        : #111216;
+        : theme-index == 4 ? #000000
+        : #111318;
 
-    out property <color> bg-sidebar: theme-index == 1 ? #e9eef5
+    out property <color> bg-sidebar: theme-index == 1 ? #e8eef5
         : theme-index == 2 ? #0d1527
         : theme-index == 3 ? #2a303c
-        : #16171d;
+        : theme-index == 4 ? #050507
+        : #16181f;
 
     out property <color> bg-surface: theme-index == 1 ? #ffffff
         : theme-index == 2 ? #131e33
         : theme-index == 3 ? #323947
-        : #1b1d24;
+        : theme-index == 4 ? #0a0a0e
+        : #1b1e26;
 
-    out property <color> bg-elevated: theme-index == 1 ? #f1f5f9
-        : theme-index == 2 ? #1a2740
+    out property <color> bg-elevated: theme-index == 1 ? #eef2f7
+        : theme-index == 2 ? #1a2842
         : theme-index == 3 ? #3b4252
-        : #232630;
+        : theme-index == 4 ? #14141a
+        : #232733;
 
-    out property <color> bg-active: theme-index == 1 ? #e6f7f0
-        : theme-index == 2 ? #0d2b2a
+    out property <color> bg-active: theme-index == 1 ? #e4f7ef
+        : theme-index == 2 ? #0c2c2b
         : theme-index == 3 ? #273b36
-        : #122822;
+        : theme-index == 4 ? #061d16
+        : #112a23;
 
     out property <color> bg-input: theme-index == 1 ? #ffffff
-        : theme-index == 2 ? #0f182a
+        : theme-index == 2 ? #0e1729
         : theme-index == 3 ? #2b313e
-        : #14161c;
+        : theme-index == 4 ? #07070a
+        : #14161d;
 
-    out property <color> border: theme-index == 1 ? #d6dee8
-        : theme-index == 2 ? #24334d
-        : theme-index == 3 ? #465063
-        : #2a2d38;
+    out property <color> border: theme-index == 1 ? #cbd5e1
+        : theme-index == 2 ? #273754
+        : theme-index == 3 ? #4c566a
+        : theme-index == 4 ? #23232e
+        : #2e3342;
 
-    out property <color> border-subtle: theme-index == 1 ? #e5eaf1
-        : theme-index == 2 ? #1b2840
-        : theme-index == 3 ? #3c4557
-        : #222530;
+    out property <color> border-subtle: theme-index == 1 ? #e2e8f0
+        : theme-index == 2 ? #1d2b45
+        : theme-index == 3 ? #3e4759
+        : theme-index == 4 ? #16161f
+        : #242836;
 
     out property <color> primary: theme-index == 1 ? #0067c0
         : theme-index == 2 ? #0ea5e9
         : theme-index == 3 ? #5e81ac
+        : theme-index == 4 ? #3b82f6
         : #3b82f6;
 
-    out property <color> primary-hover: theme-index == 1 ? #0056a3
+    out property <color> primary-hover: theme-index == 1 ? #0055a0
         : theme-index == 2 ? #38bdf8
         : theme-index == 3 ? #6f94c0
+        : theme-index == 4 ? #60a5fa
         : #2563eb;
 
     out property <color> accent: theme-index == 1 ? #0369a1
         : theme-index == 2 ? #38bdf8
         : theme-index == 3 ? #88c0d0
+        : theme-index == 4 ? #60a5fa
         : #60a5fa;
 
     out property <color> success: theme-index == 1 ? #047857
@@ -75,23 +88,25 @@ export global Theme {
         : #fbbf24;
 
     out property <color> danger: theme-index == 1 ? #be123c
-        : theme-index == 3 ? #bf616a
+        : theme-index == 3 ? #d07079
         : #f87171;
 
-    out property <color> text-primary: theme-index == 1 ? #0f172a
-        : theme-index == 2 ? #f8fafc
-        : theme-index == 3 ? #eceff4
-        : #f3f4f6;
+    // High-contrast accessible text tokens (WCAG AA+)
+    out property <color> text-primary: theme-index == 1 ? #0b1220
+        : theme-index == 3 ? #f1f5f9
+        : #ffffff;
 
-    out property <color> text-muted: theme-index == 1 ? #475569
-        : theme-index == 2 ? #94a3b8
-        : theme-index == 3 ? #cbd5e1
-        : #9ca3af;
+    out property <color> text-muted: theme-index == 1 ? #334155
+        : theme-index == 2 ? #b6c5d9
+        : theme-index == 3 ? #d8dee9
+        : theme-index == 4 ? #c2cbd8
+        : #bcc5d3;
 
-    out property <color> text-dim: theme-index == 1 ? #64748b
-        : theme-index == 2 ? #64748b
-        : theme-index == 3 ? #8f9bb3
-        : #6b7280;
+    out property <color> text-dim: theme-index == 1 ? #475569
+        : theme-index == 2 ? #8a9db8
+        : theme-index == 3 ? #a7b4c9
+        : theme-index == 4 ? #94a0b2
+        : #939eae;
 
     out property <string> font-sans: "Segoe UI";
     out property <string> font-mono: "Consolas";

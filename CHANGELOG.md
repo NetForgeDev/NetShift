@@ -2,6 +2,19 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.1.0] - 2026-12-13
+
+### Added
+- **True Dark (AMOLED `#000000`) Theme** alongside upgraded WCAG AA+ high-contrast whole-pixel typography across all 5 themes for crisp readability.
+- **Scheduled Auto-Update for Adblock Blocklists:** Configurable update interval (`Off`, `6h`, `12h`, `Daily`, `3d`, `Weekly`) running automatically in background & startup using your optional App Download Proxy.
+- **Minimal Geometric Brand Identity:** New clean N-Shift monogram icon replacing generic lightning symbols across the UI, Windows `.ico`, and docs.
+- **Confirmation Dialogs** for all destructive actions (Delete Blocklist, Delete Host Rule, Stop & Remove Windows Service).
+- **Centered Window Startup & Crash/Power-Loss Auto-Recovery:** Window always opens centered on screen, panic hooks restore adapter DNS immediately, and startup auto-recovers or cleans dangling `127.53.53.x` DNS after abrupt power loss.
+
+### Fixed
+- Fixed installed edition not relaunching automatically after silent in-app self-update (`/S`).
+- Fixed navigation indicator bar and pill badge clipping at large UI scales (`120%`–`130%`).
+
 ## [2.0.1] - 2026-12-13
 
 ### Added

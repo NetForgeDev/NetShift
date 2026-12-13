@@ -27,30 +27,32 @@ export component InspectorView inherits VerticalLayout {
 
     spacing: 12px;
 
-    HorizontalLayout {
+    VerticalLayout {
         spacing: 8px;
         Text {
             text: "DNS Inspector & Lookup Toolkit";
             color: Theme.text-primary;
-            font-size: 20px;
+            font-size: Theme.fs-xl;
             font-weight: 700;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
         }
-        CheckBox {
-            text: "Capture Live Queries";
-            checked: root.log-enabled;
-            toggled => { root.toggle-log-enabled(self.checked); }
-        }
-        NsChip {
-            label: root.log-paused ? "Paused" : "Pause";
-            active: root.log-paused;
-            clicked => { root.toggle-log-pause(); }
-        }
-        NsButton {
-            label: "Clear";
-            compact: true;
-            clicked => { root.clear-logs(); }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            CheckBox {
+                text: "Capture Live Queries";
+                checked: root.log-enabled;
+                toggled => { root.toggle-log-enabled(self.checked); }
+            }
+            NsChip {
+                label: root.log-paused ? "Paused" : "Pause";
+                active: root.log-paused;
+                clicked => { root.toggle-log-pause(); }
+            }
+            NsButton {
+                label: "Clear";
+                compact: true;
+                clicked => { root.clear-logs(); }
+            }
         }
     }
 
@@ -115,19 +117,19 @@ export component InspectorView inherits VerticalLayout {
         vertical-stretch: 1;
         VerticalLayout {
             Rectangle {
-                height: 30px;
+                height: 32px * Theme.scale;
                 background: Theme.bg-elevated;
                 border-top-left-radius: 10px;
                 border-top-right-radius: 10px;
                 HorizontalLayout {
                     padding-left: 10px; padding-right: 16px; spacing: 8px;
-                    Text { width: 64px; text: "TIME"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
-                    Text { horizontal-stretch: 2; preferred-width: 0px; text: "DOMAIN"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
-                    Text { width: 48px; text: "TYPE"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
-                    Text { width: 84px; text: "ROUTE"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
-                    Text { width: 52px; text: "RTT"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
-                    Text { horizontal-stretch: 1; preferred-width: 0px; text: "ANSWER"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
-                    Text { width: 116px; text: "1-CLICK RULE"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
+                    Text { width: 68px; text: "TIME"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                    Text { horizontal-stretch: 2; preferred-width: 0px; text: "DOMAIN"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                    Text { width: 52px; text: "TYPE"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                    Text { width: 88px; text: "ROUTE"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                    Text { width: 56px; text: "RTT"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                    Text { horizontal-stretch: 1; preferred-width: 0px; text: "ANSWER"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                    Text { width: 122px; text: "1-CLICK RULE"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
                 }
             }
 
@@ -135,6 +137,7 @@ export component InspectorView inherits VerticalLayout {
 
             ScrollView {
                 vertical-stretch: 1;
+                viewport-width: self.visible-width;
                 VerticalLayout {
                     spacing: 0px;
                     if !root.log-enabled: HorizontalLayout {
@@ -154,15 +157,15 @@ export component InspectorView inherits VerticalLayout {
                         }
                     }
                     for row in root.logs: Rectangle {
-                        height: 32px;
+                        height: 35px * Theme.scale;
                         background: transparent;
                         HorizontalLayout {
                             padding-left: 10px; padding-right: 16px; spacing: 8px;
-                            Text { width: 64px; text: row.time; color: Theme.text-dim; font-size: 11.5px; font-family: Theme.font-mono; vertical-alignment: center; }
-                            Text { horizontal-stretch: 2; preferred-width: 0px; text: row.domain; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-mono; vertical-alignment: center; overflow: elide; }
-                            Text { width: 48px; text: row.qtype; color: Theme.text-muted; font-size: 11px; font-family: Theme.font-mono; vertical-alignment: center; }
+                            Text { width: 68px; text: row.time; color: Theme.text-dim; font-size: Theme.fs-sm; font-family: Theme.font-mono; vertical-alignment: center; }
+                            Text { horizontal-stretch: 2; preferred-width: 0px; text: row.domain; color: Theme.text-primary; font-size: Theme.fs-base; font-family: Theme.font-mono; vertical-alignment: center; overflow: elide; }
+                            Text { width: 52px; text: row.qtype; color: Theme.text-muted; font-size: Theme.fs-sm; font-family: Theme.font-mono; vertical-alignment: center; }
                             HorizontalLayout {
-                                width: 84px; alignment: start;
+                                width: 88px; alignment: start;
                                 VerticalLayout {
                                     alignment: center;
                                     NsBadge {
@@ -174,10 +177,10 @@ export component InspectorView inherits VerticalLayout {
                                 }
                             }
                             Text {
-                                width: 52px;
+                                width: 56px;
                                 text: row.elapsed-ms + "ms";
                                 color: row.elapsed-ms <= 30 ? Theme.success : row.elapsed-ms <= 120 ? Theme.warning : Theme.danger;
-                                font-size: 11.5px;
+                                font-size: Theme.fs-sm;
                                 font-family: Theme.font-mono;
                                 vertical-alignment: center;
                             }
@@ -186,13 +189,13 @@ export component InspectorView inherits VerticalLayout {
                                 preferred-width: 0px;
                                 text: row.answer;
                                 color: Theme.text-muted;
-                                font-size: 11.5px;
+                                font-size: Theme.fs-sm;
                                 font-family: Theme.font-mono;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
                             HorizontalLayout {
-                                width: 116px; spacing: 4px; alignment: end;
+                                width: 122px; spacing: 4px; alignment: end;
                                 VerticalLayout {
                                     alignment: center;
                                     NsButton {

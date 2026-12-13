@@ -46,12 +46,13 @@ export component SettingsView inherits VerticalLayout {
     Text {
         text: "Settings & Engine Configuration";
         color: Theme.text-primary;
-        font-size: 20px;
+        font-size: Theme.fs-xl;
         font-weight: 700;
     }
 
     ScrollView {
         vertical-stretch: 1;
+        viewport-width: self.visible-width;
         VerticalLayout {
             alignment: start;
             spacing: 12px;
@@ -62,18 +63,19 @@ export component SettingsView inherits VerticalLayout {
                     padding: 14px; spacing: 10px;
                     Text { text: "Appearance"; color: Theme.text-primary; font-size: Theme.fs-lg; font-weight: 600; }
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 6px;
                         alignment: start;
-                        Text { text: "Color Theme:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 120px; }
+                        Text { text: "Theme:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 82px; }
                         NsChip { label: "Fluent Dark"; active: Theme.theme-index == 0; clicked => { root.theme-changed(0); } }
-                        NsChip { label: "Fluent Light"; active: Theme.theme-index == 1; clicked => { root.theme-changed(1); } }
-                        NsChip { label: "Midnight Blue"; active: Theme.theme-index == 2; clicked => { root.theme-changed(2); } }
-                        NsChip { label: "Nord Slate"; active: Theme.theme-index == 3; clicked => { root.theme-changed(3); } }
+                        NsChip { label: "True Dark"; active: Theme.theme-index == 4; clicked => { root.theme-changed(4); } }
+                        NsChip { label: "Light"; active: Theme.theme-index == 1; clicked => { root.theme-changed(1); } }
+                        NsChip { label: "Midnight"; active: Theme.theme-index == 2; clicked => { root.theme-changed(2); } }
+                        NsChip { label: "Nord"; active: Theme.theme-index == 3; clicked => { root.theme-changed(3); } }
                     }
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 6px;
                         alignment: start;
-                        Text { text: "UI Scale:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 120px; }
+                        Text { text: "UI Scale:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 82px; }
                         NsChip { label: "90%"; active: Theme.scale < 0.95; clicked => { root.ui-scale-changed(0.90); } }
                         NsChip { label: "100%"; active: Theme.scale >= 0.95 && Theme.scale < 1.05; clicked => { root.ui-scale-changed(1.0); } }
                         NsChip { label: "110%"; active: Theme.scale >= 1.05 && Theme.scale < 1.15; clicked => { root.ui-scale-changed(1.10); } }
@@ -87,38 +89,64 @@ export component SettingsView inherits VerticalLayout {
                 VerticalLayout {
                     padding: 14px; spacing: 10px;
                     HorizontalLayout {
-                        Text { text: "Local DNS Engine & Background Architecture"; color: Theme.text-primary; font-size: 14.5px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
-                        NsBadge { label: root.is-portable ? "PORTABLE MODE" : "INSTALLED MODE"; badge-color: Theme.accent; }
+                        spacing: 8px;
+                        Text {
+                            text: "Local DNS Engine & Background Mode";
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-lg;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            NsBadge { label: root.is-portable ? "PORTABLE" : "INSTALLED"; badge-color: Theme.accent; }
+                        }
                     }
                     HorizontalLayout {
-                        spacing: 10px;
-                        Text { text: "Background Mode:"; color: Theme.text-muted; font-size: 12.5px; vertical-alignment: center; width: 140px; }
+                        spacing: 8px;
+                        Text { text: "Background:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
                         ComboBox {
                             horizontal-stretch: 1;
-                            model: ["Lightweight Tray Worker (~4 MB RAM, GUI unloads on close)", "Windows Service (Headless background with Named Pipe IPC)"];
+                            preferred-width: 0px;
+                            height: Theme.h-ctrl;
+                            model: ["Lightweight Tray Worker (~4 MB RAM)", "Windows Service (Headless IPC)"];
                             current-index <=> root.bg-mode-idx;
                             selected => { root.bg-mode-changed(self.current-index); }
                         }
                     }
                     HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
-                        Text { text: "Local Bind IP:"; color: Theme.text-muted; font-size: 12.5px; vertical-alignment: center; width: 140px; }
-                        NsInput { width: 160px; mono: true; text <=> root.local-dns-ip; placeholder: "127.53.53.1"; }
+                        spacing: 8px;
+                        Text { text: "Local Bind IP:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
+                        NsInput { width: 145px; mono: true; text <=> root.local-dns-ip; placeholder: "127.53.53.1"; }
                         NsButton { label: "Apply IP"; compact: true; clicked => { root.local-ip-saved(root.local-dns-ip); } }
-                        Text { text: "Avoids 127.0.0.1 VPN conflicts"; color: Theme.text-dim; font-size: 11.5px; vertical-alignment: center; }
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
-                        Text { text: "Download Proxy:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 140px; }
-                        NsInput { width: 250px; mono: true; text <=> root.app-proxy; placeholder: "socks5://127.0.0.1:2080 (empty = direct)"; }
-                        NsButton { label: "Save Proxy"; compact: true; clicked => { root.app-proxy-saved(root.app-proxy); } }
-                        Text { text: "Used for Updates & Blocklists"; color: Theme.text-dim; font-size: Theme.fs-sm; vertical-alignment: center; }
+                        Text {
+                            text: "Avoids 127.0.0.1 VPN conflicts";
+                            color: Theme.text-dim;
+                            font-size: Theme.fs-sm;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            overflow: elide;
+                        }
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "Windows Service:"; color: Theme.text-muted; font-size: 12.5px; vertical-alignment: center; width: 140px; }
+                        Text { text: "Download Proxy:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
+                        NsInput {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            mono: true;
+                            text <=> root.app-proxy;
+                            placeholder: "socks5://127.0.0.1:2080 (Updates & Blocklists)";
+                        }
+                        NsButton { label: "Save Proxy"; compact: true; clicked => { root.app-proxy-saved(root.app-proxy); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "Win Service:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
                         VerticalLayout {
                             alignment: center;
                             NsBadge {
@@ -128,36 +156,36 @@ export component SettingsView inherits VerticalLayout {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         NsButton {
-                            label: root.service-running ? "Restart Service" : "Install & Start";
+                            label: root.service-running ? "Restart" : "Install & Start";
                             tone: 1; compact: true;
                             clicked => { root.service-install-start(); }
                         }
                         if root.service-installed: NsButton {
-                            label: "Stop & Remove";
+                            label: "Remove";
                             tone: 3; compact: true;
                             clicked => { root.service-stop-remove(); }
                         }
                         NsButton {
-                            label: "Service Log";
+                            label: "Log";
                             compact: true;
                             clicked => { root.open-service-log(); }
                         }
                     }
                     CheckBox {
-                        text: "Optimize Multi-IP Responses (Reorder fastest reachable IP first via TCP probe)";
+                        text: "Optimize Multi-IP Responses (Reorder fastest reachable IP first)";
                         checked <=> root.optimize-fastest-ip;
                         toggled => { root.toggle-fastest-ip(self.checked); }
                     }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
+                    VerticalLayout {
+                        spacing: 5px;
                         CheckBox {
-                            text: "Allow LAN Devices to Use This PC as DNS Server (Port 53 · LocalSubnet Firewall)";
+                            text: "Allow LAN Devices to Use Local DNS (Port 53 · LocalSubnet)";
                             checked <=> root.allow-lan-dns;
                             toggled => { root.toggle-lan-dns(self.checked); }
                         }
-                        if root.lan-dns-status != "": VerticalLayout {
-                            alignment: center;
+                        if root.lan-dns-status != "": HorizontalLayout {
+                            padding-left: 26px;
+                            alignment: start;
                             NsBadge {
                                 label: root.lan-dns-status;
                                 badge-color: root.allow-lan-dns ? Theme.success : Theme.text-dim;

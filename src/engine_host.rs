@@ -3,10 +3,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
-use crate::domain::hosts::collect_effective_rules;
+use crate::domain::hosts::{collect_effective_rules, parse_blocklist_domains};
 use crate::domain::matcher::{
     AdapterKind, AdapterState, classify_adapter, find_auto_triggered_profile, is_local_engine_dns,
     is_virtual_or_tun_ip, matches_profile, plan_profile_reset, resolve_target_adapter,
@@ -22,8 +23,80 @@ use crate::platform::windows::{WindowsBackend, apply, extras, inspect};
 use crate::storage::{
     EmergencySnapshot, ProfileStore, clear_emergency_snapshot, default_config_path,
     load_all_enabled_blocked_domains, load_stats, load_store, record_profile_usage,
-    save_emergency_snapshot, save_stats, save_store,
+    sanitize_group_id, save_blocklist_domains, save_emergency_snapshot, save_stats, save_store,
 };
+use crate::updater::build_http_agent;
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn short_utc_hm(epoch: u64) -> String {
+    let secs = epoch % 86_400;
+    format!("{:02}:{:02} UTC", secs / 3600, (secs % 3600) / 60)
+}
+
+pub fn run_due_blocklist_updates(config_path: &Path) -> bool {
+    let Ok(mut store) = load_store(config_path) else {
+        return false;
+    };
+    let interval_hrs = store.settings.blocklist_auto_update_hours;
+    if interval_hrs == 0 || store.rule_groups.is_empty() {
+        return false;
+    }
+    let now = now_epoch_secs();
+    if now.saturating_sub(store.settings.last_blocklist_auto_update_epoch) < interval_hrs * 3600 {
+        return false;
+    }
+    let proxy = (!store.settings.app_proxy.trim().is_empty())
+        .then_some(store.settings.app_proxy.as_str());
+    let Ok(agent) = build_http_agent(proxy, 45) else {
+        return false;
+    };
+
+    let mut any_updated = false;
+    let stamp = short_utc_hm(now);
+    for g in store.rule_groups.iter_mut().filter(|g| g.enabled) {
+        let url = if g.source_url.contains("cdn.jsdelivr.net/gh/hagezi/dns-blocklists")
+            && g.source_url.ends_with("domains/light.txt")
+        {
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
+        } else {
+            g.source_url.as_str()
+        };
+        let raw_opt = if url.to_ascii_lowercase().starts_with("http") {
+            agent
+                .get(url)
+                .header("User-Agent", "NetShift/2.1")
+                .call()
+                .ok()
+                .and_then(|mut r| r.body_mut().read_to_string().ok())
+        } else {
+            std::fs::read_to_string(url).ok()
+        };
+        if let Some(raw) = raw_opt {
+            let domains = parse_blocklist_domains(&raw);
+            let gid = if g.id.is_empty() {
+                sanitize_group_id(&g.name)
+            } else {
+                g.id.clone()
+            };
+            if save_blocklist_domains(config_path, &gid, &domains).is_ok() {
+                g.id = gid;
+                g.source_url = url.into();
+                g.rule_count = domains.len();
+                g.last_updated = stamp.clone();
+                g.rules.clear();
+                any_updated = true;
+            }
+        }
+    }
+    store.settings.last_blocklist_auto_update_epoch = now;
+    let _ = save_store(config_path, &store);
+    any_updated
+}
 
 pub fn physical_lan_ipv4s(adapters: &[AdapterState]) -> Vec<Ipv4Addr> {
     let mut ips = Vec::new();
@@ -408,6 +481,13 @@ pub fn run_headless_engine(
     clear_saved_on_stop: Arc<AtomicBool>,
 ) {
     let cfg_path = default_config_path();
+    // Emergency panic hook: guarantee dangling 127.53.53.x DNS is restored even on unexpected panic
+    let panic_cfg = cfg_path.clone();
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        apply::restore_emergency_or_reset(&panic_cfg, None);
+        prev_hook(info);
+    }));
     let logger = ServiceFileLogger::new(service_log_path(&cfg_path));
     let store = match load_store(&cfg_path) {
         Ok(s) => s,
@@ -457,6 +537,39 @@ pub fn run_headless_engine(
 
     // Background network monitor for Auto-Switch & IPv6 route changes
     let mon_stop = stop.clone();
+    // Lightweight periodic scheduler for automatic blocklist updates & stats persistence
+    let sched_stop = stop.clone();
+    let sched_state = state.clone();
+    let sched_cfg = cfg_path.clone();
+    std::thread::spawn(move || {
+        let mut ticks = 0u64;
+        while !sched_stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_secs(15));
+            if sched_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            ticks += 1;
+            // Persist live stats every 60s so counters survive abrupt power loss
+            if ticks.is_multiple_of(4)
+                && let Ok(g) = sched_state.lock()
+            {
+                g.persist_live_stats();
+            }
+            // Check due scheduled blocklist updates every 10 minutes
+            if ticks.is_multiple_of(40) && run_due_blocklist_updates(&sched_cfg) {
+                let adapters: Vec<AdapterState> = inspect::list_adapters_with_luids()
+                    .map(|l| l.into_iter().map(|a| a.state).collect())
+                    .unwrap_or_default();
+                let has_v6 = system_has_ipv6(&adapters);
+                if let Ok(mut g) = sched_state.lock()
+                    && let Ok(fresh) = load_store(&g.config_path)
+                {
+                    g.store = fresh;
+                    let _ = g.ensure_server_matches_store(has_v6, &adapters);
+                }
+            }
+        }
+    });
     let mon_state = state.clone();
     std::thread::spawn(move || {
         let (tx, rx) = std::sync::mpsc::channel();

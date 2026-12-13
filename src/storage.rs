@@ -21,14 +21,16 @@ pub enum ThemePreset {
     FluentLight,
     Midnight,
     Nord,
+    TrueDark,
 }
 
 impl ThemePreset {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::FluentDark,
         Self::FluentLight,
         Self::Midnight,
         Self::Nord,
+        Self::TrueDark,
     ];
 
     pub const fn index(self) -> usize {
@@ -37,6 +39,7 @@ impl ThemePreset {
             Self::FluentLight => 1,
             Self::Midnight => 2,
             Self::Nord => 3,
+            Self::TrueDark => 4,
         }
     }
 
@@ -45,6 +48,7 @@ impl ThemePreset {
             1 => Self::FluentLight,
             2 => Self::Midnight,
             3 => Self::Nord,
+            4 => Self::TrueDark,
             _ => Self::FluentDark,
         }
     }
@@ -55,6 +59,7 @@ impl ThemePreset {
             Self::FluentLight => "Fluent Light",
             Self::Midnight => "Midnight Blue",
             Self::Nord => "Nord Slate",
+            Self::TrueDark => "True Dark",
         }
     }
 }
@@ -141,6 +146,9 @@ fn default_local_ip() -> String {
 fn default_rollback_secs() -> u64 {
     15
 }
+fn default_blocklist_hours() -> u64 {
+    24
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -166,6 +174,10 @@ pub struct AppSettings {
     pub app_proxy: String,
     #[serde(default)]
     pub allow_lan_dns: bool,
+    #[serde(default = "default_blocklist_hours")]
+    pub blocklist_auto_update_hours: u64,
+    #[serde(default)]
+    pub last_blocklist_auto_update_epoch: u64,
 }
 
 impl Default for AppSettings {
@@ -183,6 +195,8 @@ impl Default for AppSettings {
             fallback_profile: None,
             app_proxy: String::new(),
             allow_lan_dns: false,
+            blocklist_auto_update_hours: default_blocklist_hours(),
+            last_blocklist_auto_update_epoch: 0,
         }
     }
 }

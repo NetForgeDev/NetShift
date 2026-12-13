@@ -15,28 +15,31 @@ fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
 }
 
 fn sample_pixel(u: f32, v: f32) -> [f32; 4] {
-    let d_box = sd_rounded_box(u, v, 0.88, 0.88, 0.24);
+    let d_box = sd_rounded_box(u, v, 0.90, 0.90, 0.28);
     if d_box > 0.0 {
         return [0.0, 0.0, 0.0, 0.0];
     }
-    let t = ((u + v + 1.76) / 3.52).clamp(0.0, 1.0);
-    let (mut r, mut g, mut b) = (15.0 + 18.0 * t, 23.0 + 68.0 * t, 46.0 + 178.0 * t);
-    if d_box > -0.05 {
-        (r, g, b) = (56.0, 189.0, 248.0);
+    // Deep modern monochrome-indigo gradient badge
+    let t = ((u + v + 1.8) / 3.6).clamp(0.0, 1.0);
+    let (mut r, mut g, mut b) = (14.0 + 16.0 * t, 18.0 + 36.0 * t, 34.0 + 78.0 * t);
+    if d_box > -0.045 {
+        (r, g, b) = (59.0, 130.0, 246.0);
     }
 
-    let top_arrow = sd_segment(u, v, -0.45, -0.24, 0.45, -0.24)
-        .min(sd_segment(u, v, 0.16, -0.48, 0.45, -0.24))
-        .min(sd_segment(u, v, 0.16, 0.0, 0.45, -0.24));
-    let bot_arrow = sd_segment(u, v, -0.45, 0.24, 0.45, 0.24)
-        .min(sd_segment(u, v, -0.16, 0.0, -0.45, 0.24))
-        .min(sd_segment(u, v, -0.16, 0.48, -0.45, 0.24));
+    // Minimal geometric N-Shift routing monogram (two opposing shift paths + node dots)
+    let left_bar = sd_segment(u, v, -0.42, 0.42, -0.42, -0.42);
+    let right_bar = sd_segment(u, v, 0.42, 0.42, 0.42, -0.42);
+    let diag = sd_segment(u, v, -0.42, -0.42, 0.42, 0.42);
+    let d_mono = left_bar.min(right_bar).min(diag);
 
-    if top_arrow < 0.085 {
-        return [244.0, 248.0, 255.0, 255.0];
+    let top_dot = (u - 0.42).hypot(v + 0.42);
+    let bot_dot = (u + 0.42).hypot(v - 0.42);
+
+    if top_dot < 0.14 || bot_dot < 0.14 {
+        return [52.0, 211.0, 153.0, 255.0];
     }
-    if bot_arrow < 0.085 {
-        return [16.0, 210.0, 145.0, 255.0];
+    if d_mono < 0.095 {
+        return [248.0, 250.0, 252.0, 255.0];
     }
     [r, g, b, 255.0]
 }

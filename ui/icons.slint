@@ -50,11 +50,17 @@ export component NsIcon inherits Rectangle {
         stroke: root.icon-color; stroke-width: 1.8px; fill: transparent;
         commands: "M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15";
     }
-    if root.name == "zap": Path {
+    if root.name == "brand": Path {
         width: 100%; height: 100%;
         viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
-        stroke: root.icon-color; stroke-width: 2px; fill: transparent;
-        commands: "M13 2L3 14h9l-1 8 10-12h-9l1-8z";
+        stroke: root.icon-color; stroke-width: 2.2px; fill: transparent;
+        commands: "M5 19V5l14 14V5";
+    }
+    if root.name == "speed": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        stroke: root.icon-color; stroke-width: 1.9px; fill: transparent;
+        commands: "M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0";
     }
     if root.name == "plus": Path {
         width: 100%; height: 100%;

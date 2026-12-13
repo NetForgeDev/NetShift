@@ -4,7 +4,7 @@ import { NsIcon } from "icons.slint";
 export component NsBadge inherits Rectangle {
     in property <string> label;
     in property <color> badge-color: Theme.accent;
-    height: 20px * Theme.scale;
+    height: 22px * Theme.scale;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     border-radius: 5px;
@@ -37,7 +37,7 @@ export component NsButton inherits Rectangle {
     callback clicked();
 
     height: root.compact ? Theme.h-compact : Theme.h-ctrl;
-    min-width: root.label == "" ? (root.compact ? Theme.h-compact : Theme.h-ctrl) : 0px;
+    min-width: root.label == "" ? (root.compact ? Theme.h-compact : Theme.h-ctrl) : self.preferred-width;
     max-width: root.label == "" ? (root.compact ? Theme.h-compact : Theme.h-ctrl) : 10000px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
@@ -106,6 +106,7 @@ export component NsChip inherits Rectangle {
     callback clicked();
 
     height: Theme.h-compact;
+    min-width: self.preferred-width;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     border-radius: 6px;
@@ -197,7 +198,7 @@ export component NsNavItem inherits Rectangle {
     in property <string> badge-text: "";
     callback clicked();
 
-    height: 36px * Theme.scale;
+    height: 38px * Theme.scale;
     border-radius: 7px;
     background: root.active ? Theme.bg-elevated : (ta.has-hover ? Theme.bg-elevated.transparentize(0.45) : transparent);
     animate background { duration: 100ms; }
@@ -209,9 +210,9 @@ export component NsNavItem inherits Rectangle {
 
     if root.active: Rectangle {
         x: 0;
-        y: 8px;
+        y: (parent.height - self.height) / 2;
         width: 3px;
-        height: 20px;
+        height: parent.height * 0.54;
         border-radius: 2px;
         background: Theme.primary;
     }
@@ -219,38 +220,44 @@ export component NsNavItem inherits Rectangle {
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 10px;
-        spacing: 10px;
-        alignment: start;
+        spacing: 9px;
         VerticalLayout {
             alignment: center;
+            horizontal-stretch: 0;
             NsIcon {
                 name: root.icon-name;
                 icon-color: root.active ? Theme.primary : Theme.text-muted;
-                icon-size: 16px;
+                icon-size: 16px * clamp(Theme.scale, 0.9, 1.2);
             }
         }
         Text {
             text: root.label;
             color: root.active ? Theme.text-primary : Theme.text-muted;
             font-size: Theme.fs-md;
-            font-weight: root.active ? 600 : 400;
+            font-weight: root.active ? 600 : 500;
             font-family: Theme.font-sans;
             vertical-alignment: center;
             horizontal-stretch: 1;
+            preferred-width: 0px;
+            overflow: elide;
         }
         if root.badge-text != "": VerticalLayout {
             alignment: center;
+            horizontal-stretch: 0;
             Rectangle {
-                height: 18px;
-                min-width: 22px;
-                border-radius: 9px;
-                background: root.active ? Theme.primary.transparentize(0.82) : Theme.bg-input;
+                height: 20px * Theme.scale;
+                min-width: 26px * Theme.scale;
+                border-radius: 10px * Theme.scale;
+                horizontal-stretch: 0;
+                background: root.active ? Theme.primary.transparentize(0.80) : Theme.bg-input;
+                border-width: 1px;
+                border-color: root.active ? Theme.primary.transparentize(0.55) : Theme.border-subtle;
                 HorizontalLayout {
-                    padding-left: 6px; padding-right: 6px; alignment: center;
+                    padding-left: 7px; padding-right: 7px; alignment: center;
                     Text {
                         text: root.badge-text;
-                        color: root.active ? Theme.accent : Theme.text-dim;
-                        font-size: 10.5px;
+                        color: root.active ? Theme.accent : Theme.text-muted;
+                        font-size: Theme.fs-xs;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -265,7 +272,7 @@ export component NsStatCard inherits NsCard {
     in property <string> value;
     in property <string> sub: "";
     in property <color> value-color: Theme.text-primary;
-    height: 78px * Theme.scale;
+    height: 86px * Theme.scale;
 
     VerticalLayout {
         padding: 12px;

@@ -14,9 +14,11 @@ use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetS
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SW_SHOWNORMAL,
-    SendMessageW, WM_SETICON,
+    FindWindowW, GetSystemMetrics, GetWindowRect, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+    LR_DEFAULTCOLOR, LoadImageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_SETICON,
 };
 use windows::core::PCWSTR;
 
@@ -157,6 +159,38 @@ pub fn apply_window_icon(window_title: &str) {
             SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(h_big.0 as isize)));
         }
     }
+}
+
+/// Centers the application window on the primary display cleanly on startup.
+pub fn center_window(window_title: &str) {
+    let title: Vec<u16> = window_title.encode_utf16().chain(Some(0)).collect();
+    let Ok(hwnd) = (unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) }) else {
+        return;
+    };
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return;
+    }
+    let win_w = rect.right - rect.left;
+    let win_h = rect.bottom - rect.top;
+    let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    if scr_w <= 0 || scr_h <= 0 || win_w <= 0 || win_h <= 0 {
+        return;
+    }
+    let x = ((scr_w - win_w) / 2).max(0);
+    let y = ((scr_h - win_h) / 2).max(0);
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
 }
 
 pub fn os_build_number() -> u32 {

@@ -2,7 +2,7 @@
 
 <div align="center">
 
-# ⚡ NetShift
+# NetShift
 
 [English](README.md) | **فارسی**
 

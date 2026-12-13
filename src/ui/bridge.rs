@@ -28,7 +28,8 @@ use crate::domain::profile::{
     AdapterTarget, AutoTrigger, DnsEndpoint, DnsEndpointKind, IpV4Config, IpV6Config,
     NetworkProfile, ProfileMode, UpstreamStrategy, cidr_to_mask, normalize_mac,
 };
-use crate::engine_host::reset_profile_direct;
+use crate::domain::matcher::is_local_engine_dns;
+use crate::engine_host::{reset_profile_direct, run_due_blocklist_updates};
 use crate::platform::NetworkBackend;
 use crate::platform::windows::ipc::{self, EngineStatusDto, IpcRequest, IpcResponse};
 use crate::platform::windows::monitor::NetworkMonitor;
@@ -247,16 +248,71 @@ fn run_benchmark_bg(weak: Weak<AppWindow>, st_arc: Arc<Mutex<AppState>>) {
 
 pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let app = AppWindow::new()?;
+    let state = Arc::new(Mutex::new(AppState::new()));
     let icon_rgba = crate::ui::icon::render_rgba(32);
     let icon_buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&icon_rgba, 32, 32);
     app.set_app_icon(slint::Image::from_rgba8(icon_buf));
 
-    // Apply native Win32 .ico directly to the titlebar & taskbar once the window HWND exists
-    let icon_timer = Timer::default();
-    icon_timer.start(TimerMode::SingleShot, Duration::from_millis(120), || {
+    // Apply native Win32 .ico and center window on screen once the HWND exists
+    let init_win_timer = Timer::default();
+    init_win_timer.start(TimerMode::SingleShot, Duration::from_millis(100), || {
         extras::apply_window_icon("NetShift");
+        extras::center_window("NetShift");
     });
-    let state = Arc::new(Mutex::new(AppState::new()));
+
+    // Crash / abrupt power-off DNS auto-recovery + scheduled blocklist check on GUI startup
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        std::thread::spawn(move || {
+            let cfg_path = default_config_path();
+            let store = load_store(&cfg_path).unwrap_or_default();
+            if !ipc::is_daemon_alive()
+                && let Ok(list) = crate::platform::windows::inspect::list_adapters_with_luids()
+            {
+                let has_dangling = list
+                    .iter()
+                    .any(|a| a.state.dns4.iter().copied().any(is_local_engine_dns));
+                if has_dangling {
+                    if let Some(active_prof) = store.active_local_profile.clone() {
+                        if ensure_daemon_running(store.settings.background_mode).is_ok() {
+                            let _ = ipc::send_request(&IpcRequest::ApplyProfile {
+                                name: active_prof.clone(),
+                            });
+                            let w2 = weak.clone();
+                            let s2 = st_arc.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                show_toast(
+                                    &w2,
+                                    &s2,
+                                    1,
+                                    format!("Recovered active engine for '{active_prof}'"),
+                                );
+                                refresh_snapshot_async(w2, s2);
+                            });
+                        }
+                    } else {
+                        apply::restore_emergency_or_reset(&cfg_path, None);
+                        let w2 = weak.clone();
+                        let s2 = st_arc.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            show_toast(
+                                &w2,
+                                &s2,
+                                2,
+                                "Restored dangling local DNS from previous unexpected exit",
+                            );
+                            refresh_snapshot_async(w2, s2);
+                        });
+                    }
+                }
+            }
+            if run_due_blocklist_updates(&cfg_path) {
+                notify_engine_reload();
+                refresh_snapshot_async(weak, st_arc);
+            }
+        });
+    }
 
     if let Ok(st) = state.lock() {
         app.set_poison_ips_text(st.store.settings.poison_ips.join("\n").into());
@@ -659,6 +715,49 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                         }
                     }
                     show_toast(&weak, &st_arc, 0, format!("Deleted '{name}'"));
+                }
+                PendingConfirm::DeleteHostRule(i, pat) => {
+                    if let Ok(mut st) = st_arc.lock()
+                        && i < st.store.host_rules.len()
+                    {
+                        st.store.host_rules.remove(i);
+                        let _ = st.save();
+                        if let Some(app) = weak.upgrade() {
+                            sync_all_ui(&app, &st);
+                        }
+                    }
+                    notify_engine_reload();
+                    show_toast(&weak, &st_arc, 0, format!("Removed rule '{pat}'"));
+                }
+                PendingConfirm::DeleteRuleGroup(i, gname) => {
+                    if let Ok(mut st) = st_arc.lock()
+                        && i < st.store.rule_groups.len()
+                    {
+                        let removed = st.store.rule_groups.remove(i);
+                        if !removed.id.is_empty() {
+                            delete_blocklist_file(&st.config_path, &removed.id);
+                        }
+                        let _ = st.save();
+                        if let Some(app) = weak.upgrade() {
+                            sync_all_ui(&app, &st);
+                        }
+                    }
+                    notify_engine_reload();
+                    show_toast(&weak, &st_arc, 0, format!("Removed blocklist '{gname}'"));
+                }
+                PendingConfirm::RemoveService => {
+                    let w2 = weak.clone();
+                    let s2 = st_arc.clone();
+                    std::thread::spawn(move || {
+                        let res = service::stop_and_uninstall();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            match res {
+                                Ok(()) => show_toast(&w2, &s2, 1, "Windows Service removed"),
+                                Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
+                            }
+                            refresh_snapshot_async(w2, s2);
+                        });
+                    });
                 }
                 PendingConfirm::InstallUpdate => {
                     let (rel, app_proxy) = st_arc
@@ -1371,15 +1470,21 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
         let st_arc = state.clone();
         app.on_delete_host_rule(move |idx| {
             let i = idx.max(0) as usize;
-            if let (Ok(mut st), Some(app)) = (st_arc.lock(), weak.upgrade())
-                && i < st.store.host_rules.len()
-            {
-                st.store.host_rules.remove(i);
-                let _ = st.save();
-                sync_all_ui(&app, &st);
+            let pat = st_arc
+                .lock()
+                .ok()
+                .and_then(|st| st.store.host_rules.get(i).map(|r| r.pattern.clone()));
+            if let Some(p) = pat {
+                open_confirm(
+                    &weak,
+                    &st_arc,
+                    PendingConfirm::DeleteHostRule(i, p.clone()),
+                    "Delete Host Rule",
+                    format!("Remove custom Split-DNS / Host rule for '{p}'?"),
+                    "Delete Rule",
+                    true,
+                );
             }
-            notify_engine_reload();
-            show_toast(&weak, &st_arc, 0, "Host rule removed");
         });
     }
     {
@@ -1700,20 +1805,51 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
     {
         let weak = app.as_weak();
         let st_arc = state.clone();
+        app.on_blocklist_auto_update_changed(move |idx| {
+            let hours = match idx {
+                0 => 0,
+                1 => 6,
+                2 => 12,
+                3 => 24,
+                4 => 72,
+                _ => 168,
+            };
+            if let Ok(mut st) = st_arc.lock() {
+                st.store.settings.blocklist_auto_update_hours = hours;
+                let _ = st.save();
+            }
+            show_toast(
+                &weak,
+                &st_arc,
+                1,
+                if hours == 0 {
+                    "Blocklist auto-update disabled".into()
+                } else {
+                    format!("Blocklists will auto-update every {hours}h")
+                },
+            );
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
         app.on_delete_rule_group(move |idx| {
             let i = idx.max(0) as usize;
-            if let (Ok(mut st), Some(app)) = (st_arc.lock(), weak.upgrade())
-                && i < st.store.rule_groups.len()
-            {
-                let removed = st.store.rule_groups.remove(i);
-                if !removed.id.is_empty() {
-                    delete_blocklist_file(&st.config_path, &removed.id);
-                }
-                let _ = st.save();
-                sync_all_ui(&app, &st);
+            let name = st_arc
+                .lock()
+                .ok()
+                .and_then(|st| st.store.rule_groups.get(i).map(|g| g.name.clone()));
+            if let Some(n) = name {
+                open_confirm(
+                    &weak,
+                    &st_arc,
+                    PendingConfirm::DeleteRuleGroup(i, n.clone()),
+                    "Remove Blocklist",
+                    format!("Delete blocklist '{n}' and its cached domain file?"),
+                    "Remove",
+                    true,
+                );
             }
-            notify_engine_reload();
-            show_toast(&weak, &st_arc, 0, "Blocklist removed");
         });
     }
     {
@@ -2126,18 +2262,15 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
         let weak = app.as_weak();
         let st_arc = state.clone();
         app.on_service_stop_remove(move || {
-            let w2 = weak.clone();
-            let s2 = st_arc.clone();
-            std::thread::spawn(move || {
-                let res = service::stop_and_uninstall();
-                let _ = slint::invoke_from_event_loop(move || {
-                    match res {
-                        Ok(()) => show_toast(&w2, &s2, 1, "Windows Service removed"),
-                        Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
-                    }
-                    refresh_snapshot_async(w2, s2);
-                });
-            });
+            open_confirm(
+                &weak,
+                &st_arc,
+                PendingConfirm::RemoveService,
+                "Stop & Remove Windows Service",
+                "Stop and uninstall the NetShiftDns Windows Service?".into(),
+                "Stop & Remove",
+                true,
+            );
         });
     }
     {

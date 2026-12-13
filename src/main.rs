@@ -49,11 +49,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             netshift::ui::bridge::run_gui()?;
         }
         Some("--autostart") => {
-            let store = load_store(&default_config_path()).unwrap_or_default();
+            let cfg_path = default_config_path();
+            let store = load_store(&cfg_path).unwrap_or_default();
             if store.settings.background_mode == BackgroundMode::TrayWorker
                 && store.active_local_profile.is_some()
             {
                 run_tray_worker();
+            } else {
+                // Clean up any dangling 127.53.53.x DNS left after a sudden power loss
+                if !ipc::is_daemon_alive() {
+                    netshift::platform::windows::apply::restore_emergency_or_reset(&cfg_path, None);
+                }
             }
         }
         Some("--tray-worker") => {

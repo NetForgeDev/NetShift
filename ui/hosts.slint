@@ -39,12 +39,14 @@ export component HostsView inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             Text {
-                text: "Split-DNS & Custom Hosts Rules";
+                text: "Split-DNS & Custom Hosts";
                 color: Theme.text-primary;
-                font-size: 20px;
+                font-size: Theme.fs-xl;
                 font-weight: 700;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
+                preferred-width: 0px;
+                overflow: elide;
             }
             VerticalLayout {
                 alignment: center;
@@ -146,6 +148,7 @@ export component HostsView inherits Rectangle {
 
         ScrollView {
             vertical-stretch: 1;
+            viewport-width: self.visible-width;
             VerticalLayout {
                 alignment: start;
                 spacing: 6px;
@@ -173,6 +176,7 @@ export component HostsView inherits Rectangle {
                         }
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            preferred-width: 0px;
                             spacing: 2px;
                             HorizontalLayout {
                                 spacing: 6px;
