@@ -1,104 +1,140 @@
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
-use crate::domain::hosts::{HostAction, HostRule, find_matching_rule};
-use crate::domain::profile::{DnsEndpoint, DnsEndpointKind};
-use super::codec::{build_servfail, build_static_response, extract_answer_ips, extract_min_ttl, format_answer_summary, is_poisoned_ip, parse_question, rewrite_a_records_in_place, rewrite_tx_id};
-use super::log::{DnsLogEntry, RingLog, ServiceFileLogger};
-use super::proxy::forward_via_proxy;
-use super::upstream::{forward_doh, forward_doq, forward_dot, forward_udp, forward_udp_timeout};
+use crate::domain::hosts::{CompactBlocklist, HostAction, HostRule, find_matching_rule};
+use crate::domain::profile::{DnsEndpoint, DnsEndpointKind, UpstreamStrategy};
+use super::cache::{DnsCache, FlightAcquire, Singleflight};
+use super::codec::{
+    build_block_response, build_query, build_servfail, build_static_response, extract_answer_ips,
+    extract_answer_strings, extract_min_ttl, format_answer_summary, is_poisoned_ip, parse_question,
+    rcode, reorder_a_records_in_place, rewrite_tx_id,
+};
+use super::log::{DnsLogEntry, RingLog, ServiceFileLogger, qtype_label};
+use super::proxy::{forward_via_proxy_async, parse_host_port};
+use super::upstream::{
+    forward_doh_async, forward_doh_with_bootstrap_async, forward_doq_async, forward_dot_async,
+    forward_udp_async, resolve_socket_addr_async,
+};
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     pub profile_name: String,
     pub endpoints: Vec<DnsEndpoint>,
+    pub strategy: UpstreamStrategy,
     pub fallback_dns: Option<IpAddr>,
     pub host_rules: Vec<HostRule>,
+    pub blocked_domains: Arc<CompactBlocklist>,
     pub poison_ips: Vec<String>,
     pub optimize_fastest_ip: bool,
     pub has_ipv6: bool,
 }
 
 #[derive(Default)]
-pub struct EngineStats { pub total_queries: AtomicU64, pub hosts_hits: AtomicU64, pub cache_hits: AtomicU64 }
-type DnsCache = Mutex<HashMap<(String, u16), (Instant, Vec<u8>)>>;
+pub struct EngineStats {
+    pub total_queries: AtomicU64,
+    pub hosts_hits: AtomicU64,
+    pub cache_hits: AtomicU64,
+    pub blocked_hits: AtomicU64,
+}
+
 type HealthMap = Mutex<HashMap<String, (u8, Option<Instant>)>>;
+type FastestIpCache = Mutex<HashMap<String, (Ipv4Addr, Instant)>>;
 
 struct SharedEngine {
-    cfg: RwLock<EngineConfig>, cache: DnsCache, in_flight: Mutex<HashMap<(String, u16), usize>>,
-    bypass_domains: Mutex<HashMap<String, Instant>>, health: HealthMap,
-    proxy_pids_cache: Mutex<(Instant, Vec<u32>)>, ring_log: RingLog, file_logger: Option<ServiceFileLogger>,
-    stats: EngineStats, stop: AtomicBool, sem: Arc<Semaphore>,
+    cfg: RwLock<EngineConfig>,
+    cache: DnsCache,
+    flight: Arc<Singleflight>,
+    fastest_cache: FastestIpCache,
+    bypass_domains: Mutex<HashMap<String, Instant>>,
+    health: HealthMap,
+    rr_cursor: AtomicUsize,
+    proxy_pids_cache: Mutex<(Instant, Vec<u32>)>,
+    ring_log: RingLog,
+    file_logger: Option<ServiceFileLogger>,
+    stats: EngineStats,
+    stop: AtomicBool,
+    sem: Arc<Semaphore>,
+    started_at: Instant,
 }
 
-struct QueryGuard<'a> { shared: &'a SharedEngine, key: (String, u16) }
-impl Drop for QueryGuard<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut map) = self.shared.in_flight.lock() && let Some(c) = map.get_mut(&self.key) {
-            if *c <= 1 { map.remove(&self.key); } else { *c -= 1; }
-        }
-    }
+pub struct LocalDnsServer {
+    pub bound_ip: Ipv4Addr,
+    pub bound_ip6: Option<Ipv6Addr>,
+    shared: Arc<SharedEngine>,
+    rt: Option<tokio::runtime::Runtime>,
 }
 
-pub struct LocalDnsServer { pub bound_ip: Ipv4Addr, pub bound_ip6: Option<Ipv6Addr>, shared: Arc<SharedEngine>, rt: Option<tokio::runtime::Runtime> }
+#[derive(Debug, Clone)]
+pub struct LookupOutcome {
+    pub domain: String,
+    pub qtype: &'static str,
+    pub route: &'static str,
+    pub status: &'static str,
+    pub elapsed_ms: u32,
+    pub answers: Vec<String>,
+}
 
 #[cfg(windows)]
-fn probe_sender(peer: SocketAddr, is_tcp: bool) -> Option<u32> { crate::platform::windows::pid_probe::sender_pid_for_peer(peer, is_tcp) }
+fn probe_sender(peer: SocketAddr, is_tcp: bool) -> Option<u32> {
+    crate::platform::windows::pid_probe::sender_pid_for_peer(peer, is_tcp)
+}
 #[cfg(not(windows))]
-fn probe_sender(_peer: SocketAddr, _is_tcp: bool) -> Option<u32> { None }
-
-
-fn probe_fastest_v4(ips: &[Ipv4Addr]) -> Option<Ipv4Addr> {
-    if ips.len() < 2 { return None; }
-    std::thread::scope(|s| {
-        let handles: Vec<_> = ips.iter().take(6).copied().map(|ip| {
-            s.spawn(move || {
-                let t0 = Instant::now();
-                if std::net::TcpStream::connect_timeout(&SocketAddr::new(IpAddr::V4(ip), 443), Duration::from_millis(240)).is_ok()
-                    || crate::diagnostics::dns_bench::ping_icmp_v4(ip).is_some()
-                { Some((t0.elapsed(), ip)) } else { None }
-            })
-        }).collect();
-        handles.into_iter().filter_map(|h| h.join().ok().flatten()).min_by_key(|(d, _)| *d).map(|(_, ip)| ip)
-    })
+fn probe_sender(_peer: SocketAddr, _is_tcp: bool) -> Option<u32> {
+    None
 }
 
 #[cfg(windows)]
 fn is_proxy_sender(shared: &SharedEngine, pid: Option<u32>, endpoints: &[DnsEndpoint]) -> bool {
-    let Some(p) = pid else { return false; };
+    let Some(p) = pid else {
+        return false;
+    };
     let cached_ports = if let Ok(mut g) = shared.proxy_pids_cache.lock() {
         if g.0.elapsed() > Duration::from_secs(3) {
             let mut pids = Vec::new();
-            for ep in endpoints.iter().filter(|e| e.enabled && e.kind == DnsEndpointKind::Proxy) {
-                if let Some(port) = ep.target.trim().rsplit(':').next().and_then(|s| s.trim_end_matches('/').parse::<u16>().ok()) {
-                    pids.extend(crate::platform::windows::pid_probe::find_tcp_listener_pids(port));
+            for ep in endpoints
+                .iter()
+                .filter(|e| e.enabled && e.kind == DnsEndpointKind::Proxy)
+            {
+                if let Some(port) = ep
+                    .target
+                    .trim()
+                    .rsplit(':')
+                    .next()
+                    .and_then(|s| s.trim_end_matches('/').parse::<u16>().ok())
+                {
+                    pids.extend(crate::platform::windows::pid_probe::find_tcp_listener_pids(
+                        port,
+                    ));
                 }
             }
             *g = (Instant::now(), pids);
         }
         g.1.clone()
-    } else { Vec::new() };
+    } else {
+        Vec::new()
+    };
     crate::platform::windows::pid_probe::is_vpn_or_proxy_pid(p, &cached_ports)
 }
 #[cfg(not(windows))]
-fn is_proxy_sender(_shared: &SharedEngine, _pid: Option<u32>, _endpoints: &[DnsEndpoint]) -> bool { false }
+fn is_proxy_sender(_shared: &SharedEngine, _pid: Option<u32>, _endpoints: &[DnsEndpoint]) -> bool {
+    false
+}
 
 fn url_host(raw: &str) -> Option<String> {
     let s = raw.trim().split("://").nth(1).unwrap_or(raw.trim());
     let hp = s.rsplit_once('@').map_or(s, |(_, r)| r).split('/').next()?;
-    let h = hp.strip_prefix('[').and_then(|r| r.split(']').next()).unwrap_or_else(|| hp.split(':').next().unwrap_or(""));
+    let h = hp
+        .strip_prefix('[')
+        .and_then(|r| r.split(']').next())
+        .unwrap_or_else(|| hp.split(':').next().unwrap_or(""));
     (!h.is_empty() && h.parse::<IpAddr>().is_err()).then(|| h.to_ascii_lowercase())
-}
-
-fn split_host_port(raw: &str, def_port: u16) -> (&str, u16) {
-    if let Some((h, p)) = raw.trim().rsplit_once(':') && let Ok(port) = p.parse::<u16>() { return (h, port); }
-    (raw.trim(), def_port)
 }
 
 fn is_transport_host(cfg: &EngineConfig, qname: &str) -> bool {
@@ -106,194 +142,617 @@ fn is_transport_host(cfg: &EngineConfig, qname: &str) -> bool {
     cfg.endpoints.iter().filter(|e| e.enabled).any(|ep| match ep.kind {
         DnsEndpointKind::Plain => false,
         DnsEndpointKind::DoH => url_host(&ep.target).is_some_and(|h| h == q),
-        DnsEndpointKind::DoT | DnsEndpointKind::DoQ => split_host_port(&ep.target, 853).0.eq_ignore_ascii_case(&q),
-        DnsEndpointKind::Proxy => [url_host(&ep.target), url_host(&ep.secondary)].into_iter().flatten().any(|h| h == q),
+        DnsEndpointKind::DoT | DnsEndpointKind::DoQ => parse_host_port(&ep.target, 853)
+            .is_ok_and(|(h, _)| h.eq_ignore_ascii_case(&q)),
+        DnsEndpointKind::Proxy => [url_host(&ep.target), url_host(&ep.secondary)]
+            .into_iter()
+            .flatten()
+            .any(|h| h == q),
     })
 }
 
-fn ep_key(ep: &DnsEndpoint) -> String { format!("{:?}:{}", ep.kind, ep.target.trim()) }
-fn is_tripped(sh: &SharedEngine, key: &str) -> bool { sh.health.lock().ok().and_then(|m| m.get(key).and_then(|(_, until)| *until)).is_some_and(|u| u > Instant::now()) }
-fn mark_ok(sh: &SharedEngine, key: &str) { if let Ok(mut m) = sh.health.lock() { m.remove(key); } }
+fn ep_key(ep: &DnsEndpoint) -> String {
+    format!("{:?}:{}", ep.kind, ep.target.trim())
+}
+
+fn is_tripped(sh: &SharedEngine, key: &str) -> bool {
+    sh.health
+        .lock()
+        .ok()
+        .and_then(|m| m.get(key).and_then(|(_, until)| *until))
+        .is_some_and(|u| u > Instant::now())
+}
+
+fn mark_ok(sh: &SharedEngine, key: &str) {
+    if let Ok(mut m) = sh.health.lock() {
+        m.remove(key);
+    }
+}
+
 fn mark_fail(sh: &SharedEngine, key: String) {
     if let Ok(mut m) = sh.health.lock() {
         let e = m.entry(key).or_insert((0, None));
         e.0 = e.0.saturating_add(1);
-        if e.0 >= 3 { e.1 = Some(Instant::now() + Duration::from_secs(15)); }
+        if e.0 >= 3 {
+            e.1 = Some(Instant::now() + Duration::from_secs(15));
+        }
     }
 }
 
-fn forward_custom_dns(server: &str, query: &[u8]) -> Result<Vec<u8>, String> {
+async fn forward_custom_dns_async(server: &str, query: &[u8]) -> Result<Vec<u8>, String> {
     let s = server.trim();
-    if s.to_ascii_lowercase().starts_with("https://") { return forward_doh(s, query, None); }
-    let addr = if let Ok(ip) = s.parse::<IpAddr>() { SocketAddr::new(ip, 53) } else { s.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("Invalid DNS server")? };
-    forward_udp(addr, query)
+    if s.to_ascii_lowercase().starts_with("https://") {
+        return forward_doh_async(s, query, None).await;
+    }
+    let (h, p) = parse_host_port(s, 53)?;
+    let addr = resolve_socket_addr_async(h, p, None).await?;
+    forward_udp_async(addr, query, 2500).await
 }
 
-fn resolve_direct_bypass(cfg: &EngineConfig, query: &[u8]) -> Result<Vec<u8>, String> {
+async fn resolve_direct_bypass_async(cfg: &EngineConfig, query: &[u8]) -> Result<Vec<u8>, String> {
     let mut cands = Vec::new();
-    for ep in cfg.endpoints.iter().filter(|e| e.enabled && e.kind == DnsEndpointKind::Plain) {
-        for raw in [ep.target.trim(), ep.secondary.trim()] { if let Ok(ip) = raw.parse::<IpAddr>() && !ip.is_loopback() && !cands.contains(&ip) { cands.push(ip); } }
+    for ep in cfg
+        .endpoints
+        .iter()
+        .filter(|e| e.enabled && e.kind == DnsEndpointKind::Plain)
+    {
+        for raw in [ep.target.trim(), ep.secondary.trim()] {
+            if let Ok(ip) = raw.parse::<IpAddr>()
+                && !ip.is_loopback()
+                && !cands.contains(&ip)
+            {
+                cands.push(ip);
+            }
+        }
     }
-    for ip in [cfg.fallback_dns, Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)))].into_iter().flatten() { if !ip.is_loopback() && !cands.contains(&ip) { cands.push(ip); } }
-    for ip in cands { if let Ok(r) = forward_udp_timeout(SocketAddr::new(ip, 53), query, 900) { return Ok(r); } }
+    for ip in [cfg.fallback_dns, Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)))]
+        .into_iter()
+        .flatten()
+    {
+        if !ip.is_loopback() && !cands.contains(&ip) {
+            cands.push(ip);
+        }
+    }
+    for ip in cands {
+        if let Ok(r) = forward_udp_async(SocketAddr::new(ip, 53), query, 900).await {
+            return Ok(r);
+        }
+    }
     Err("Direct bypass timed out".into())
 }
 
-fn query_endpoint(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<u8>, String> {
+pub async fn query_endpoint_async(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<u8>, String> {
     let boot = ep.secondary.trim().parse::<IpAddr>().ok();
     match ep.kind {
         DnsEndpointKind::Plain => {
             let mut last = Err("Empty DNS entry".into());
             for raw in [ep.target.trim(), ep.secondary.trim()] {
-                if let Ok(ip) = raw.parse::<IpAddr>() { match forward_udp_timeout(SocketAddr::new(ip, 53), query, 1500) { Ok(r) => return Ok(r), Err(e) => last = Err(e) } }
+                if let Ok(ip) = raw.parse::<IpAddr>() {
+                    match forward_udp_async(SocketAddr::new(ip, 53), query, 1500).await {
+                        Ok(r) => return Ok(r),
+                        Err(e) => last = Err(e),
+                    }
+                }
             }
             last
         }
-        DnsEndpointKind::DoH => forward_doh(ep.target.trim(), query, None),
-        DnsEndpointKind::DoT => { let (h, p) = split_host_port(&ep.target, 853); forward_dot(h, p, boot, query) }
-        DnsEndpointKind::DoQ => { let (h, p) = split_host_port(&ep.target, 853); forward_doq(h, p, boot, query) }
-        DnsEndpointKind::Proxy => forward_via_proxy(ep.target.trim(), ep.secondary.trim(), query),
+        DnsEndpointKind::DoH => forward_doh_with_bootstrap_async(ep.target.trim(), boot, query, None).await,
+        DnsEndpointKind::DoT => {
+            let (h, p) = parse_host_port(&ep.target, 853)?;
+            forward_dot_async(h, p, boot, query).await
+        }
+        DnsEndpointKind::DoQ => {
+            let (h, p) = parse_host_port(&ep.target, 853)?;
+            forward_doq_async(h, p, boot, query).await
+        }
+        DnsEndpointKind::Proxy => {
+            forward_via_proxy_async(ep.target.trim(), ep.secondary.trim(), query).await
+        }
     }
 }
 
-fn resolve_query_sync(shared: &SharedEngine, query: &[u8], sender_pid: Option<u32>) -> Vec<u8> {
+async fn probe_fastest_v4_async(
+    shared: &SharedEngine,
+    qname: &str,
+    ips: &[Ipv4Addr],
+) -> Option<Ipv4Addr> {
+    if ips.len() < 2 {
+        return None;
+    }
+    if let Ok(g) = shared.fastest_cache.lock()
+        && let Some((ip, ts)) = g.get(qname)
+        && ts.elapsed() < Duration::from_secs(300)
+        && ips.contains(ip)
+    {
+        return Some(*ip);
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    for &ip in ips.iter().take(4) {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            if tokio::time::timeout(
+                Duration::from_millis(220),
+                TcpStream::connect(SocketAddr::new(IpAddr::V4(ip), 443)),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok())
+            {
+                let _ = tx.send(ip).await;
+            }
+        });
+    }
+    drop(tx);
+    let winner = rx.recv().await?;
+    if let Ok(mut g) = shared.fastest_cache.lock() {
+        if g.len() >= 512 {
+            g.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(300));
+        }
+        g.insert(qname.to_string(), (winner, Instant::now()));
+    }
+    Some(winner)
+}
+
+fn validate_upstream_response(
+    resp: Vec<u8>,
+    poison_ips: &[String],
+    tag: &'static str,
+) -> Result<Vec<u8>, (&'static str, String)> {
+    let rc = rcode(&resp);
+    if !matches!(rc, 0 | 3) {
+        return Err((tag, format!("rcode {rc}")));
+    }
+    if !poison_ips.is_empty()
+        && rc == 0
+        && extract_answer_ips(&resp)
+            .iter()
+            .any(|ip| is_poisoned_ip(*ip, poison_ips))
+    {
+        return Err((tag, "Poisoned/Filter IP".into()));
+    }
+    Ok(resp)
+}
+
+async fn query_candidates_async(
+    shared: &Arc<SharedEngine>,
+    cfg: &EngineConfig,
+    candidates: Vec<DnsEndpoint>,
+    query: &[u8],
+) -> Result<(&'static str, Vec<u8>), (&'static str, String)> {
+    if candidates.is_empty() {
+        return Err(("ENGINE", "No enabled DNS endpoints".into()));
+    }
+    let any_healthy = candidates.iter().any(|e| !is_tripped(shared, &ep_key(e)));
+    let mut healthy: Vec<DnsEndpoint> = candidates
+        .into_iter()
+        .filter(|e| !any_healthy || !is_tripped(shared, &ep_key(e)))
+        .collect();
+
+    if cfg.strategy == UpstreamStrategy::LoadBalance && healthy.len() > 1 {
+        let rot = shared.rr_cursor.fetch_add(1, Ordering::Relaxed) % healthy.len();
+        healthy.rotate_left(rot);
+    }
+
+    if cfg.strategy == UpstreamStrategy::Parallel && healthy.len() >= 2 {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let top2 = healthy[..2].to_vec();
+        for ep in top2 {
+            let q = query.to_vec();
+            let poison = cfg.poison_ips.clone();
+            let sh = shared.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let ek = ep_key(&ep);
+                let tag = ep.kind.tag();
+                let res = match query_endpoint_async(&ep, &q).await {
+                    Ok(resp) => match validate_upstream_response(resp, &poison, tag) {
+                        Ok(ok) => {
+                            mark_ok(&sh, &ek);
+                            Ok((tag, ok))
+                        }
+                        Err(err) => Err(err),
+                    },
+                    Err(e) => {
+                        mark_fail(&sh, ek);
+                        Err((tag, e))
+                    }
+                };
+                let _ = tx.send(res).await;
+            });
+        }
+        drop(tx);
+        let mut last_err = None;
+        while let Some(res) = rx.recv().await {
+            match res {
+                Ok(hit) => return Ok(hit),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        // Fallback to remaining endpoints beyond top 2
+        for ep in healthy.into_iter().skip(2) {
+            let ek = ep_key(&ep);
+            let tag = ep.kind.tag();
+            match query_endpoint_async(&ep, query).await {
+                Ok(resp) => match validate_upstream_response(resp, &cfg.poison_ips, tag) {
+                    Ok(ok) => {
+                        mark_ok(shared, &ek);
+                        return Ok((tag, ok));
+                    }
+                    Err(err) => last_err = Some(err),
+                },
+                Err(e) => {
+                    mark_fail(shared, ek);
+                    last_err = Some((tag, e));
+                }
+            }
+        }
+        return Err(last_err.unwrap_or(("ENGINE", "All parallel upstreams failed".into())));
+    }
+
+    let mut last_err = None;
+    for ep in healthy {
+        let ek = ep_key(&ep);
+        let tag = ep.kind.tag();
+        match query_endpoint_async(&ep, query).await {
+            Ok(resp) => match validate_upstream_response(resp, &cfg.poison_ips, tag) {
+                Ok(ok) => {
+                    mark_ok(shared, &ek);
+                    return Ok((tag, ok));
+                }
+                Err(err) => last_err = Some(err),
+            },
+            Err(e) => {
+                mark_fail(shared, ek);
+                last_err = Some((tag, e));
+            }
+        }
+    }
+    Err(last_err.unwrap_or(("ENGINE", "No upstream available".into())))
+}
+
+async fn resolve_query_core(
+    shared: Arc<SharedEngine>,
+    query: &[u8],
+    sender_pid: Option<u32>,
+    bypass_cache: bool,
+) -> (Vec<u8>, &'static str, &'static str, u32) {
     let started = Instant::now();
     shared.stats.total_queries.fetch_add(1, Ordering::Relaxed);
-    let Some(q) = parse_question(query) else { return build_servfail(query); };
-    let cfg = shared.cfg.read().expect("engine rwlock").clone();
     let ms = || started.elapsed().as_millis().max(1) as u32;
 
+    let Some(q) = parse_question(query) else {
+        return (build_servfail(query), "PARSE", "ERR", ms());
+    };
+    let cfg = shared
+        .cfg
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|e| e.into_inner().clone());
+
+    // 1. Hosts & Split-DNS Rules (Fast Path)
     if let Some(rule) = find_matching_rule(&cfg.host_rules, &q.qname) {
         shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
         let (route, res) = match &rule.action {
             HostAction::StaticIps { ipv4, ipv6 } => {
                 let pkt = build_static_response(query, &q, ipv4, ipv6);
-                shared.ring_log.push(q.qname, q.qtype, "HOSTS", "OK", ms(), format_answer_summary(&pkt));
-                return pkt;
+                let elapsed = ms();
+                shared.ring_log.push(
+                    q.qname,
+                    q.qtype,
+                    "HOSTS",
+                    "OK",
+                    elapsed,
+                    format_answer_summary(&pkt),
+                );
+                return (pkt, "HOSTS", "OK", elapsed);
             }
-            HostAction::Bypass => ("BYPASS", resolve_direct_bypass(&cfg, query)),
-            HostAction::ForwardDns { server } => ("HOST-DNS", forward_custom_dns(server, query)),
-            HostAction::ForwardProxy { proxy_url, upstream } => ("HOST-PROXY", forward_via_proxy(proxy_url, upstream, query)),
+            HostAction::Block => {
+                shared.stats.blocked_hits.fetch_add(1, Ordering::Relaxed);
+                let pkt = build_block_response(query, &q);
+                let elapsed = ms();
+                shared
+                    .ring_log
+                    .push(q.qname, q.qtype, "BLOCK", "BLK", elapsed, "Blocked".into());
+                return (pkt, "BLOCK", "BLK", elapsed);
+            }
+            HostAction::Bypass => ("BYPASS", resolve_direct_bypass_async(&cfg, query).await),
+            HostAction::ForwardDns { server } => {
+                ("HOST-DNS", forward_custom_dns_async(server, query).await)
+            }
+            HostAction::ForwardProxy {
+                proxy_url,
+                upstream,
+            } => (
+                "HOST-PROXY",
+                forward_via_proxy_async(proxy_url, upstream, query).await,
+            ),
         };
+        let elapsed = ms();
         return match res {
-            Ok(mut r) => { rewrite_tx_id(&mut r, q.tx_id); shared.ring_log.push(q.qname, q.qtype, route, "OK", ms(), format_answer_summary(&r)); r }
-            Err(e) => { if let Some(fl) = &shared.file_logger { fl.log_error(route, &format!("{}: {e}", q.qname)); } shared.ring_log.push(q.qname, q.qtype, route, "ERR", ms(), e); build_servfail(query) }
+            Ok(mut r) => {
+                rewrite_tx_id(&mut r, q.tx_id);
+                shared.ring_log.push(
+                    q.qname,
+                    q.qtype,
+                    route,
+                    "OK",
+                    elapsed,
+                    format_answer_summary(&r),
+                );
+                (r, route, "OK", elapsed)
+            }
+            Err(e) => {
+                if let Some(fl) = &shared.file_logger {
+                    fl.log_error(route, &format!("{}: {e}", q.qname));
+                }
+                shared
+                    .ring_log
+                    .push(q.qname, q.qtype, route, "ERR", elapsed, e);
+                (build_servfail(query), route, "ERR", elapsed)
+            }
         };
     }
 
+    // 1b. High-Speed O(1) Adblock / Blocklists (Custom Bypass/Host rules above act as Whitelist)
+    if cfg.blocked_domains.contains_domain(&q.qname) {
+        shared.stats.blocked_hits.fetch_add(1, Ordering::Relaxed);
+        let pkt = build_block_response(query, &q);
+        let elapsed = ms();
+        shared.ring_log.push(
+            q.qname,
+            q.qtype,
+            "ADBLOCK",
+            "BLK",
+            elapsed,
+            "Blocklist".into(),
+        );
+        return (pkt, "ADBLOCK", "BLK", elapsed);
+    }
+
+    // 2. IPv6 Auto-Guard when no IPv6 route exists
     if q.qtype == 28 && !cfg.has_ipv6 {
         let pkt = build_static_response(query, &q, &[], &[]);
-        shared.ring_log.push(q.qname, q.qtype, "NO-V6", "OK", ms(), "IPv6 skipped".into());
-        return pkt;
+        let elapsed = ms();
+        shared
+            .ring_log
+            .push(q.qname, q.qtype, "NO-V6", "OK", elapsed, "IPv6 skipped".into());
+        return (pkt, "NO-V6", "OK", elapsed);
     }
 
-    let key = (q.qname.clone(), q.qtype);
-    if let Ok(cache) = shared.cache.lock() && let Some((exp, bytes)) = cache.get(&key) && *exp > Instant::now() {
+    // 3. TTL Cache Lookup (Fast Path)
+    let cache_key = (q.qname.clone(), q.qtype, q.qclass);
+    if !bypass_cache
+        && let Some(mut cached) = shared.cache.get(&cache_key)
+    {
         shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
-        let mut resp = bytes.clone();
-        rewrite_tx_id(&mut resp, q.tx_id);
-        shared.ring_log.push(q.qname, q.qtype, "CACHE", "OK", ms(), format_answer_summary(&resp));
-        return resp;
+        rewrite_tx_id(&mut cached, q.tx_id);
+        let elapsed = ms();
+        shared.ring_log.push(
+            q.qname,
+            q.qtype,
+            "CACHE",
+            "OK",
+            elapsed,
+            format_answer_summary(&cached),
+        );
+        return (cached, "CACHE", "OK", elapsed);
     }
 
-    let skip_proxy = is_proxy_sender(shared, sender_pid, &cfg.endpoints) || is_transport_host(&cfg, &q.qname)
-        || shared.bypass_domains.lock().ok().and_then(|m| m.get(&q.qname).copied()).is_some_and(|e| e > Instant::now());
-    let depth = shared.in_flight.lock().ok().map_or(0, |mut m| { let c = m.entry(key.clone()).or_insert(0); let d = *c; *c += 1; d });
-    let _guard = QueryGuard { shared, key: key.clone() };
-    if depth >= 2 && let Ok(mut bp) = shared.bypass_domains.lock() { bp.insert(q.qname.clone(), Instant::now() + Duration::from_secs(600)); }
+    // 4. Proxy Loop Protection + Singleflight Request Coalescing
+    let skip_proxy = is_proxy_sender(&shared, sender_pid, &cfg.endpoints)
+        || is_transport_host(&cfg, &q.qname)
+        || shared
+            .bypass_domains
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&q.qname).copied())
+            .is_some_and(|e| e > Instant::now());
 
-    let mut last_err = None;
-    let mut final_hit: Option<(&'static str, Vec<u8>)> = None;
-    if depth < 3 {
-        let candidates: Vec<&DnsEndpoint> = cfg.endpoints.iter().filter(|e| e.enabled && !(skip_proxy && e.kind == DnsEndpointKind::Proxy)).collect();
-        let any_healthy = candidates.iter().any(|e| !is_tripped(shared, &ep_key(e)));
-        for ep in candidates {
-            let ek = ep_key(ep);
-            if any_healthy && is_tripped(shared, &ek) { continue; }
-            match query_endpoint(ep, query) {
-                Ok(resp) if matches!(resp.get(3).copied().unwrap_or(0) & 0x0F, 0 | 3) => {
-                    if !cfg.poison_ips.is_empty() && (resp.get(3).copied().unwrap_or(0) & 0x0F) == 0 && extract_answer_ips(&resp).iter().any(|ip| is_poisoned_ip(*ip, &cfg.poison_ips)) {
-                        last_err = Some((ep.kind.tag(), "Poisoned/Filter IP".into()));
-                        continue;
+    let leader = if !bypass_cache {
+        match shared
+            .flight
+            .acquire((q.qname.clone(), q.qtype, skip_proxy))
+        {
+            FlightAcquire::Leader(l) => Some(l),
+            FlightAcquire::Follower(mut rx) => {
+                let waited = tokio::time::timeout(Duration::from_secs(5), async {
+                    while rx.borrow().is_none() {
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
                     }
-                    mark_ok(shared, &ek);
-                    final_hit = Some((ep.kind.tag(), resp));
-                    break;
+                    rx.borrow().clone()
+                })
+                .await;
+                if let Ok(Some(mut resp)) = waited
+                    && !resp.is_empty()
+                {
+                    rewrite_tx_id(&mut resp, q.tx_id);
+                    let elapsed = ms();
+                    shared.ring_log.push(
+                        q.qname,
+                        q.qtype,
+                        "COALESCED",
+                        "OK",
+                        elapsed,
+                        format_answer_summary(&resp),
+                    );
+                    return (resp, "COALESCED", "OK", elapsed);
                 }
-                Ok(resp) => { mark_fail(shared, ek); last_err = Some((ep.kind.tag(), format!("rcode {}", resp.get(3).copied().unwrap_or(0) & 0x0F))); }
-                Err(e) => { mark_fail(shared, ek); last_err = Some((ep.kind.tag(), e)); }
+                None
             }
         }
-    }
-    if final_hit.is_none() && (skip_proxy || depth >= 3 || cfg.endpoints.iter().all(|e| !e.enabled)) {
-        match resolve_direct_bypass(&cfg, query) { Ok(r) => final_hit = Some(("BYPASS", r)), Err(e) => if last_err.is_none() { last_err = Some(("BYPASS", e)); } }
+    } else {
+        None
+    };
+
+    let candidates: Vec<DnsEndpoint> = cfg
+        .endpoints
+        .iter()
+        .filter(|e| e.enabled && !(skip_proxy && e.kind == DnsEndpointKind::Proxy))
+        .cloned()
+        .collect();
+
+    let mut outcome = query_candidates_async(&shared, &cfg, candidates, query).await;
+    if outcome.is_err() && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled)) {
+        match resolve_direct_bypass_async(&cfg, query).await {
+            Ok(r) => outcome = Ok(("BYPASS", r)),
+            Err(e) if outcome.is_err() => outcome = Err(("BYPASS", e)),
+            _ => {}
+        }
     }
 
-    match final_hit {
-        Some((route, mut resp)) => {
-            let rcode = resp.get(3).copied().unwrap_or(0) & 0x0F;
-            if cfg.optimize_fastest_ip && rcode == 0 && q.qtype == 1 {
-                let v4s: Vec<Ipv4Addr> = extract_answer_ips(&resp).into_iter().filter_map(|ip| if let IpAddr::V4(v4) = ip { Some(v4) } else { None }).collect();
-                if let Some(best) = probe_fastest_v4(&v4s) {
-                    rewrite_a_records_in_place(&mut resp, best);
+    match outcome {
+        Ok((route, mut resp)) => {
+            let rc = rcode(&resp);
+            if cfg.optimize_fastest_ip && rc == 0 && q.qtype == 1 {
+                let v4s: Vec<Ipv4Addr> = extract_answer_ips(&resp)
+                    .into_iter()
+                    .filter_map(|ip| match ip {
+                        IpAddr::V4(v4) => Some(v4),
+                        IpAddr::V6(_) => None,
+                    })
+                    .collect();
+                if let Some(best) = probe_fastest_v4_async(&shared, &q.qname, &v4s).await {
+                    reorder_a_records_in_place(&mut resp, best);
                 }
             }
             let ttl = extract_min_ttl(&resp);
-            if let Ok(mut cache) = shared.cache.lock() { if cache.len() >= 1024 { cache.clear(); } cache.insert(key, (Instant::now() + Duration::from_secs(u64::from(ttl)), resp.clone())); }
-            shared.ring_log.push(q.qname, q.qtype, route, if rcode == 3 { "NXD" } else { "OK" }, ms(), format_answer_summary(&resp));
+            shared.cache.insert(cache_key, u64::from(ttl), resp.clone());
+            if let Some(l) = leader {
+                l.complete(resp.clone());
+            }
+            let status = if rc == 3 { "NXD" } else { "OK" };
+            let elapsed = ms();
+            shared.ring_log.push(
+                q.qname,
+                q.qtype,
+                route,
+                status,
+                elapsed,
+                format_answer_summary(&resp),
+            );
             rewrite_tx_id(&mut resp, q.tx_id);
-            resp
+            (resp, route, status, elapsed)
         }
-        None => {
-            let (route, msg) = last_err.unwrap_or(("ENGINE", "No upstream available".into()));
-            if let Some(fl) = &shared.file_logger { fl.log_error(route, &format!("{}: {msg}", q.qname)); }
-            shared.ring_log.push(q.qname, q.qtype, route, "FAIL", ms(), msg);
-            build_servfail(query)
+        Err((route, msg)) => {
+            if let Some(l) = leader {
+                drop(l);
+            }
+            if let Some(fl) = &shared.file_logger {
+                fl.log_error(route, &format!("{}: {msg}", q.qname));
+            }
+            let elapsed = ms();
+            shared
+                .ring_log
+                .push(q.qname, q.qtype, route, "FAIL", elapsed, msg);
+            (build_servfail(query), route, "FAIL", elapsed)
         }
     }
 }
 
-async fn resolve_async(shared: Arc<SharedEngine>, pkt: Vec<u8>, pid: Option<u32>) -> Vec<u8> {
-    let Ok(_permit) = shared.sem.clone().try_acquire_owned() else { return build_servfail(&pkt); };
-    let fallback = build_servfail(&pkt);
-    let fut = tokio::task::spawn_blocking(move || resolve_query_sync(&shared, &pkt, pid));
-    match tokio::time::timeout(Duration::from_secs(8), fut).await { Ok(Ok(r)) => r, _ => fallback }
+async fn resolve_with_limit(
+    shared: Arc<SharedEngine>,
+    pkt: Vec<u8>,
+    pid: Option<u32>,
+) -> Vec<u8> {
+    let Ok(_permit) = shared.sem.clone().try_acquire_owned() else {
+        return build_servfail(&pkt);
+    };
+    match tokio::time::timeout(
+        Duration::from_secs(8),
+        resolve_query_core(shared, &pkt, pid, false),
+    )
+    .await
+    {
+        Ok((resp, _, _, _)) => resp,
+        Err(_) => build_servfail(&pkt),
+    }
 }
 
-fn spawn_async_udp(rt: &tokio::runtime::Runtime, std_udp: UdpSocket, sh: Arc<SharedEngine>) -> Result<(), String> {
+fn spawn_async_udp(
+    rt: &tokio::runtime::Runtime,
+    std_udp: UdpSocket,
+    sh: Arc<SharedEngine>,
+) -> Result<(), String> {
     let _g = rt.enter();
     let sock = Arc::new(tokio::net::UdpSocket::from_std(std_udp).map_err(|e| e.to_string())?);
     rt.spawn(async move {
-        let mut buf = [0u8; 2048];
+        let mut buf = [0u8; 4096];
         while !sh.stop.load(Ordering::Relaxed) {
-            let Ok((n, peer)) = sock.recv_from(&mut buf).await else { continue; };
+            let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
+                continue;
+            };
             let pkt = buf[..n].to_vec();
-            let has_proxy = sh.cfg.read().ok().is_some_and(|c| c.endpoints.iter().any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy));
-            let pid = if has_proxy { probe_sender(peer, false) } else { None };
+            let has_proxy = sh.cfg.read().ok().is_some_and(|c| {
+                c.endpoints
+                    .iter()
+                    .any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy)
+            });
+            let pid = if has_proxy {
+                probe_sender(peer, false)
+            } else {
+                None
+            };
             let (s_clone, sh_clone) = (sock.clone(), sh.clone());
-            tokio::spawn(async move { let r = resolve_async(sh_clone, pkt, pid).await; if !r.is_empty() { let _ = s_clone.send_to(&r, peer).await; } });
+            tokio::spawn(async move {
+                let r = resolve_with_limit(sh_clone, pkt, pid).await;
+                if !r.is_empty() {
+                    let _ = s_clone.send_to(&r, peer).await;
+                }
+            });
         }
     });
     Ok(())
 }
 
-fn spawn_async_tcp(rt: &tokio::runtime::Runtime, std_tcp: TcpListener, sh: Arc<SharedEngine>) -> Result<(), String> {
+fn spawn_async_tcp(
+    rt: &tokio::runtime::Runtime,
+    std_tcp: TcpListener,
+    sh: Arc<SharedEngine>,
+) -> Result<(), String> {
     let _g = rt.enter();
     let listener = tokio::net::TcpListener::from_std(std_tcp).map_err(|e| e.to_string())?;
     rt.spawn(async move {
         while !sh.stop.load(Ordering::Relaxed) {
-            let Ok((mut stream, peer)) = listener.accept().await else { continue; };
-            let has_proxy = sh.cfg.read().ok().is_some_and(|c| c.endpoints.iter().any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy));
-            let pid = if has_proxy { probe_sender(peer, true) } else { None };
+            let Ok((mut stream, peer)) = listener.accept().await else {
+                continue;
+            };
+            let has_proxy = sh.cfg.read().ok().is_some_and(|c| {
+                c.endpoints
+                    .iter()
+                    .any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy)
+            });
+            let pid = if has_proxy {
+                probe_sender(peer, true)
+            } else {
+                None
+            };
             let sh_clone = sh.clone();
             tokio::spawn(async move {
                 let mut lb = [0u8; 2];
-                if tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut lb)).await.is_err() { return; }
+                if tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut lb))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
                 let mut pkt = vec![0u8; u16::from_be_bytes(lb) as usize];
-                if tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut pkt)).await.is_err() { return; }
-                let resp = resolve_async(sh_clone, pkt, pid).await;
-                if let Ok(len) = u16::try_from(resp.len()) && !resp.is_empty() {
-                    let _ = tokio::time::timeout(Duration::from_secs(3), async { stream.write_all(&len.to_be_bytes()).await?; stream.write_all(&resp).await }).await;
+                if tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut pkt))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let resp = resolve_with_limit(sh_clone, pkt, pid).await;
+                if let Ok(len) = u16::try_from(resp.len())
+                    && !resp.is_empty()
+                {
+                    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                        stream.write_all(&len.to_be_bytes()).await?;
+                        stream.write_all(&resp).await
+                    })
+                    .await;
                 }
             });
         }
@@ -303,11 +762,19 @@ fn spawn_async_tcp(rt: &tokio::runtime::Runtime, std_tcp: TcpListener, sh: Arc<S
 
 fn bind_free_loopback(preferred: Ipv4Addr) -> Result<(Ipv4Addr, UdpSocket, TcpListener), String> {
     let mut cands = vec![preferred];
-    for last in 1..=20u8 { let ip = Ipv4Addr::new(127, 53, 53, last); if ip != preferred { cands.push(ip); } }
+    for last in 1..=20u8 {
+        let ip = Ipv4Addr::new(127, 53, 53, last);
+        if ip != preferred {
+            cands.push(ip);
+        }
+    }
     for ip in cands {
         let addr = SocketAddr::new(IpAddr::V4(ip), 53);
-        if let Ok(u) = UdpSocket::bind(addr) && let Ok(t) = TcpListener::bind(addr) {
-            let _ = u.set_nonblocking(true); let _ = t.set_nonblocking(true);
+        if let Ok(u) = UdpSocket::bind(addr)
+            && let Ok(t) = TcpListener::bind(addr)
+        {
+            let _ = u.set_nonblocking(true);
+            let _ = t.set_nonblocking(true);
             return Ok((ip, u, t));
         }
     }
@@ -315,34 +782,153 @@ fn bind_free_loopback(preferred: Ipv4Addr) -> Result<(Ipv4Addr, UdpSocket, TcpLi
 }
 
 impl LocalDnsServer {
-    pub fn start(preferred_ip: Ipv4Addr, cfg: EngineConfig) -> Result<Self, String> { Self::start_with_logger(preferred_ip, cfg, None) }
-    pub fn start_with_logger(preferred_ip: Ipv4Addr, cfg: EngineConfig, file_logger: Option<ServiceFileLogger>) -> Result<Self, String> {
+    pub fn start(preferred_ip: Ipv4Addr, cfg: EngineConfig) -> Result<Self, String> {
+        Self::start_with_logger(preferred_ip, cfg, None)
+    }
+
+    pub fn start_with_logger(
+        preferred_ip: Ipv4Addr,
+        cfg: EngineConfig,
+        file_logger: Option<ServiceFileLogger>,
+    ) -> Result<Self, String> {
         let (bound_ip, udp, tcp) = bind_free_loopback(preferred_ip)?;
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(64).enable_all().build().map_err(|e| e.to_string())?;
-        let shared = Arc::new(SharedEngine { cfg: RwLock::new(cfg), cache: Mutex::new(HashMap::new()), in_flight: Mutex::new(HashMap::new()), bypass_domains: Mutex::new(HashMap::new()), health: Mutex::new(HashMap::new()), proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())), ring_log: RingLog::default(), file_logger, stats: EngineStats::default(), stop: AtomicBool::new(false), sem: Arc::new(Semaphore::new(96)) });
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let shared = Arc::new(SharedEngine {
+            cfg: RwLock::new(cfg),
+            cache: DnsCache::default(),
+            flight: Arc::new(Singleflight::default()),
+            fastest_cache: Mutex::new(HashMap::new()),
+            bypass_domains: Mutex::new(HashMap::new()),
+            health: Mutex::new(HashMap::new()),
+            rr_cursor: AtomicUsize::new(0),
+            proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
+            ring_log: RingLog::default(),
+            file_logger,
+            stats: EngineStats::default(),
+            stop: AtomicBool::new(false),
+            sem: Arc::new(Semaphore::new(128)),
+            started_at: Instant::now(),
+        });
         spawn_async_udp(&rt, udp, shared.clone())?;
         spawn_async_tcp(&rt, tcp, shared.clone())?;
+
         let mut bound_ip6 = None;
         let addr6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 53);
-        if let Ok(u6) = UdpSocket::bind(addr6) && let Ok(t6) = TcpListener::bind(addr6) {
-            let _ = u6.set_nonblocking(true); let _ = t6.set_nonblocking(true);
-            if spawn_async_udp(&rt, u6, shared.clone()).is_ok() && spawn_async_tcp(&rt, t6, shared.clone()).is_ok() { bound_ip6 = Some(Ipv6Addr::LOCALHOST); }
+        if let Ok(u6) = UdpSocket::bind(addr6)
+            && let Ok(t6) = TcpListener::bind(addr6)
+        {
+            let _ = u6.set_nonblocking(true);
+            let _ = t6.set_nonblocking(true);
+            if spawn_async_udp(&rt, u6, shared.clone()).is_ok()
+                && spawn_async_tcp(&rt, t6, shared.clone()).is_ok()
+            {
+                bound_ip6 = Some(Ipv6Addr::LOCALHOST);
+            }
         }
-        Ok(Self { bound_ip, bound_ip6, shared, rt: Some(rt) })
+        Ok(Self {
+            bound_ip,
+            bound_ip6,
+            shared,
+            rt: Some(rt),
+        })
     }
+
     pub fn update_config(&self, cfg: EngineConfig) {
-        if let Ok(mut w) = self.shared.cfg.write() { *w = cfg; }
-        if let Ok(mut c) = self.shared.cache.lock() { c.clear(); }
-        if let Ok(mut bp) = self.shared.bypass_domains.lock() { bp.clear(); }
-        if let Ok(mut h) = self.shared.health.lock() { h.clear(); }
+        if let Ok(mut w) = self.shared.cfg.write() {
+            *w = cfg;
+        }
+        self.shared.cache.clear();
+        self.shared.flight.clear();
+        if let Ok(mut f) = self.shared.fastest_cache.lock() {
+            f.clear();
+        }
+        if let Ok(mut bp) = self.shared.bypass_domains.lock() {
+            bp.clear();
+        }
+        if let Ok(mut h) = self.shared.health.lock() {
+            h.clear();
+        }
     }
-    pub fn stats(&self) -> (u64, u64, u64) { (self.shared.stats.total_queries.load(Ordering::Relaxed), self.shared.stats.hosts_hits.load(Ordering::Relaxed), self.shared.stats.cache_hits.load(Ordering::Relaxed)) }
-    pub fn recent_logs(&self) -> Vec<DnsLogEntry> { self.shared.ring_log.snapshot() }
-    pub fn clear_logs(&self) { self.shared.ring_log.clear(); }
-    pub fn set_log_enabled(&self, on: bool) { self.shared.ring_log.set_enabled(on); }
-    pub fn is_log_enabled(&self) -> bool { self.shared.ring_log.is_enabled() }
+
+    pub fn stats(&self) -> (u64, u64, u64, u64) {
+        (
+            self.shared.stats.total_queries.load(Ordering::Relaxed),
+            self.shared.stats.hosts_hits.load(Ordering::Relaxed),
+            self.shared.stats.cache_hits.load(Ordering::Relaxed),
+            self.shared.stats.blocked_hits.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn uptime_secs(&self) -> u64 {
+        self.shared.started_at.elapsed().as_secs()
+    }
+
+    pub fn recent_logs(&self) -> Vec<DnsLogEntry> {
+        self.shared.ring_log.snapshot()
+    }
+
+    pub fn clear_logs(&self) {
+        self.shared.ring_log.clear();
+    }
+
+    pub fn set_log_enabled(&self, on: bool) {
+        self.shared.ring_log.set_enabled(on);
+    }
+
+    pub fn is_log_enabled(&self) -> bool {
+        self.shared.ring_log.is_enabled()
+    }
+
+    pub fn on_network_change(&self, cfg: EngineConfig) {
+        super::upstream::clear_upstream_pools();
+        self.update_config(cfg);
+    }
+
+    pub async fn lookup_domain_async(&self, domain: &str, qtype: u16) -> LookupOutcome {
+        let query = build_query(domain, qtype, 0x4E53);
+        let (resp, route, status, elapsed_ms) =
+            resolve_query_core(self.shared.clone(), &query, None, true).await;
+        LookupOutcome {
+            domain: domain.trim().to_ascii_lowercase(),
+            qtype: qtype_label(qtype),
+            route,
+            status,
+            elapsed_ms,
+            answers: extract_answer_strings(&resp),
+        }
+    }
+
+    pub fn lookup_domain_blocking(&self, domain: &str, qtype: u16) -> LookupOutcome {
+        if let Some(rt) = &self.rt {
+            return rt.block_on(self.lookup_domain_async(domain, qtype));
+        }
+        LookupOutcome {
+            domain: domain.trim().to_ascii_lowercase(),
+            qtype: qtype_label(qtype),
+            route: "ENGINE",
+            status: "ERR",
+            elapsed_ms: 0,
+            answers: vec!["Engine stopped".into()],
+        }
+    }
 }
 
 impl Drop for LocalDnsServer {
-    fn drop(&mut self) { self.shared.stop.store(true, Ordering::Relaxed); if let Some(rt) = self.rt.take() { rt.shutdown_timeout(Duration::from_millis(300)); } }
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(rt) = self.rt.take() {
+            // Never drop a Tokio Runtime directly inside another Tokio async context (would panic & poison locks)
+            if tokio::runtime::Handle::try_current().is_ok() {
+                std::thread::spawn(move || {
+                    rt.shutdown_timeout(Duration::from_millis(300));
+                });
+            } else {
+                rt.shutdown_timeout(Duration::from_millis(300));
+            }
+        }
+    }
 }

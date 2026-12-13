@@ -39,9 +39,21 @@ fn spawn_registry_watcher(tx: mpsc::Sender<()>) -> (usize, Option<std::thread::J
     };
     let stop_raw = stop_h.0 as usize;
     let handle = std::thread::spawn(move || {
-        let subkey: Vec<u16> = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces".encode_utf16().chain(Some(0)).collect();
+        let subkey: Vec<u16> = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         let mut hkey = HKEY::default();
-        if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(subkey.as_ptr()), Some(0), KEY_NOTIFY, &mut hkey) } != ERROR_SUCCESS {
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(subkey.as_ptr()),
+                Some(0),
+                KEY_NOTIFY,
+                &mut hkey,
+            )
+        } != ERROR_SUCCESS
+        {
             return;
         }
         let Ok(reg_ev) = (unsafe { CreateEventW(None, false, false, None) }) else {
@@ -50,7 +62,16 @@ fn spawn_registry_watcher(tx: mpsc::Sender<()>) -> (usize, Option<std::thread::J
         };
         let handles = [HANDLE(stop_raw as *mut c_void), reg_ev];
         loop {
-            if unsafe { RegNotifyChangeKeyValue(hkey, true, REG_NOTIFY_CHANGE_LAST_SET, Some(reg_ev), true) } != ERROR_SUCCESS {
+            if unsafe {
+                RegNotifyChangeKeyValue(
+                    hkey,
+                    true,
+                    REG_NOTIFY_CHANGE_LAST_SET,
+                    Some(reg_ev),
+                    true,
+                )
+            } != ERROR_SUCCESS
+            {
                 break;
             }
             if unsafe { WaitForMultipleObjects(&handles, false, INFINITE) } == WAIT_OBJECT_0 {
@@ -72,16 +93,30 @@ impl NetworkMonitor {
         let ctx_ptr = Arc::into_raw(Arc::new(tx));
         let mut iface_h = HANDLE::default();
 
-        let err1 = unsafe {
-            NotifyIpInterfaceChange(AF_UNSPEC, Some(on_iface_change), Some(ctx_ptr.cast()), false, &mut iface_h)
+        let err = unsafe {
+            NotifyIpInterfaceChange(
+                AF_UNSPEC,
+                Some(on_iface_change),
+                Some(ctx_ptr.cast()),
+                false,
+                &mut iface_h,
+            )
         };
-        if err1 != ERROR_SUCCESS {
+        if err != ERROR_SUCCESS {
             unsafe { drop(Arc::from_raw(ctx_ptr)) };
-            return Err(PlatformError::Win32 { context: "NotifyIpInterfaceChange", code: err1.0 });
+            return Err(PlatformError::Win32 {
+                context: "NotifyIpInterfaceChange",
+                code: err.0,
+            });
         }
 
         let (stop_event, reg_thread) = spawn_registry_watcher(reg_tx);
-        Ok(Self { iface_handle: iface_h.0 as usize, ctx_ptr: ctx_ptr as usize, stop_event, reg_thread })
+        Ok(Self {
+            iface_handle: iface_h.0 as usize,
+            ctx_ptr: ctx_ptr as usize,
+            stop_event,
+            reg_thread,
+        })
     }
 }
 

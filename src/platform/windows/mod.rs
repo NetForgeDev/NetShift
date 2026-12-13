@@ -1,6 +1,7 @@
 pub mod apply;
 pub mod extras;
 pub mod inspect;
+pub mod ipc;
 pub mod monitor;
 pub mod pid_probe;
 pub mod service;
@@ -20,22 +21,40 @@ impl NetworkBackend for WindowsBackend {
     }
 
     fn list_adapters(&self) -> Result<Vec<AdapterState>, PlatformError> {
-        Ok(inspect::list_adapters_with_luids()?.into_iter().map(|a| a.state).collect())
+        Ok(inspect::list_adapters_with_luids()?
+            .into_iter()
+            .map(|a| a.state)
+            .collect())
     }
 
     fn default_active_adapter(&self) -> Result<Option<String>, PlatformError> {
         inspect::default_active_adapter()
     }
 
-    fn apply_profile(&self, profile: &NetworkProfile, target_adapter: &str, skip_dns: bool) -> Result<(), PlatformError> {
+    fn apply_profile(
+        &self,
+        profile: &NetworkProfile,
+        target_adapter: &str,
+        skip_dns: bool,
+    ) -> Result<(), PlatformError> {
         apply::apply_profile(profile, target_adapter, skip_dns)
     }
 
-    fn apply_dns(&self, target_adapter: &str, dns4: DnsPair<Ipv4Addr>, dns6: DnsPair<Ipv6Addr>) -> Result<(), PlatformError> {
+    fn apply_dns(
+        &self,
+        target_adapter: &str,
+        dns4: DnsPair<Ipv4Addr>,
+        dns6: DnsPair<Ipv6Addr>,
+    ) -> Result<(), PlatformError> {
         apply::apply_dns(target_adapter, dns4, dns6)
     }
 
-    fn reset_adapter(&self, target_adapter: &str, reset_ip: bool, reset_dns: bool) -> Result<(), PlatformError> {
+    fn reset_adapter(
+        &self,
+        target_adapter: &str,
+        reset_ip: bool,
+        reset_dns: bool,
+    ) -> Result<(), PlatformError> {
         apply::reset_adapter(target_adapter, reset_ip, reset_dns)
     }
 
@@ -45,6 +64,10 @@ impl NetworkBackend for WindowsBackend {
 
     fn set_default_internet_metric(&self, adapter: Option<&str>) -> Result<(), PlatformError> {
         apply::set_default_internet_metric(adapter)
+    }
+
+    fn renew_dhcp_lease(&self, target_adapter: &str) -> Result<(), PlatformError> {
+        apply::renew_dhcp_lease(target_adapter)
     }
 
     fn flush_dns_cache(&self) -> Result<(), PlatformError> {

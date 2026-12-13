@@ -1,0 +1,54 @@
+export struct ProfileItem {
+    name: string,
+    summary: string,
+    adapter-tag: string,
+    mode-tag: string,
+    proto-tag: string,
+    strategy-tag: string,
+    trigger-tag: string,
+    latency-text: string,
+    latency-level: int,
+    is-active: bool,
+    pinned: bool,
+    uses-local: bool,
+}
+
+export struct DnsEndpointItem {
+    enabled: bool,
+    kind-tag: string,
+    target: string,
+    secondary: string,
+}
+
+export struct HostRuleItem {
+    pattern: string,
+    kind-tag: string,
+    summary: string,
+    note: string,
+    enabled: bool,
+}
+
+export struct RuleGroupItem {
+    name: string,
+    source-url: string,
+    rule-count: int,
+    last-updated: string,
+    enabled: bool,
+}
+
+export struct LogEntryItem {
+    time: string,
+    domain: string,
+    qtype: string,
+    route: string,
+    status: string,
+    elapsed-ms: int,
+    answer: string,
+}
+
+export struct CommandItem {
+    id: string,
+    title: string,
+    subtitle: string,
+    badge: string,
+}

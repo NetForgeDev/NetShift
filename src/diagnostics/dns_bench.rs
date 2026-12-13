@@ -1,69 +1,61 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use crate::domain::profile::{DnsEndpointKind, NetworkProfile};
+use tokio::net::TcpStream;
 
-#[derive(Debug, Clone, Copy)]
-pub enum BenchKind {
-    Dns(IpAddr),
+use crate::dns_engine::codec::{build_query, extract_answer_strings, rcode};
+use crate::dns_engine::server::query_endpoint_async;
+use crate::domain::profile::{DnsEndpoint, NetworkProfile};
+
+#[derive(Debug, Clone)]
+pub enum BenchTargetKind {
+    Endpoint(DnsEndpoint),
     Host(IpAddr),
 }
 
 #[derive(Debug, Clone)]
 pub struct ProfileBenchTarget {
     pub profile_name: String,
-    pub kind: BenchKind,
+    pub kind: BenchTargetKind,
 }
 
 pub fn target_for_profile(p: &NetworkProfile) -> Option<ProfileBenchTarget> {
-    let from_ep = p.enabled_dns().find_map(|ep| match ep.kind {
-        DnsEndpointKind::Plain => ep.target.trim().parse::<IpAddr>().ok().map(BenchKind::Dns),
-        DnsEndpointKind::DoH | DnsEndpointKind::DoT | DnsEndpointKind::DoQ => ep.secondary.trim().parse::<IpAddr>().ok().map(BenchKind::Dns),
-        DnsEndpointKind::Proxy => None,
-    });
-    let kind = from_ep
-        .or_else(|| p.ipv4.gateway.map(|ip| BenchKind::Host(IpAddr::V4(ip))))
-        .or_else(|| p.ipv6.gateway.map(|ip| BenchKind::Host(IpAddr::V6(ip))))
-        .or_else(|| p.ipv4.address.map(|ip| BenchKind::Host(IpAddr::V4(ip))))
-        .or_else(|| p.ipv6.address.map(|ip| BenchKind::Host(IpAddr::V6(ip))))?;
-    Some(ProfileBenchTarget { profile_name: p.name.clone(), kind })
-}
-
-fn build_dns_query(tx_id: u16) -> Vec<u8> {
-    let mut pkt = vec![(tx_id >> 8) as u8, tx_id as u8, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
-    for label in ["example", "com"] {
-        pkt.push(label.len() as u8);
-        pkt.extend_from_slice(label.as_bytes());
-    }
-    pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
-    pkt
-}
-
-pub fn ping_dns_server(server: IpAddr) -> Option<u32> {
-    let bind_addr: SocketAddr = match server {
-        IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
-        IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
-    };
-    let sock = UdpSocket::bind(bind_addr).ok()?;
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(900)));
-    sock.connect(SocketAddr::new(server, 53)).ok()?;
-    let tx_id = 0x4e53u16;
-    let mut buf = [0u8; 512];
-    let start = Instant::now();
-    sock.send(&build_dns_query(tx_id)).ok()?;
-    let n = sock.recv(&mut buf).ok()?;
-    (n >= 12 && buf[0] == (tx_id >> 8) as u8 && buf[1] == tx_id as u8)
-        .then(|| start.elapsed().as_millis().max(1) as u32)
+    let kind = p
+        .enabled_dns()
+        .next()
+        .cloned()
+        .map(BenchTargetKind::Endpoint)
+        .or_else(|| p.ipv4.gateway.map(|ip| BenchTargetKind::Host(IpAddr::V4(ip))))
+        .or_else(|| p.ipv6.gateway.map(|ip| BenchTargetKind::Host(IpAddr::V6(ip))))
+        .or_else(|| p.ipv4.address.map(|ip| BenchTargetKind::Host(IpAddr::V4(ip))))
+        .or_else(|| p.ipv6.address.map(|ip| BenchTargetKind::Host(IpAddr::V6(ip))))?;
+    Some(ProfileBenchTarget {
+        profile_name: p.name.clone(),
+        kind,
+    })
 }
 
 #[cfg(windows)]
 pub fn ping_icmp_v4(ip: Ipv4Addr) -> Option<u32> {
-    use windows::Win32::NetworkManagement::IpHelper::{ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho};
+    use windows::Win32::NetworkManagement::IpHelper::{
+        ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+    };
     let handle = unsafe { IcmpCreateFile() }.ok()?;
     let payload = b"NetShift";
     let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + payload.len() + 16];
     let dest = u32::from_ne_bytes(ip.octets());
-    let count = unsafe { IcmpSendEcho(handle, dest, payload.as_ptr().cast(), payload.len() as u16, None, reply.as_mut_ptr().cast(), reply.len() as u32, 900) };
+    let count = unsafe {
+        IcmpSendEcho(
+            handle,
+            dest,
+            payload.as_ptr().cast(),
+            payload.len() as u16,
+            None,
+            reply.as_mut_ptr().cast(),
+            reply.len() as u32,
+            900,
+        )
+    };
     let _ = unsafe { IcmpCloseHandle(handle) };
     if count == 0 {
         return None;
@@ -73,32 +65,87 @@ pub fn ping_icmp_v4(ip: Ipv4Addr) -> Option<u32> {
 }
 
 #[cfg(not(windows))]
-pub fn ping_icmp_v4(_ip: Ipv4Addr) -> Option<u32> { None }
+pub fn ping_icmp_v4(_ip: Ipv4Addr) -> Option<u32> {
+    None
+}
 
-fn probe_host(ip: IpAddr) -> Option<u32> {
-    if let IpAddr::V4(v4) = ip && let Some(ms) = ping_icmp_v4(v4) {
+async fn probe_host_async(ip: IpAddr) -> Option<u32> {
+    if let IpAddr::V4(v4) = ip
+        && let Some(ms) = ping_icmp_v4(v4)
+    {
         return Some(ms);
     }
     for port in [443u16, 80, 53] {
         let start = Instant::now();
-        if TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(600)).is_ok() {
+        if tokio::time::timeout(
+            Duration::from_millis(700),
+            TcpStream::connect(SocketAddr::new(ip, port)),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok())
+        {
             return Some(start.elapsed().as_millis().max(1) as u32);
         }
     }
     None
 }
 
+async fn bench_endpoint_async(ep: &DnsEndpoint) -> Option<u32> {
+    let query = build_query("example.com", 1, 0x4E53);
+    let start = Instant::now();
+    let resp = tokio::time::timeout(
+        Duration::from_millis(3200),
+        query_endpoint_async(ep, &query),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    (resp.len() >= 12 && matches!(rcode(&resp), 0 | 3))
+        .then(|| start.elapsed().as_millis().max(1) as u32)
+}
+
 pub fn benchmark_profiles_sync(targets: Vec<ProfileBenchTarget>) -> Vec<(String, Option<u32>)> {
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = targets.into_iter().map(|t| {
-            scope.spawn(move || {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return Vec::new();
+    };
+    rt.block_on(async move {
+        let mut handles = Vec::with_capacity(targets.len());
+        for t in targets {
+            handles.push(tokio::spawn(async move {
                 let ms = match t.kind {
-                    BenchKind::Dns(ip) => ping_dns_server(ip),
-                    BenchKind::Host(ip) => probe_host(ip),
+                    BenchTargetKind::Endpoint(ep) => bench_endpoint_async(&ep).await,
+                    BenchTargetKind::Host(ip) => probe_host_async(ip).await,
                 };
                 (t.profile_name, ms)
-            })
-        }).collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            }));
+        }
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            if let Ok(item) = h.await {
+                out.push(item);
+            }
+        }
+        out
+    })
+}
+
+pub fn direct_lookup_sync(
+    ep: &DnsEndpoint,
+    domain: &str,
+    qtype: u16,
+) -> Result<(u32, Vec<String>), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async move {
+        let query = build_query(domain, qtype, 0x4E53);
+        let start = Instant::now();
+        let resp = query_endpoint_async(ep, &query).await?;
+        let ms = start.elapsed().as_millis().max(1) as u32;
+        Ok((ms, extract_answer_strings(&resp)))
     })
 }

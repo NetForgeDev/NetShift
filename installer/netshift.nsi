@@ -1,85 +1,110 @@
 !include "MUI2.nsh"
+!include "x64.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.1.0"
+  !define VERSION "2.0.0"
 !endif
 
 Name "NetShift ${VERSION}"
 OutFile "..\NetShift-Setup.exe"
 InstallDir "$PROGRAMFILES64\NetShift"
-InstallDirRegKey HKLM "Software\NetForgeDev\NetShift" "InstallDir"
+InstallDirRegKey HKLM "Software\NetShift" "InstallDir"
 RequestExecutionLevel admin
+Unicode true
+SetCompressor /SOLID lzma
 
 !define MUI_ICON "..\assets\netshift.ico"
 !define MUI_UNICON "..\assets\netshift.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\NetShift.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch NetShift"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\LICENSE"
-!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_UNPAGE_FINISH
 
 !insertmacro MUI_LANGUAGE "English"
 
-Section "NetShift (Required)" SecCore
-  SectionIn RO
-  nsExec::ExecToStack 'sc query NetShiftDns'
-  Pop $0
-  nsExec::Exec 'sc stop NetShiftDns'
-  IfSilent 0 +2
-    Sleep 1000
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "NetShift"
+VIAddVersionKey "CompanyName" "NetForgeDev"
+VIAddVersionKey "FileDescription" "NetShift Installer"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 NetForgeDev (GPL-3.0)"
+
+Var ServiceWasRunning
+
+Section "Install"
   SetOutPath "$INSTDIR"
+
+  ; Stop existing Windows Service & any running NetShift GUI/Tray instances so upgrade never fails with file-lock error
+  StrCpy $ServiceWasRunning "0"
+  nsExec::ExecToStack 'sc.exe query NetShiftDns'
+  Pop $0
+  Pop $1
+  ${If} $0 == 0
+    nsExec::ExecToLog 'sc.exe stop NetShiftDns'
+    StrCpy $ServiceWasRunning "1"
+    Sleep 1200
+  ${EndIf}
+
+  nsExec::ExecToLog 'taskkill.exe /F /IM NetShift.exe'
+  Sleep 600
+
   File "..\target\release\NetShift.exe"
   File "..\LICENSE"
-  StrCmp $0 "0" 0 +2
-    nsExec::Exec 'sc start NetShiftDns'
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  File "..\README.md"
 
-  WriteRegStr HKLM "Software\NetForgeDev\NetShift" "InstallDir" "$INSTDIR"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "DisplayName" "NetShift"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "Publisher" "NetForgeDev"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "DisplayIcon" "$INSTDIR\NetShift.exe"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\NetShift"
   CreateShortcut "$SMPROGRAMS\NetShift\NetShift.lnk" "$INSTDIR\NetShift.exe"
-  CreateShortcut "$SMPROGRAMS\NetShift\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
-SectionEnd
-
-Section "Desktop Shortcut" SecDesktop
+  CreateShortcut "$SMPROGRAMS\NetShift\Uninstall NetShift.lnk" "$INSTDIR\Uninstall.exe"
   CreateShortcut "$DESKTOP\NetShift.lnk" "$INSTDIR\NetShift.exe"
-SectionEnd
 
-Section /o "Install & Start Local DNS Service" SecService
-  nsExec::Exec 'sc create NetShiftDns binPath= "\"$INSTDIR\NetShift.exe\" --service" start= auto DisplayName= "NetShift DNS Engine"'
-  nsExec::Exec 'sc start NetShiftDns'
+  WriteRegStr HKLM "Software\NetShift" "InstallDir" "$INSTDIR"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "DisplayName" "NetShift"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "Publisher" "NetForgeDev"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "DisplayIcon" "$INSTDIR\NetShift.exe"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "NoModify" 1
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift" "NoRepair" 1
+
+  ; If the service existed prior to upgrade, restart it with the new binary
+  ${If} $ServiceWasRunning == "1"
+    nsExec::ExecToLog 'sc.exe start NetShiftDns'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
-  nsExec::Exec 'sc stop NetShiftDns'
-  Sleep 500
-  nsExec::Exec 'sc delete NetShiftDns'
-  nsExec::Exec 'schtasks /Delete /TN NetShift /F'
-  Delete "$DESKTOP\NetShift.lnk"
-  Delete "$SMPROGRAMS\NetShift\NetShift.lnk"
-  Delete "$SMPROGRAMS\NetShift\Uninstall.lnk"
-  RMDir "$SMPROGRAMS\NetShift"
+  ; Cleanly stop & remove Windows Service (restores adapter DNS cleanly on ServiceControl::Stop)
+  nsExec::ExecToLog 'sc.exe stop NetShiftDns'
+  Sleep 1200
+  nsExec::ExecToLog 'sc.exe delete NetShiftDns'
+
+  ; Remove logon autostart scheduled task & stop any running GUI/Tray worker
+  nsExec::ExecToLog 'schtasks.exe /Delete /TN NetShift /F'
+  nsExec::ExecToLog 'taskkill.exe /F /IM NetShift.exe'
+  Sleep 600
+
   Delete "$INSTDIR\NetShift.exe"
   Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
-  DeleteRegKey HKLM "Software\NetForgeDev\NetShift"
+
+  Delete "$DESKTOP\NetShift.lnk"
+  Delete "$SMPROGRAMS\NetShift\NetShift.lnk"
+  Delete "$SMPROGRAMS\NetShift\Uninstall NetShift.lnk"
+  RMDir "$SMPROGRAMS\NetShift"
+
+  DeleteRegKey HKLM "Software\NetShift"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetShift"
 SectionEnd
-
-Function .onInstSuccess
-  IfSilent 0 +2
-    Exec '"$INSTDIR\NetShift.exe"'
-FunctionEnd

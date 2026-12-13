@@ -1,0 +1,31 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in NetShift
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: NetShift Version & Edition
+      placeholder: "e.g., v2.0.0 (Installed / Portable)"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows Version & Build
+      placeholder: "e.g., Windows 11 24H2 (Build 26100)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or CLI Output
+      description: Output of `NetShift.exe status` or contents of `service.log` (sanitize personal IPs if needed).
+      render: text

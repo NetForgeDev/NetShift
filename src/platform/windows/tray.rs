@@ -1,55 +1,131 @@
-use iced::futures::channel::mpsc;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayCommand {
-    ShowWindow,
-    ResetActive,
-    Quit,
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, MSG, PostQuitMessage, PostThreadMessageW, TranslateMessage,
+    WM_QUIT,
+};
+
+static TRAY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+
+pub fn wake_and_quit_tray() {
+    let tid = TRAY_THREAD_ID.load(Ordering::Relaxed);
+    if tid != 0 {
+        let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+    }
 }
+
+use super::{extras, ipc};
+use crate::storage::{default_config_path, load_store};
 
 fn make_icon() -> Option<Icon> {
     let rgba = crate::ui::icon::render_rgba(16);
     Icon::from_rgba(rgba, 16, 16).ok()
 }
 
-pub fn spawn_tray_thread(tx: mpsc::Sender<TrayCommand>) {
-    std::thread::spawn(move || {
-        let menu = Menu::new();
-        let show = MenuItem::with_id("show", "Show NetShift", true, None);
-        let reset = MenuItem::with_id("reset", "Reset Active to DHCP", true, None);
-        let quit = MenuItem::with_id("quit", "Exit NetShift", true, None);
-        let _ = menu.append_items(&[&show, &reset, &quit]);
+pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
+    TRAY_THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    let store = load_store(&default_config_path()).unwrap_or_default();
+    let active_name = store.active_local_profile.clone().unwrap_or_default();
 
-        let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("NetShift — Local DNS Active");
-        if let Some(icon) = make_icon() { builder = builder.with_icon(icon); }
-        let Ok(_tray) = builder.build() else { return; };
+    let menu = Menu::new();
+    let open = MenuItem::with_id("open", "Open NetShift", true, None);
+    let _ = menu.append(&open);
+    let _ = menu.append(&PredefinedMenuItem::separator());
 
-        let tx_menu = tx.clone();
-        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-            let cmd = match ev.id.0.as_str() {
-                "show" => Some(TrayCommand::ShowWindow),
-                "reset" => Some(TrayCommand::ResetActive),
-                "quit" => Some(TrayCommand::Quit),
-                _ => None,
-            };
-            if let Some(c) = cmd { let _ = tx_menu.clone().try_send(c); }
-        }));
+    let switch_sub = Submenu::new("Quick Switch Profile", true);
+    let mut profile_ids: Vec<(String, String)> = Vec::new();
+    for (idx, prof) in store.profiles.iter().enumerate() {
+        let id = format!("prof:{idx}");
+        let is_active = prof.name == active_name;
+        let item = CheckMenuItem::with_id(&id, &prof.name, true, is_active, None);
+        let _ = switch_sub.append(&item);
+        profile_ids.push((id, prof.name.clone()));
+    }
+    if !profile_ids.is_empty() {
+        let _ = menu.append(&switch_sub);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+    }
 
-        TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
-                let _ = tx.clone().try_send(TrayCommand::ShowWindow);
+    let flush = MenuItem::with_id("flush", "Flush DNS Cache", true, None);
+    let reset = MenuItem::with_id("reset", "Reset Active to DHCP", true, None);
+    let quit = MenuItem::with_id("quit", "Exit NetShift", true, None);
+    let _ = menu.append_items(&[&flush, &reset, &PredefinedMenuItem::separator(), &quit]);
+
+    let tooltip = if active_name.is_empty() {
+        "NetShift — Local DNS Engine Active".to_string()
+    } else {
+        format!("NetShift — {active_name}")
+    };
+    let mut builder = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip(tooltip);
+    if let Some(icon) = make_icon() {
+        builder = builder.with_icon(icon);
+    }
+    let Ok(_tray) = builder.build() else {
+        return;
+    };
+
+    let stop_menu = stop.clone();
+    MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+        let id = ev.id.0.as_str();
+        match id {
+            "open" => {
+                let _ = extras::spawn_self(&[]);
             }
-        }));
-
-        let mut msg = MSG::default();
-        unsafe {
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+            "flush" => {
+                let _ = ipc::send_request(&ipc::IpcRequest::FlushDns);
+            }
+            "reset" => {
+                let cfg = load_store(&default_config_path()).unwrap_or_default();
+                if let Some(adp) = cfg
+                    .active_local_adapter
+                    .or_else(|| super::inspect::default_active_adapter().ok().flatten())
+                {
+                    let _ = ipc::send_request(&ipc::IpcRequest::ResetAdapter {
+                        adapter: adp,
+                        reset_ip: true,
+                        reset_dns: true,
+                    });
+                }
+            }
+            "quit" => {
+                stop_menu.store(true, Ordering::Relaxed);
+                let _ = ipc::send_request(&ipc::IpcRequest::Shutdown);
+                unsafe { PostQuitMessage(0) };
+            }
+            other => {
+                if let Some((_, name)) = profile_ids.iter().find(|(k, _)| k == other) {
+                    let _ = ipc::send_request(&ipc::IpcRequest::ApplyProfile {
+                        name: name.clone(),
+                    });
+                }
             }
         }
-    });
+    }));
+
+    TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = ev
+        {
+            let _ = extras::spawn_self(&[]);
+        }
+    }));
+
+    let mut msg = MSG::default();
+    unsafe {
+        while !stop.load(Ordering::Relaxed) && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    TRAY_THREAD_ID.store(0, Ordering::Relaxed);
 }

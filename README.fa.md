@@ -6,30 +6,71 @@
 
 [English](README.md) | **فارسی**
 
-مدیریت سریع، سبک و بومی پروفایل‌های شبکه، DNS رمزنگاری‌شده، Split-DNS و اولویت اینترنت در ویندوز با Rust (`iced` + Win32 API).
+**مدیریت سریع، فوق‌العاده سبک و بومی پروفایل‌های شبکه، DNS رمزنگاری‌شده، Split-DNS و اولویت اینترنت در ویندوز.**  
+ساخته‌شده با **Rust**، **Slint (سبک Fluent Design 2)** و **Win32 API بومی** — بدون هیچ پیش‌نیاز خارجی و با مصرف ~۴ مگابایت رم در پس‌زمینه.
 
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%202004%2B%20%7C%2011-0078D6.svg)](#-پیشنیازها-و-ساخت)
+[![Release](https://img.shields.io/github/v/release/NetForgeDev/NetShift?style=flat-square&color=3b82f6)](https://github.com/NetForgeDev/NetShift/releases)
+[![Downloads](https://img.shields.io/github/downloads/NetForgeDev/NetShift/total?style=flat-square&color=10b981)](https://github.com/NetForgeDev/NetShift/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%202004%2B%20%7C%2011%20(x64)-0078d4?style=flat-square)](#-نصب-و-اجرا)
 
-![NetShift Screenshot](assets/screenshot.png)
+<br />
+
+![تصویر محیط NetShift](assets/screenshot.png)
 
 </div>
 
+---
+
+## 🎯 چرا NetShift؟
+
+بیشتر ابزارهای دسکتاپ شبکه یا وابسته به موتورهای سنگین (مثل Electron، WebView2 یا .NET) هستند یا از اسکریپت‌های کند و وابسته به زبان ویندوز (PowerShell) استفاده می‌کنند. **NetShift** به صورت یک فایل اجرایی مستقل و بومی با معماری تفکیک‌شده طراحی شده است:
+
+| معیار | NetShift | ابزارهای مبتنی بر Electron / WebView2 |
+| :--- | :---: | :---: |
+| **پیش‌نیاز خارجی روی ویندوز** | **هیچ‌چیز** (بدون .NET / WebView2 / Python) | نیازمند WebView2 یا Chromium |
+| **مصرف رم در پس‌زمینه (Tray / Service)** | **~۴ تا ۶ مگابایت** *(خروج کامل GUI هنگام بستن پنجره)* | ۱۲۰ تا ۳۰۰+ مگابایت |
+| **مصرف CPU در حالت بیکار** | **~۰.۰٪** *(رویدادمحور و تمام-Async)* | ۱ تا ۳٪ |
+| **خواندن و اعمال تنظیمات شبکه** | **آنی** *(Win32 `iphlpapi` و Registry)* | کند و وابسته به شل |
+| **پروتکل‌های DNS** | **Plain, DoH, DoT, DoQ, SOCKS5/HTTP Proxy** | اغلب محدود به Plain یا DoH |
+
+---
+
 ## ✨ امکانات کلیدی
 
-- **هسته بومی Win32:** خواندن و تنظیم اطلاعات کارت شبکه بدون PowerShell و مستقل از زبان ویندوز.
-- **زنجیره نامحدود Failover برای DNS:** افزودن نامحدود **Plain IP (v4/v6)**، **DoH**، **DoT**، **DoQ** و **SOCKS5 / HTTP Proxy** با جابه‌جایی Drag-and-Drop، ویرایش، مدار شکن خودکار و تغییر خودکار به سرور بعدی در صورت خطا.
-- **تشخیص هوشمند سیستم‌عامل:** استفاده از **DoH بومی ویندوز ۱۱** در صورت پشتیبانی (بدون نیاز به اجرا در پس‌زمینه) یا **موتور DNS محلی (`127.53.53.1:53`)** روی ویندوز ۱۰ و پروتکل‌های پیشرفته.
-- **قوانین داخلی Hosts و Split-DNS:** نگاشت دامنه یا ساب‌دامنه‌ها به یک/چند IP، DNS اختصاصی، پروکسی یا `Bypass` همراه با **ویرایشگر گروهی (Bulk Edit)** و تست زنده.
-- **پایداری و فیلتر آی‌پی:** استخر اتصال پایدار SOCKS5، محافظ هوشمند حلقه با تشخیص PID، لیست **Poison / Filter IPs** (تک IP و CIDR)، انتخاب سریع‌ترین IP و رد کردن هوشمند IPv6 در نبود اینترنت IPv6.
-- **سرویس پس‌زمینه یا Tray هوشمند:** انتقال بی‌وقفه بین برنامه و سرویس `NetShiftDns` بدون قطع پروفایل، قفل تک‌نمونه، پاک‌سازی خودکار در خروج/خاموشی ویندوز، لاگ زنده با فیلتر و نسخه نصبی/پرتابل.
+- **هسته بومی Win32 و داشبورد کامل شبکه:** نمایش لحظه‌ای IPv4/IPv6، Gateway، DNS، سرعت لینک، MAC کارت شبکه، **MAC آدرس Gateway (از ARP)**، تعیین کارت پیش‌فرض اینترنت (`Metric = 1`) و تجدید DHCP (`Renew DHCP`).
+- **موتور DNS تمام-Async با Connection Pooling واقعی:**
+  - زنجیره نامحدود **Plain IP**، **DoH**، **DoT (TLS 1.3)**، **DoQ (QUIC روی IPv4/IPv6)** و **SOCKS5 / HTTP Proxy**.
+  - ۳ استراتژی مسیریابی: **Ordered Failover** (با Circuit Breaker خودکار)، **Parallel Fastest Race** (مسابقه همزمان ۲ سرور برتر) و **Round-Robin**.
+  - کش هوشمند **LRU TTL** + **Singleflight** (تجمیع کوئری‌های همزمان تکراری)، Fallback خودکار UDP→TCP، محافظت در برابر **Poison / Filter IP** (IPv4 و IPv6) و جابه‌جایی هوشمند سریع‌ترین IP به جایگاه اول.
+- **قوانین Hosts، Split-DNS و لیست‌های مسدودسازی (Blocklists):**
+  - پشتیبانی از ۵ اکشن: `Static IP`، `Block` (`0.0.0.0`/`::`/`NXDOMAIN`)، `Custom DNS`، `Proxy` و `Bypass` با تطبیق دقیق (`*.`، `**.` و `~keyword`).
+  - **بخش اختصاصی Adblock & Blocklists (موتور `O(1)` در حافظه):** افزودن لیست‌های آماده جهانی (OISD، StevenBlack، AdGuard، HaGeZi) یا لینک/فایل دلخواه با پشتیبانی از فرمت‌های `/etc/hosts`، Adblock (`||domain^` و استثنای `@@||`)، Wildcard، `dnsmasq` و `RPZ` — بدون هیچ‌گونه دستکاری فایل `hosts` ویندوز.
+- **تغییر خودکار هوشمند (Auto-Switch):** سوییچ خودکار پروفایل بر اساس **Wi-Fi SSID**، **اتصال آداپتور** یا **Gateway MAC Address** (کارآمد حتی روی کابل LAN).
+- **معماری فوق‌سبک پس‌زمینه با Named Pipe IPC:** با بستن پنجره، کل حافظه رابط کاربری آزاد می‌شود و فقط **Tray Worker (~۴ مگابایت رم با منوی سوییچ سریع)** یا **Windows Service (`NetShiftDns`)** در پس‌زمینه فعال می‌ماند و هنگام باز کردن مجدد برنامه، آمار زنده و **DNS Inspector** (همراه با افزودن قانون `Block` / `Bypass` با ۱ کلیک و ابزار داخلی `Lookup`) بلافاصله در دسترس است.
+- **رابط کاربری مدرن و ابزارهای حرفه‌ای:** طراحی Fluent Design 2 با ۴ تم (`Fluent Dark`، `Fluent Light`، `Midnight`، `Nord`)، **Command Palette (`Ctrl+K`)**، بنچمارک واقعی پروتکل‌ها (DoH/DoT/DoQ/Proxy)، بازیابی ایمن `Emergency Snapshot`، و آپدیتر خودکار با **تایید هش SHA-256**.
 
-## 💻 پیش‌نیازها و ساخت
+---
 
-- **ویندوز ۱۰ (بیلد 19041 به بالا، ۶۴ بیتی)** یا **ویندوز ۱۱** — بدون نیاز به هیچ پیش‌نیاز اضافی.
+## 📦 نصب و اجرا
+
+- **نسخه نصبی (پیشنهادی):** فایل `NetShift-Setup.exe` را از [بخش Releases](https://github.com/NetForgeDev/NetShift/releases/latest) دانلود و نصب کنید.
+- **نسخه پرتابل:** فایل `NetShift-Portable.zip` را استخراج و `NetShift.exe` را اجرا کنید.
+- **پیش‌نیاز سیستم:** ویندوز ۱۰ (بیلد 19041 به بالا، ۶۴ بیتی) یا ویندوز ۱۱ — بدون نیاز به هیچ نرم‌افزار جانبی.
+
+<div dir="ltr">
+
+```powershell
+# Build from source (Rust 1.88+)
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+```
+
+</div>
 
 ## 📄 لایسنس
 
-این پروژه تحت لایسنس **GNU General Public License v3.0 (GPL-3.0)** منتشر شده است.
+این پروژه تحت لایسنس **GNU General Public License v3.0 (`GPL-3.0-only`)** منتشر شده است.
 
 </div>

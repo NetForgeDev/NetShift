@@ -1,27 +1,31 @@
 # NetShift — Agent Instructions
 
-Native Windows network profile, encrypted DNS, Split-DNS, and routing manager written in Rust (`edition = "2024"`).
+Native, ultra-lightweight Windows network profile, encrypted DNS, Split-DNS, and routing manager written in Rust (`edition = "2024"`, MSRV `1.88`).
 
 ## Build, Lint & Test Commands
 - Run all unit/integration tests: `cargo test`
 - Type-check without linking: `cargo check --all-targets`
-- Lint strictly (must pass before finishing any phase): `cargo clippy --all-targets -- -D warnings`
+- Lint strictly (must pass before finishing any change): `cargo clippy --all-targets -- -D warnings`
 - Format check: `cargo fmt --check`
 - Build optimized standalone binary: `cargo build --release`
 
 ## Architecture & Strict Layer Boundaries
-- `src/domain/`: Pure Rust business logic (`NetworkProfile`, `DnsEndpoint`, ordered failover chain, `HostRule` wildcard matching, CIDR math, active-profile matching, `GLOBAL_DNS_PRESETS`). **FORBIDDEN:** Never import `windows`, `iced`, `std::fs`, or OS-specific APIs here. Keep defaults strictly global (no region-specific presets).
-- `src/storage.rs`: Atomic JSON persistence (`%ProgramData%\NetShift\config.json` shared with Windows Service, or portable `netshift.json` via `.portable` marker) and `migrate_legacy_json` for backward compatibility.
-- `src/dns_engine/`: Async 2-thread Tokio DNS server (`127.53.53.x:53` / `[::1]:53`), circuit breaker, TTL cache (caches only `NOERROR`/`NXDOMAIN`, skips `SERVFAIL`), poison-IP detection, fastest-IP optimizer, IPv6 auto-guard (`has_ipv6`), persistent `socks5h://`/TCP proxy pool (`proxy.rs`), DoH/DoT/DoQ (`upstream.rs`), and in-memory `RingLog` + rate-limited `ServiceFileLogger` (`log.rs`).
-- `src/platform/windows/`: Win32 APIs (`iphlpapi`, `NotifyIpInterfaceChange`, `RegNotifyChangeKeyValue`, `DnsFlushResolverCache`, `IcmpSendEcho`, WLAN, `supports_native_doh`, `pid_probe.rs` for proxy PID loop guard, `service.rs` using `windows-service` `ServiceManager`, `tray.rs`). Isolate every `unsafe` block inside small, safe wrappers.
-- `src/diagnostics/`: Multi-threaded `std::net` DNS/ICMP latency benchmarker (`dns_bench.rs`).
-- `src/updater.rs`: GitHub Releases (`NetForgeDev/NetShift`) semver check and edition-aware updater (`NetShift-Setup.exe /S` for installed, atomic `.exe.new`/`.exe.old` for portable).
-- `src/ui/` & `src/app*.rs`: `iced 0.14` (`tiny-skia` + `thread-pool`) Elm views, 4 themes, `AtomicU32` lock-free cursor tracking, drag-and-drop DNS list, right-click menu, and `text_editor`-backed live log.
-- `installer/netshift.nsi` & `.github/workflows/release.yml`: NSIS installer + Portable ZIP + `SHA256SUMS.txt` CI/CD.
+- `src/domain/`: Pure Rust business logic (`NetworkProfile`, `UpstreamStrategy`, `DnsEndpoint`, `HostRule` with `Block` & `~keyword`, `RuleGroup`, CIDR & MAC helpers, `AutoTrigger` including `OnGatewayMac`, `GLOBAL_DNS_PRESETS`). **FORBIDDEN:** Never import `windows`, `slint`, `tokio`, `std::fs`, or OS-specific APIs here. Keep presets strictly global.
+- `src/storage.rs`: Windows-safe atomic JSON persistence (`MoveFileExW` replacement) at `%ProgramData%\NetShift\config.json` (or portable `netshift.json` via `.portable` marker), separate `blocklists/<id>.txt` domain cache files (keeping `config.json` tiny), backward-compatible `migrate_legacy_json` from v1.x configs, and `EmergencySnapshot` recovery persistence.
+- `src/dns_engine/`: Pure-async Tokio DNS server (`127.53.53.x:53` & `[::1]:53`) with zero `spawn_blocking` on hot paths:
+  - `codec.rs`: Packet builder/parser, `TC` truncation detection, clean `reorder_a_records_in_place` (swaps best IP to index 0 without duplicating records), `Block` responder, IPv4/IPv6 CIDR poison filter.
+  - `cache.rs`: Bounded LRU TTL cache + `Singleflight` request coalescing (keyed with `skip_proxy` to prevent loop-guard deadlocks).
+  - `upstream.rs` & `proxy.rs`: Pure-async pooled DoH (HTTP/1.1 Keep-Alive over `tokio-rustls`), pooled DoT, persistent-connection DoQ (IPv4 & IPv6), async SOCKS5/HTTP CONNECT tunnel pool, and UDP with automatic TCP fallback.
+  - `server.rs`: Supports `Failover` (circuit breaker), `Parallel` (races top 2 healthy endpoints), `LoadBalance` (round-robin), `O(1)` `HashSet` blocklist matching (overridden by custom `Bypass`/Hosts rules), `on_network_change()` (flushes stale TLS/QUIC/SOCKS5 pools + circuit breakers on reconnect/sleep/adapter switch), and safe `Drop` (never drops a Tokio runtime inside an async context).
+- `src/platform/windows/`: Win32 APIs (`iphlpapi`, `GetIpNetTable` ARP gateway MAC, `IpReleaseAddress`/`IpRenewAddress`, `NotifyIpInterfaceChange`, `RegNotifyChangeKeyValue`, `DnsFlushResolverCache`, `IcmpSendEcho`, WLAN, IPv4+IPv6 `pid_probe.rs`, `ipc.rs` Named Pipe `\\.\pipe\NetShift.Engine.v2` with `HandoffStop` for zero-drop Tray↔Service switching, `tray.rs` with `wake_and_quit_tray()`, `extras.rs` with `apply_window_icon` via `WM_SETICON`, `service.rs` `NetShiftDns`). Isolate every `unsafe` block inside small, safe wrappers.
+- `src/engine_host.rs`: Shared headless daemon host used by both `--service` and `--tray-worker` (~4–6 MB RAM). Runs DNS server, 1-worker multi-thread IPC runtime (`spawn_blocking` for state mutations), background `NetworkMonitor` Auto-Switch & adapter migration cleanup, auto-exits `--tray-worker` cleanly whenever switching back to Plain/Native DoH or DHCP, and restores `EmergencySnapshot` on shutdown.
+- `src/diagnostics/dns_bench.rs`: Concurrent protocol-aware async benchmarker (tests real DoH/DoT/DoQ/Proxy/UDP/ICMP RTT) and direct DNS lookup helper.
+- `src/updater.rs`: GitHub Releases (`NetForgeDev/NetShift`) semver checker + **SHA-256 verification** against `SHA256SUMS.txt` + edition-aware install (`NetShift-Setup.exe /S` for installed, `tar.exe` extraction from `NetShift-Portable.zip` + atomic swap for portable).
+- `ui/*.slint` & `src/ui/`: **Slint 1.14** (`fluent` style, `renderer-software` for minimal RAM & binary size) implementing a Fluent Design 2 + Linear UI with 4 themes, vector SVG icons, Overview, Profiles with Slide-Over Drawer + Drag-and-Drop DNS chain + inline learned suggestions (`suggestions.rs`), Split-DNS & Hosts, dedicated **Adblock & Lists** (`ui/blocklists.slint`), pixel-aligned **DNS Inspector** with 1-click Block/Bypass, Settings, and `Ctrl+K` Command Palette. `state.rs` provides `sync_live_telemetry` (dirty-checked so idle GUI uses ~0% CPU).
+- `src/main.rs`: Single-instance GUI, `--autostart`, `--tray-worker`, `--service`, and full IPC-aware CLI (`status [--json]`, `switch`/`apply`, `reset`, `lookup`, `flush-dns`).
 
-## Critical Engineering & Gotchas (Do Not Regress)
-- **No shell-outs or locale-fragile parsing:** Never call `powershell.exe`, `sc.exe`, or parse localized `netsh` text output; use `windows` / `windows-service` crates (`netsh` is only used for non-localized IPv4/IPv6 address and `dns add encryption` commands).
-- **UAC & Single Instance:** `build.rs` embeds `AsInvoker` in `debug` (`cargo test` runs without UAC error 740) and `RequireAdministrator` in `release`. `main.rs` uses `CreateMutexW` (`Local\NetShift_SingleInstance_v1`) to keep GUI single-instance.
-- **`iced 0.14` invariants:** Call `.exit_on_close_request(false)` **after** `.window(...)` (since `.window(...)` overwrites `Settings`); always keep `Stack::with_children` as root in `view()` so overlays never unmount `text_input` focus; never emit `Message` on `CursorMoved` (use `CURSOR_XY` atomics) to keep scrolling lag-free.
-- **Serde safety:** Never put two `#[serde(alias)]` attributes targeting the same renamed field; handle multi-key migration inside `migrate_legacy_json`.
-- **Keep this file current:** Update `AGENTS.md` whenever modules, build commands, or architectural rules change.
+## Critical Engineering Invariants (Do Not Regress)
+- **Zero external runtimes:** Never introduce WebView2, .NET, PowerShell shell-outs, or `sc.exe`.
+- **Decoupled GUI / Low RAM:** Never keep the Slint GUI alive in the background when closed; background DNS runs exclusively in `--tray-worker` or `--service`, communicating over Named Pipe IPC.
+- **UAC & Single Instance:** `build.rs` embeds `asInvoker` in `debug` (so `cargo test` runs without UAC error 740) and `requireAdministrator` in `release`.
+- **Keep `AGENTS.md` current:** Update this file whenever modules, build commands, or invariants change.

@@ -2,72 +2,203 @@ use std::net::SocketAddr;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCPTABLE_OWNER_PID, MIB_UDPTABLE_OWNER_PID,
-    TCP_TABLE_OWNER_PID_ALL, TCP_TABLE_OWNER_PID_LISTENER, UDP_TABLE_OWNER_PID,
+    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+    MIB_UDP6TABLE_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_CLASS, TCP_TABLE_OWNER_PID_ALL,
+    TCP_TABLE_OWNER_PID_LISTENER, UDP_TABLE_OWNER_PID,
 };
-use windows::Win32::Networking::WinSock::AF_INET;
+use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::core::PWSTR;
 
-fn query_tcp_table(class: windows::Win32::NetworkManagement::IpHelper::TCP_TABLE_CLASS) -> Vec<u8> {
+fn query_tcp_table(family: u32, class: TCP_TABLE_CLASS) -> Vec<u8> {
     let mut size = 8192u32;
     let mut buf = vec![0u8; size as usize];
-    let mut ret = unsafe { GetExtendedTcpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, class, 0) };
+    let mut ret = unsafe {
+        GetExtendedTcpTable(
+            Some(buf.as_mut_ptr().cast()),
+            &mut size,
+            false,
+            family,
+            class,
+            0,
+        )
+    };
     if ret == ERROR_INSUFFICIENT_BUFFER.0 {
         buf.resize(size as usize, 0);
-        ret = unsafe { GetExtendedTcpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, class, 0) };
+        ret = unsafe {
+            GetExtendedTcpTable(
+                Some(buf.as_mut_ptr().cast()),
+                &mut size,
+                false,
+                family,
+                class,
+                0,
+            )
+        };
+    }
+    if ret == NO_ERROR.0 { buf } else { Vec::new() }
+}
+
+fn query_udp_table(family: u32) -> Vec<u8> {
+    let mut size = 8192u32;
+    let mut buf = vec![0u8; size as usize];
+    let mut ret = unsafe {
+        GetExtendedUdpTable(
+            Some(buf.as_mut_ptr().cast()),
+            &mut size,
+            false,
+            family,
+            UDP_TABLE_OWNER_PID,
+            0,
+        )
+    };
+    if ret == ERROR_INSUFFICIENT_BUFFER.0 {
+        buf.resize(size as usize, 0);
+        ret = unsafe {
+            GetExtendedUdpTable(
+                Some(buf.as_mut_ptr().cast()),
+                &mut size,
+                false,
+                family,
+                UDP_TABLE_OWNER_PID,
+                0,
+            )
+        };
     }
     if ret == NO_ERROR.0 { buf } else { Vec::new() }
 }
 
 pub fn find_tcp_listener_pids(port: u16) -> Vec<u32> {
-    let buf = query_tcp_table(TCP_TABLE_OWNER_PID_LISTENER);
-    if buf.is_empty() { return Vec::new(); }
-    let tbl = unsafe { &*buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
-    let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
-    rows.iter().filter(|r| u16::from_be(r.dwLocalPort as u16) == port).map(|r| r.dwOwningPid).collect()
+    let mut pids = Vec::new();
+
+    let buf4 = query_tcp_table(AF_INET.0 as u32, TCP_TABLE_OWNER_PID_LISTENER);
+    if !buf4.is_empty() {
+        let tbl = unsafe { &*buf4.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
+        let rows =
+            unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+        for r in rows {
+            if u16::from_be(r.dwLocalPort as u16) == port && !pids.contains(&r.dwOwningPid) {
+                pids.push(r.dwOwningPid);
+            }
+        }
+    }
+
+    let buf6 = query_tcp_table(AF_INET6.0 as u32, TCP_TABLE_OWNER_PID_LISTENER);
+    if !buf6.is_empty() {
+        let tbl = unsafe { &*buf6.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>() };
+        let rows =
+            unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+        for r in rows {
+            if u16::from_be(r.dwLocalPort as u16) == port && !pids.contains(&r.dwOwningPid) {
+                pids.push(r.dwOwningPid);
+            }
+        }
+    }
+    pids
 }
 
 pub fn sender_pid_for_peer(peer: SocketAddr, is_tcp: bool) -> Option<u32> {
-    if !peer.is_ipv4() { return None; }
     let port = peer.port();
-    if !is_tcp {
-        let mut size = 8192u32;
-        let mut buf = vec![0u8; size as usize];
-        let mut ret = unsafe { GetExtendedUdpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0) };
-        if ret == ERROR_INSUFFICIENT_BUFFER.0 {
-            buf.resize(size as usize, 0);
-            ret = unsafe { GetExtendedUdpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0) };
-        }
-        if ret == NO_ERROR.0 {
+    if peer.is_ipv4() {
+        if !is_tcp {
+            let buf = query_udp_table(AF_INET.0 as u32);
+            if buf.is_empty() {
+                return None;
+            }
             let tbl = unsafe { &*buf.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>() };
-            let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
-            return rows.iter().find(|r| u16::from_be(r.dwLocalPort as u16) == port).map(|r| r.dwOwningPid);
+            let rows = unsafe {
+                std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize)
+            };
+            return rows
+                .iter()
+                .find(|r| u16::from_be(r.dwLocalPort as u16) == port)
+                .map(|r| r.dwOwningPid);
         }
+        let buf = query_tcp_table(AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL);
+        if buf.is_empty() {
+            return None;
+        }
+        let tbl = unsafe { &*buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
+        let rows =
+            unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+        return rows
+            .iter()
+            .find(|r| {
+                u16::from_be(r.dwLocalPort as u16) == port
+                    && u16::from_be(r.dwRemotePort as u16) == 53
+            })
+            .map(|r| r.dwOwningPid);
+    }
+
+    if !is_tcp {
+        let buf = query_udp_table(AF_INET6.0 as u32);
+        if buf.is_empty() {
+            return None;
+        }
+        let tbl = unsafe { &*buf.as_ptr().cast::<MIB_UDP6TABLE_OWNER_PID>() };
+        let rows =
+            unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+        return rows
+            .iter()
+            .find(|r| u16::from_be(r.dwLocalPort as u16) == port)
+            .map(|r| r.dwOwningPid);
+    }
+    let buf = query_tcp_table(AF_INET6.0 as u32, TCP_TABLE_OWNER_PID_ALL);
+    if buf.is_empty() {
         return None;
     }
-    let tbuf = query_tcp_table(TCP_TABLE_OWNER_PID_ALL);
-    if tbuf.is_empty() { return None; }
-    let tbl = unsafe { &*tbuf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
+    let tbl = unsafe { &*buf.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>() };
     let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
-    rows.iter().find(|r| u16::from_be(r.dwLocalPort as u16) == port && u16::from_be(r.dwRemotePort as u16) == 53).map(|r| r.dwOwningPid)
+    rows.iter()
+        .find(|r| {
+            u16::from_be(r.dwLocalPort as u16) == port && u16::from_be(r.dwRemotePort as u16) == 53
+        })
+        .map(|r| r.dwOwningPid)
 }
 
 pub fn process_name_for_pid(pid: u32) -> Option<String> {
-    if pid == 0 { return None; }
+    if pid == 0 {
+        return None;
+    }
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buf = [0u16; 260];
     let mut len = buf.len() as u32;
-    let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok();
+    let ok = unsafe {
+        QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+    }
+    .is_ok();
     let _ = unsafe { CloseHandle(h) };
-    ok.then(|| String::from_utf16_lossy(&buf[..len as usize]).rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase())
+    ok.then(|| {
+        String::from_utf16_lossy(&buf[..len as usize])
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    })
 }
 
 pub fn is_vpn_or_proxy_pid(pid: u32, proxy_pids: &[u32]) -> bool {
-    if proxy_pids.contains(&pid) { return true; }
-    let Some(name) = process_name_for_pid(pid) else { return false; };
-    ["throne", "sing-box", "xray", "v2ray", "clash", "mihomo", "nekoray", "nekobox", "hiddify"]
-        .iter().any(|k| name.contains(k))
+    if proxy_pids.contains(&pid) {
+        return true;
+    }
+    let Some(name) = process_name_for_pid(pid) else {
+        return false;
+    };
+    [
+        "throne",
+        "sing-box",
+        "xray",
+        "v2ray",
+        "clash",
+        "mihomo",
+        "nekoray",
+        "nekobox",
+        "hiddify",
+        "v2rayn",
+        "flclash",
+    ]
+    .iter()
+    .any(|k| name.contains(k))
 }

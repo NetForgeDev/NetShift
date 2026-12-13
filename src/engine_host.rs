@@ -1,0 +1,729 @@
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
+use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
+use crate::domain::hosts::collect_effective_rules;
+use crate::domain::matcher::{
+    AdapterState, find_auto_triggered_profile, is_local_engine_dns, matches_profile,
+    plan_profile_reset, resolve_target_adapter, should_preserve_active_dns,
+};
+use crate::domain::profile::{AdapterTarget, DnsEndpointKind, NetworkProfile};
+use crate::platform::NetworkBackend;
+use crate::platform::windows::ipc::{
+    DnsLogDto, EngineStatusDto, IpcRequest, IpcResponse, LookupResultDto, run_ipc_server,
+};
+use crate::platform::windows::monitor::NetworkMonitor;
+use crate::platform::windows::{WindowsBackend, apply, extras, inspect};
+use crate::storage::{
+    EmergencySnapshot, ProfileStore, clear_emergency_snapshot, default_config_path,
+    load_all_enabled_blocked_domains, load_store, save_emergency_snapshot, save_store,
+};
+
+pub fn system_has_ipv6(adapters: &[AdapterState]) -> bool {
+    adapters
+        .iter()
+        .any(|a| a.is_up && a.ipv6.is_some() && a.gateway6.is_some())
+}
+
+pub fn build_engine_cfg(config_path: &Path, store: &ProfileStore, has_ipv6: bool) -> EngineConfig {
+    let effective_rules = collect_effective_rules(&store.host_rules, &store.rule_groups);
+    let blocked_domains = Arc::new(load_all_enabled_blocked_domains(
+        config_path,
+        &store.rule_groups,
+    ));
+    let active = store
+        .active_local_profile
+        .as_deref()
+        .and_then(|n| store.profiles.iter().find(|p| p.name == n));
+    if let Some(p) = active {
+        let fb = p
+            .plain_dns4()
+            .primary
+            .map(IpAddr::V4)
+            .or_else(|| p.plain_dns6().primary.map(IpAddr::V6))
+            .or(store.last_system_dns);
+        EngineConfig {
+            profile_name: p.name.clone(),
+            endpoints: p.dns_list.clone(),
+            strategy: p.strategy,
+            fallback_dns: fb,
+            host_rules: effective_rules,
+            blocked_domains,
+            poison_ips: store.settings.poison_ips.clone(),
+            optimize_fastest_ip: store.settings.optimize_fastest_ip,
+            has_ipv6,
+        }
+    } else {
+        EngineConfig {
+            profile_name: "Hosts Only".into(),
+            endpoints: Vec::new(),
+            strategy: Default::default(),
+            fallback_dns: store.last_system_dns,
+            host_rules: effective_rules,
+            blocked_domains,
+            poison_ips: store.settings.poison_ips.clone(),
+            optimize_fastest_ip: store.settings.optimize_fastest_ip,
+            has_ipv6,
+        }
+    }
+}
+
+struct HostState {
+    host_mode: String,
+    config_path: std::path::PathBuf,
+    store: ProfileStore,
+    server: Option<LocalDnsServer>,
+    logger: ServiceFileLogger,
+}
+
+impl HostState {
+    fn ensure_server_matches_store(&mut self, has_ipv6: bool) -> Result<Option<(Ipv4Addr, Option<std::net::Ipv6Addr>)>, String> {
+        if self.store.active_local_profile.is_none() {
+            self.server = None;
+            return Ok(None);
+        }
+        let cfg = build_engine_cfg(&self.config_path, &self.store, has_ipv6);
+        if let Some(srv) = &self.server {
+            srv.update_config(cfg);
+            return Ok(Some((srv.bound_ip, srv.bound_ip6)));
+        }
+        let bind_ip: Ipv4Addr = self
+            .store
+            .settings
+            .local_dns_ip
+            .parse()
+            .unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
+        let srv = LocalDnsServer::start_with_logger(bind_ip, cfg, Some(self.logger.clone()))?;
+        let bound = (srv.bound_ip, srv.bound_ip6);
+        self.server = Some(srv);
+        Ok(Some(bound))
+    }
+
+    fn apply_profile_by_name(&mut self, name: &str) -> Result<String, String> {
+        self.store = load_store(&self.config_path).unwrap_or_else(|_| self.store.clone());
+        let profile = self
+            .store
+            .profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .ok_or_else(|| format!("Profile '{name}' not found"))?;
+
+        let raw = inspect::list_adapters_with_luids().map_err(|e| e.to_string())?;
+        let def = inspect::default_active_from(&raw);
+        let adapters: Vec<AdapterState> = raw.into_iter().map(|a| a.state).collect();
+        let target = resolve_target_adapter(&profile.target, def.as_deref())
+            .ok_or("No active network adapter found")?
+            .to_string();
+
+        let target_state = adapters.iter().find(|a| a.name == target);
+        let active_refs: Vec<&NetworkProfile> = target_state
+            .map(|st| {
+                let is_local = st.dns4.first().copied().is_some_and(is_local_engine_dns);
+                self.store
+                    .profiles
+                    .iter()
+                    .filter(|cand| {
+                        resolve_target_adapter(&cand.target, def.as_deref()) == Some(target.as_str())
+                            && ((is_local
+                                && self.store.active_local_profile.as_deref()
+                                    == Some(cand.name.as_str()))
+                                || matches_profile(cand, st))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(st) = target_state {
+            if !st.dns4.iter().copied().any(is_local_engine_dns) {
+                let _ = save_emergency_snapshot(
+                    &self.config_path,
+                    &EmergencySnapshot {
+                        adapter_name: target.clone(),
+                        previous_state: st.clone(),
+                    },
+                );
+            }
+            if let Some(fb) = st
+                .dns4
+                .iter()
+                .find(|ip| ip.octets()[0] != 127)
+                .copied()
+                .map(IpAddr::V4)
+            {
+                self.store.last_system_dns = Some(fb);
+            }
+        }
+
+        let skip_dns = should_preserve_active_dns(&profile, &target, &active_refs, def.as_deref());
+        let native_doh = extras::supports_native_doh();
+        let needs_local = profile.requires_local_engine(native_doh) && !skip_dns;
+        let has_doh = profile
+            .enabled_dns()
+            .any(|e| e.kind == DnsEndpointKind::DoH);
+
+        if !needs_local {
+            match WindowsBackend.apply_profile(&profile, &target, skip_dns) {
+                Ok(()) => {
+                    self.server = None;
+                    self.store.active_local_profile = None;
+                    self.store.active_local_adapter = None;
+                    let _ = save_store(&self.config_path, &self.store);
+                    return Ok(if skip_dns {
+                        format!("Applied '{}' IP (DNS preserved)", profile.name)
+                    } else {
+                        format!("Applied '{}' to '{target}'", profile.name)
+                    });
+                }
+                Err(_) if !skip_dns && has_doh => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+
+        self.store.active_local_profile = Some(profile.name.clone());
+        self.store.active_local_adapter = Some(target.clone());
+        let _ = save_store(&self.config_path, &self.store);
+
+        let has_v6 = system_has_ipv6(&adapters);
+        let Some((b4, b6)) = self.ensure_server_matches_store(has_v6)? else {
+            return Err("Failed to initialize local DNS engine".into());
+        };
+        WindowsBackend
+            .apply_profile(&profile, &target, true)
+            .map_err(|e| e.to_string())?;
+        apply::apply_local_dns_redirect(&target, b4, b6).map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Applied '{}' via {} ({b4}:53)",
+            profile.name, self.host_mode
+        ))
+    }
+
+    fn reset_adapter(&mut self, adapter: &str, reset_ip: bool, reset_dns: bool) -> Result<String, String> {
+        if reset_dns {
+            self.server = None;
+            self.store.active_local_profile = None;
+            self.store.active_local_adapter = None;
+            let _ = save_store(&self.config_path, &self.store);
+            clear_emergency_snapshot(&self.config_path);
+        }
+        WindowsBackend
+            .reset_adapter(adapter, reset_ip, reset_dns)
+            .map_err(|e| e.to_string())?;
+        Ok(format!("Reset '{adapter}' to DHCP"))
+    }
+
+    fn status_dto(&self) -> EngineStatusDto {
+        if let Some(srv) = &self.server {
+            let (queries, hosts_hits, cache_hits, blocked_hits) = srv.stats();
+            EngineStatusDto {
+                host_mode: self.host_mode.clone(),
+                running: true,
+                bound_ip: srv.bound_ip.to_string(),
+                active_profile: self.store.active_local_profile.clone(),
+                active_adapter: self.store.active_local_adapter.clone(),
+                queries,
+                hosts_hits,
+                cache_hits,
+                blocked_hits,
+                log_enabled: srv.is_log_enabled(),
+                uptime_secs: srv.uptime_secs(),
+            }
+        } else {
+            EngineStatusDto {
+                host_mode: self.host_mode.clone(),
+                running: false,
+                bound_ip: self.store.settings.local_dns_ip.clone(),
+                active_profile: self.store.active_local_profile.clone(),
+                active_adapter: self.store.active_local_adapter.clone(),
+                ..Default::default()
+            }
+        }
+    }
+}
+
+pub fn reset_profile_direct(
+    config_path: &Path,
+    profile_name: &str,
+) -> Result<String, String> {
+    let mut store = load_store(config_path).map_err(|e| e.to_string())?;
+    let profile = store
+        .profiles
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(profile_name))
+        .cloned()
+        .ok_or_else(|| format!("Profile '{profile_name}' not found"))?;
+    let raw = inspect::list_adapters_with_luids().map_err(|e| e.to_string())?;
+    let def = inspect::default_active_from(&raw);
+    let adapters: Vec<AdapterState> = raw.into_iter().map(|a| a.state).collect();
+    let target = resolve_target_adapter(&profile.target, def.as_deref())
+        .ok_or("No active adapter resolved")?
+        .to_string();
+    let target_state = adapters.iter().find(|a| a.name == target);
+    let active_refs: Vec<&NetworkProfile> = target_state
+        .map(|st| {
+            let is_local = st.dns4.first().copied().is_some_and(is_local_engine_dns);
+            store
+                .profiles
+                .iter()
+                .filter(|c| {
+                    resolve_target_adapter(&c.target, def.as_deref()) == Some(target.as_str())
+                        && ((is_local
+                            && store.active_local_profile.as_deref() == Some(c.name.as_str()))
+                            || matches_profile(c, st))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let action = plan_profile_reset(&profile, &target, &active_refs, def.as_deref());
+    store.active_local_profile = None;
+    store.active_local_adapter = None;
+    let _ = save_store(config_path, &store);
+    clear_emergency_snapshot(config_path);
+
+    let msg = match action {
+        crate::domain::matcher::ResetAction::RevertDnsToProfile {
+            dns4,
+            dns6,
+            source_name,
+        } => {
+            WindowsBackend
+                .apply_dns(&target, dns4, dns6)
+                .map_err(|e| e.to_string())?;
+            format!("Reverted DNS to '{source_name}'")
+        }
+        crate::domain::matcher::ResetAction::ResetDnsOnlyToDhcp => {
+            WindowsBackend
+                .reset_adapter(&target, false, true)
+                .map_err(|e| e.to_string())?;
+            format!("Reset DNS on '{target}' to DHCP")
+        }
+        crate::domain::matcher::ResetAction::ResetIpOnlyKeepDns => {
+            WindowsBackend
+                .reset_adapter(&target, true, false)
+                .map_err(|e| e.to_string())?;
+            format!("Reset IP on '{target}' (DNS preserved)")
+        }
+        crate::domain::matcher::ResetAction::ResetAllToDhcp => {
+            WindowsBackend
+                .reset_adapter(&target, true, true)
+                .map_err(|e| e.to_string())?;
+            format!("Reset '{target}' to DHCP")
+        }
+    };
+    Ok(msg)
+}
+
+pub fn run_headless_engine(
+    host_mode: &str,
+    stop: Arc<AtomicBool>,
+    clear_saved_on_stop: Arc<AtomicBool>,
+) {
+    let cfg_path = default_config_path();
+    let logger = ServiceFileLogger::new(service_log_path(&cfg_path));
+    let store = match load_store(&cfg_path) {
+        Ok(s) => s,
+        Err(e) => {
+            logger.log_error("CONFIG", &e.to_string());
+            ProfileStore::default()
+        }
+    };
+
+    let init_adapters = inspect::list_adapters_with_luids()
+        .map(|l| l.into_iter().map(|a| a.state).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let init_v6 = system_has_ipv6(&init_adapters);
+
+    let state = Arc::new(Mutex::new(HostState {
+        host_mode: host_mode.to_string(),
+        config_path: cfg_path.clone(),
+        store,
+        server: None,
+        logger: logger.clone(),
+    }));
+
+    // Boot active local profile if configured
+    if let Ok(mut st) = state.lock()
+        && st.store.active_local_profile.is_some()
+    {
+        match st.ensure_server_matches_store(init_v6) {
+            Ok(Some((b4, b6))) => {
+                if let Some(adp) = st.store.active_local_adapter.clone() {
+                    for _ in 0..5 {
+                        if apply::apply_local_dns_redirect(&adp, b4, b6).is_ok() {
+                            break;
+                        }
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => logger.log_error("ENGINE", &format!("Startup bind failed: {e}")),
+        }
+    }
+
+    extras::trim_working_set();
+
+    // Background network monitor for Auto-Switch & IPv6 route changes
+    let mon_stop = stop.clone();
+    let mon_state = state.clone();
+    std::thread::spawn(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let Ok(_mon) = NetworkMonitor::start(tx) else {
+            return;
+        };
+        let mut prev_adapters = init_adapters;
+        let mut prev_ssid = extras::current_wifi_ssid();
+        let mut prev_gw_macs: Vec<String> = prev_adapters
+            .iter()
+            .filter_map(|a| a.gateway_mac.clone())
+            .collect();
+        let mut prev_def = inspect::default_active_adapter().ok().flatten();
+        let mut prev_v6 = init_v6;
+
+        while !mon_stop.load(Ordering::Relaxed) {
+            if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                continue;
+            }
+            std::thread::sleep(Duration::from_millis(900));
+            while rx.try_recv().is_ok() {}
+            if mon_stop.load(Ordering::Relaxed) {
+                break;
+            }
+
+            let Ok(raw) = inspect::list_adapters_with_luids() else {
+                continue;
+            };
+            let new_def = inspect::default_active_from(&raw);
+            let new_adapters: Vec<AdapterState> = raw.into_iter().map(|a| a.state).collect();
+            let newly_up: Vec<String> = new_adapters
+                .iter()
+                .filter(|a| {
+                    a.is_up
+                        && !prev_adapters
+                            .iter()
+                            .any(|old| old.name == a.name && old.is_up)
+                })
+                .map(|a| a.name.clone())
+                .collect();
+            let new_ssid = extras::current_wifi_ssid();
+            let ssid_changed = new_ssid != prev_ssid;
+            let new_gw_macs: Vec<String> = new_adapters
+                .iter()
+                .filter_map(|a| a.gateway_mac.clone())
+                .collect();
+            let gw_mac_changed = new_gw_macs != prev_gw_macs;
+            let new_v6 = system_has_ipv6(&new_adapters);
+
+            let ips_or_gw_changed = new_adapters.iter().any(|cur| {
+                prev_adapters.iter().find(|o| o.name == cur.name).is_none_or(|old| {
+                    old.ipv4 != cur.ipv4
+                        || old.gateway != cur.gateway
+                        || old.ipv6 != cur.ipv6
+                        || old.gateway6 != cur.gateway6
+                        || old.is_up != cur.is_up
+                })
+            });
+
+            if let Ok(mut st) = mon_state.lock() {
+                st.store = load_store(&st.config_path).unwrap_or_else(|_| st.store.clone());
+
+                // Refresh non-loopback fallback DNS whenever a new network connects
+                if let Some(def_name) = new_def.as_deref()
+                    && let Some(def_adp) = new_adapters.iter().find(|a| a.name == def_name)
+                    && let Some(fb) = def_adp
+                        .dns4
+                        .iter()
+                        .find(|ip| ip.octets()[0] != 127)
+                        .copied()
+                        .map(IpAddr::V4)
+                {
+                    st.store.last_system_dns = Some(fb);
+                }
+
+                // Purge zombie TLS/QUIC/SOCKS5 sockets, reset tripped circuit breakers, and sync IPv6 state
+                if (new_v6 != prev_v6 || ips_or_gw_changed || new_def != prev_def || ssid_changed)
+                    && st.server.is_some()
+                {
+                    let cfg = build_engine_cfg(&st.config_path, &st.store, new_v6);
+                    if let Some(srv) = &st.server {
+                        srv.on_network_change(cfg);
+                    }
+                }
+
+                if let Some(trig) = find_auto_triggered_profile(
+                    &st.store.profiles,
+                    new_ssid.as_deref(),
+                    ssid_changed,
+                    &newly_up,
+                    &new_gw_macs,
+                    gw_mac_changed,
+                )
+                .map(|p| p.name.clone())
+                {
+                    let _ = st.apply_profile_by_name(&trig);
+                } else if new_def != prev_def
+                    && let Some(lname) = st.store.active_local_profile.clone()
+                    && st
+                        .store
+                        .profiles
+                        .iter()
+                        .any(|p| p.name == lname && matches!(p.target, AdapterTarget::Auto))
+                {
+                    // Clean local DNS off the old adapter before migrating Auto profile to the new default adapter
+                    if let Some(old_adp) = st.store.active_local_adapter.clone()
+                        && new_def.as_deref() != Some(old_adp.as_str())
+                    {
+                        let _ = WindowsBackend.reset_adapter(&old_adp, false, true);
+                    }
+                    let _ = st.apply_profile_by_name(&lname);
+                } else if let Some(active_adp) = st.store.active_local_adapter.clone()
+                    && let Some(srv) = &st.server
+                    && newly_up.iter().any(|u| u.eq_ignore_ascii_case(&active_adp))
+                {
+                    // Re-apply local DNS redirect if the active adapter reconnected and DHCP reset its DNS
+                    let missing_local = new_adapters
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case(&active_adp))
+                        .is_some_and(|a| !a.dns4.iter().copied().any(is_local_engine_dns));
+                    if missing_local {
+                        let _ = apply::apply_local_dns_redirect(
+                            &active_adp,
+                            srv.bound_ip,
+                            srv.bound_ip6,
+                        );
+                    }
+                }
+            }
+
+            prev_adapters = new_adapters;
+            prev_ssid = new_ssid;
+            prev_gw_macs = new_gw_macs;
+            prev_def = new_def;
+            prev_v6 = new_v6;
+        }
+    });
+
+    // Lightweight 1-worker Tokio runtime for Named Pipe IPC server (blocking ops run in spawn_blocking)
+    let Ok(ipc_rt) = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(8)
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+
+    let skip_adapter_cleanup = Arc::new(AtomicBool::new(false));
+    let is_tray_worker = host_mode == "tray_worker";
+
+    let ipc_state = state.clone();
+    let ipc_stop = stop.clone();
+    let ipc_clear = clear_saved_on_stop.clone();
+    let ipc_skip_cleanup = skip_adapter_cleanup.clone();
+    let handler = Arc::new(move |req: IpcRequest| {
+        let st_arc = ipc_state.clone();
+        let stop_arc = ipc_stop.clone();
+        let clear_arc = ipc_clear.clone();
+        let skip_arc = ipc_skip_cleanup.clone();
+        async move {
+            match req {
+                IpcRequest::Ping => IpcResponse::Pong,
+                IpcRequest::GetStatus => {
+                    let g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    IpcResponse::Status(g.status_dto())
+                }
+                IpcRequest::GetLogs => {
+                    let g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    let entries = g
+                        .server
+                        .as_ref()
+                        .map(LocalDnsServer::recent_logs)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|e| DnsLogDto {
+                            time: e.time,
+                            domain: e.domain,
+                            qtype: e.qtype.into(),
+                            route: e.route.into(),
+                            status: e.status.into(),
+                            elapsed_ms: e.elapsed_ms,
+                            answer: e.answer,
+                        })
+                        .collect();
+                    IpcResponse::Logs { entries }
+                }
+                IpcRequest::SetLogEnabled { enabled } => {
+                    let g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(srv) = &g.server {
+                        srv.set_log_enabled(enabled);
+                    }
+                    IpcResponse::Ok {
+                        message: if enabled {
+                            "Live log enabled".into()
+                        } else {
+                            "Live log disabled".into()
+                        },
+                    }
+                }
+                IpcRequest::ClearLogs => {
+                    let g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(srv) = &g.server {
+                        srv.clear_logs();
+                    }
+                    IpcResponse::Ok {
+                        message: "Logs cleared".into(),
+                    }
+                }
+                IpcRequest::HandoffStop => {
+                    // Stop cleanly for Tray <-> Service handoff WITHOUT wiping active profile or adapter DNS
+                    skip_arc.store(true, Ordering::Relaxed);
+                    clear_arc.store(false, Ordering::Relaxed);
+                    stop_arc.store(true, Ordering::Relaxed);
+                    if is_tray_worker {
+                        crate::platform::windows::tray::wake_and_quit_tray();
+                    }
+                    IpcResponse::Ok {
+                        message: "Engine released for handoff".into(),
+                    }
+                }
+                IpcRequest::Shutdown => {
+                    clear_arc.store(true, Ordering::Relaxed);
+                    stop_arc.store(true, Ordering::Relaxed);
+                    if is_tray_worker {
+                        crate::platform::windows::tray::wake_and_quit_tray();
+                    }
+                    IpcResponse::Ok {
+                        message: "Shutting down NetShift engine".into(),
+                    }
+                }
+                blocking_req => tokio::task::spawn_blocking(move || match blocking_req {
+                    IpcRequest::ReloadConfig => {
+                        let has_v6 = inspect::list_adapters_with_luids()
+                            .map(|l| {
+                                system_has_ipv6(&l.into_iter().map(|a| a.state).collect::<Vec<_>>())
+                            })
+                            .unwrap_or(false);
+                        let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        match load_store(&g.config_path) {
+                            Ok(s) => {
+                                g.store = s;
+                                match g.ensure_server_matches_store(has_v6) {
+                                    Ok(_) => {
+                                        if is_tray_worker && g.server.is_none() {
+                                            skip_arc.store(true, Ordering::Relaxed);
+                                            clear_arc.store(false, Ordering::Relaxed);
+                                            stop_arc.store(true, Ordering::Relaxed);
+                                            crate::platform::windows::tray::wake_and_quit_tray();
+                                        }
+                                        IpcResponse::Ok {
+                                            message: "Engine configuration reloaded".into(),
+                                        }
+                                    }
+                                    Err(e) => IpcResponse::Error { message: e },
+                                }
+                            }
+                            Err(e) => IpcResponse::Error {
+                                message: e.to_string(),
+                            },
+                        }
+                    }
+                    IpcRequest::ApplyProfile { name } => {
+                        let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        match g.apply_profile_by_name(&name) {
+                            Ok(message) => {
+                                // If switched to Plain DNS / Native DoH, exit Tray Worker cleanly
+                                if is_tray_worker && g.server.is_none() {
+                                    skip_arc.store(true, Ordering::Relaxed);
+                                    clear_arc.store(false, Ordering::Relaxed);
+                                    stop_arc.store(true, Ordering::Relaxed);
+                                    crate::platform::windows::tray::wake_and_quit_tray();
+                                }
+                                IpcResponse::Ok { message }
+                            }
+                            Err(message) => IpcResponse::Error { message },
+                        }
+                    }
+                    IpcRequest::ResetAdapter {
+                        adapter,
+                        reset_ip,
+                        reset_dns,
+                    } => {
+                        let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        match g.reset_adapter(&adapter, reset_ip, reset_dns) {
+                            Ok(message) => {
+                                if is_tray_worker && g.server.is_none() {
+                                    skip_arc.store(true, Ordering::Relaxed);
+                                    clear_arc.store(false, Ordering::Relaxed);
+                                    stop_arc.store(true, Ordering::Relaxed);
+                                    crate::platform::windows::tray::wake_and_quit_tray();
+                                }
+                                IpcResponse::Ok { message }
+                            }
+                            Err(message) => IpcResponse::Error { message },
+                        }
+                    }
+                    IpcRequest::Lookup { domain, qtype } => {
+                        let g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(srv) = &g.server {
+                            let out = srv.lookup_domain_blocking(&domain, qtype);
+                            IpcResponse::LookupResult(LookupResultDto {
+                                domain: out.domain,
+                                qtype: out.qtype.into(),
+                                route: out.route.into(),
+                                status: out.status.into(),
+                                elapsed_ms: out.elapsed_ms,
+                                answers: out.answers,
+                            })
+                        } else {
+                            IpcResponse::Error {
+                                message: "Local DNS engine is idle".into(),
+                            }
+                        }
+                    }
+                    IpcRequest::FlushDns => match WindowsBackend.flush_dns_cache() {
+                        Ok(()) => IpcResponse::Ok {
+                            message: "Windows DNS resolver cache flushed".into(),
+                        },
+                        Err(e) => IpcResponse::Error {
+                            message: e.to_string(),
+                        },
+                    },
+                    _ => IpcResponse::Pong,
+                })
+                .await
+                .unwrap_or_else(|e| IpcResponse::Error {
+                    message: format!("Engine worker error: {e}"),
+                }),
+            }
+        }
+    });
+
+    if let Err(e) = ipc_rt.block_on(run_ipc_server(handler, stop.clone())) {
+        logger.log_error("IPC", &e);
+    }
+
+    // Graceful cleanup on stop / shutdown (skipped when handing off or already cleanly transitioned to plain DNS)
+    let saved_adapter = if let Ok(mut g) = state.lock() {
+        g.server = None;
+        let adp = g.store.active_local_adapter.clone();
+        if clear_saved_on_stop.load(Ordering::Relaxed) {
+            g.store.active_local_profile = None;
+            g.store.active_local_adapter = None;
+            let _ = save_store(&g.config_path, &g.store);
+        }
+        adp
+    } else {
+        None
+    };
+    if !skip_adapter_cleanup.load(Ordering::Relaxed) {
+        apply::restore_emergency_or_reset(&cfg_path, saved_adapter.as_deref());
+    }
+}

@@ -52,5 +52,6 @@ pub trait NetworkBackend: Send + Sync {
     ) -> Result<(), PlatformError>;
     fn restore_snapshot(&self, snapshot: &AdapterSnapshot) -> Result<(), PlatformError>;
     fn set_default_internet_metric(&self, adapter: Option<&str>) -> Result<(), PlatformError>;
+    fn renew_dhcp_lease(&self, target_adapter: &str) -> Result<(), PlatformError>;
     fn flush_dns_cache(&self) -> Result<(), PlatformError>;
 }

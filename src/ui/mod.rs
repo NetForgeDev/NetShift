@@ -1,11 +1,6 @@
-pub mod theme;
-pub mod components;
-pub mod editor_state;
-pub mod hosts_state;
-pub mod hosts_view;
+slint::include_modules!();
+
+pub mod bridge;
 pub mod icon;
-pub mod messages;
-pub mod profiles_view;
-pub mod settings_view;
-pub mod sidebar;
+pub mod state;
 pub mod suggestions;

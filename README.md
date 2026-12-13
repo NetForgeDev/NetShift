@@ -4,37 +4,149 @@
 
 **English** | [فارسی](README.fa.md)
 
-A fast, lightweight, native Windows network profile, encrypted DNS, Split-DNS, and routing manager written in Rust (`iced` + Win32 API).
+**A fast, ultra-lightweight, native Windows network profile, encrypted DNS, Split-DNS, and routing manager.**  
+Built with **Rust**, **Slint (Fluent Design 2)**, and **Native Win32 APIs** — zero external runtimes, ~4 MB background RAM.
 
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%202004%2B%20%7C%2011-0078D6.svg)](#system-requirements)
-[![Built with Rust](https://img.shields.io/badge/Rust-2024-orange.svg)](https://www.rust-lang.org/)
+[![Release](https://img.shields.io/github/v/release/NetForgeDev/NetShift?style=flat-square&color=3b82f6)](https://github.com/NetForgeDev/NetShift/releases)
+[![Downloads](https://img.shields.io/github/downloads/NetForgeDev/NetShift/total?style=flat-square&color=10b981)](https://github.com/NetForgeDev/NetShift/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%202004%2B%20%7C%2011%20(x64)-0078d4?style=flat-square)](#-installation)
+[![Rust](https://img.shields.io/badge/Rust-Edition%202024-orange?style=flat-square)](Cargo.toml)
 
-![NetShift Screenshot](assets/screenshot.png)
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot.png" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshot.png" />
+  <img alt="NetShift Interface" src="assets/screenshot.png" width="880" />
+</picture>
 
 </div>
 
-## ✨ Features
+---
 
-- **Native Win32 Core:** Reads and applies adapter telemetry, DHCP/Static IP, metric priority, and DNS directly via `iphlpapi` and Windows Registry—locale-independent and instant.
-- **Ordered Multi-DNS Failover Chain:** Add unlimited **Plain**, **DoH**, **DoT (TLS 1.3)**, **DoQ (QUIC)**, and **SOCKS5 / HTTP Proxy** DNS entries per profile with drag-and-drop ordering, per-entry toggle/edit, and automatic circuit-breaker failover.
-- **OS-Aware Execution:** Automatically uses **Native Windows DoH** when supported by the OS (zero background daemon), or routes through the conflict-free **Local DNS Engine (`127.53.53.1:53`)** on Windows 10 and advanced protocols.
-- **Internal Hosts & Split-DNS Rules:** Map exact domains, `*.subdomains`, or `**.domain` to single/multiple IPs, custom DNS servers, specific proxies, or direct `Bypass`—with a multi-line **Bulk Editor**, `/etc/hosts` import, and match tester.
-- **Resilient Proxy & IP Filtering:** Persistent SOCKS5/TCP connection pooling, PID-aware proxy loop protection, configurable **Poison / Filter IP** detection (exact IP or CIDR), optional **Fastest-IP** selector, and automatic IPv6 skip when no IPv6 route exists.
-- **Headless Service or Smart Tray:** Run the local DNS engine as a lightweight **Windows Service** (`NetShiftDns`) or smart **System Tray** with seamless hot-handoff, single-instance lock, and automatic DNS cleanup on exit/shutdown.
-- **Power-User UX:** Concurrent DNS/ICMP benchmarking, ping sorting, right-click Copy/Paste, learning autocomplete, opt-in zero-lag live DNS log viewer, 4 themes, live UI scaling, and edition-aware self-updates (`NetShift-Setup.exe` & `NetShift-Portable.zip`).
+## 🎯 Why NetShift?
 
-## 💻 System Requirements & Build
+Most desktop networking utilities either bundle heavy runtimes (Electron / WebView2 / .NET) or shell out to slow, locale-fragile PowerShell scripts. **NetShift** is engineered as a single statically-linked native executable with a decoupled headless engine:
 
-- **Windows 10 (Version 2004 / Build 19041 or newer, 64-bit)** or **Windows 11**.
-- **Zero external runtime required** (statically linked CRT; no Python, .NET, WebView2, or VC++ Redistributable needed).
+| Metric | NetShift | Typical Electron / WebView2 Tool |
+| :--- | :---: | :---: |
+| **External Prerequisites** | **None** (Zero .NET / WebView2 / Python) | WebView2 / Chromium Runtime |
+| **Background RAM (Tray / Service)** | **~4–6 MB** *(GUI unloads completely on close)* | 120–300+ MB |
+| **Idle CPU Usage** | **~0.0%** *(Event-driven Win32 & async I/O)* | 1–3% |
+| **Adapter Telemetry & DNS Apply** | **Instant** *(Native `iphlpapi` & Registry)* | Slow shell-outs (`netsh`/`powershell`) |
+| **DNS Protocols** | **Plain, DoH, DoT, DoQ, SOCKS5/HTTP Proxy** | Often Plain / DoH only |
+
+---
+
+## ✨ Key Capabilities
+
+### 🌐 Native Win32 Core & Smart Profiles
+- **Full Adapter Telemetry:** Inspect IPv4/IPv6, subnet masks, default gateways, static/DHCP DNS, link speeds, interface metrics, adapter MAC, and **ARP Gateway MAC** instantly.
+- **Default Internet Route Control:** Prioritize Ethernet, Wi-Fi, or USB tethering (`Metric = 1`) with one click, plus native Win32 **DHCP Lease Renew** and **DNS Cache Flush**.
+- **Smart Auto-Switch:** Automatically activate profiles based on **Wi-Fi SSID**, **Adapter Link-Up**, or **Gateway MAC Address** (works seamlessly over wired Ethernet too!).
+- **Safety Rollback & Emergency Recovery:** Static IP changes include an automatic countdown rollback banner, plus an `emergency_snapshot.json` safeguard that restores your original adapter configuration cleanly after unexpected power loss or shutdown.
+
+### 🔐 Pure-Async Encrypted DNS Engine
+- **Multi-Protocol Failover Chain:** Combine unlimited **Plain IP (v4/v6)**, **DoH (HTTPS)**, **DoT (TLS 1.3)**, **DoQ (QUIC)**, and **SOCKS5 / HTTP Proxy** upstreams per profile.
+- **Flexible Routing Strategies:** Choose between **Ordered Failover** (with automatic circuit breaker), **Parallel Fastest Race** (queries top 2 healthy upstreams simultaneously), or **Round-Robin Load Balance**.
+- **True Async Connection Pooling:** Persistent keep-alive pools for DoH, DoT, DoQ (IPv4 & IPv6), and SOCKS5/HTTP proxies with zero thread-per-query overhead.
+- **Speed & Reliability Optimizations:**
+  - Bounded **LRU TTL Cache** + **Singleflight Request Coalescing** (deduplicates concurrent browser bursts).
+  - Automatic **UDP → TCP fallback** on truncated (`TC`) DNS responses.
+  - Configurable **Poison / Filter IP protection** (IPv4 & IPv6 exact IPs or CIDRs).
+  - Optional **Fastest-IP Reordering** (probes multi-IP `A` records and moves the fastest IP first without dropping fallback IPs).
+  - **IPv4/IPv6 PID Loop Guard** preventing proxy routing loops, plus automatic IPv6 skip when no IPv6 gateway exists.
+
+### 🛡️ Split-DNS, Hosts & Blocklist Rule Groups
+- **Expressive Domain Matching:** Exact domains, `*.subdomains`, `**.apex-and-subdomains`, and `~keyword` matching with deterministic specificity ordering.
+- **5 Rule Actions:** `Static IP(s)`, `Block` (`0.0.0.0` / `::` / `NXDOMAIN`), `Custom DNS Server` (IP or DoH), `SOCKS5 / HTTP Proxy`, and `Bypass` (direct system DNS).
+- **Dedicated Adblock & Blocklists Tab (`O(1)` Engine):** Subscribe to built-in global presets (OISD, StevenBlack, AdGuard, HaGeZi) or any custom URL/file supporting `/etc/hosts`, Adblock (`||domain^` + `@@||` exceptions), wildcards, `dnsmasq`, and `RPZ` — runs 100% in memory without ever modifying Windows' `hosts` file.
+- **Multi-line Bulk Editor & Live Match Tester.**
+
+### 🔍 DNS Inspector, Diagnostics & Power-User UX
+- **Fluent Design 2 + Linear UI:** Built with **Slint** featuring 4 curated themes (`Fluent Dark`, `Fluent Light`, `Midnight Blue`, `Nord Slate`), vector SVG icons, slide-over profile editor drawer, and **`Ctrl+K` Command Palette**.
+- **Live DNS Inspector:** Opt-in zero-overhead traffic table with instant filtering and **1-click `Block` / `Bypass`** rule creation right from any live query row.
+- **Built-in DNS Lookup (`dig`) & Protocol Benchmarker:** Measure real end-to-end RTT latency across **DoH, DoT, DoQ, Proxy, and Plain UDP** concurrently.
+- **Decoupled Low-RAM Architecture:** Closing the window unloads the GUI completely while either the **Lightweight Tray Worker** (with profile quick-switch menu) or the **Windows Service (`NetShiftDns`)** keeps running seamlessly—connected to GUI & CLI via **Windows Named Pipe IPC**.
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    Apps["Windows Apps & OS Resolver"] -->|"UDP / TCP :53 (127.53.53.1 / ::1)"| Engine["Pure-Async DNS Engine"]
+    subgraph Host["Headless Engine Host (~4–6 MB RAM · Tray Worker or Windows Service)"]
+        Engine --> Rules["Hosts, Split-DNS & Blocklists"]
+        Rules -->|Miss| Cache["LRU Cache + Singleflight"]
+        Cache -->|Miss| Guard["PID Loop Guard & Strategy"]
+        Guard --> Pool["Pooled Upstreams (DoH / DoT / DoQ / Proxy / UDP)"]
+        Pool --> Filter["Poison IP Filter & Fastest-IP Reorder"]
+        IPC["Named Pipe IPC Server"] <--> Engine
+        Mon["Win32 NetworkMonitor & Auto-Switch"] --> Engine
+    end
+    GUI["Slint Fluent GUI (On-Demand)"] <-->|"\\.\pipe\NetShift.Engine.v2"| IPC
+    CLI["NetShift CLI"] <-->|"\\.\pipe\NetShift.Engine.v2"| IPC
+```
+
+---
+
+## 📦 Installation
+
+### Option 1: Windows Installer (Recommended)
+Download **`NetShift-Setup.exe`** from the [Latest Release](https://github.com/NetForgeDev/NetShift/releases/latest) and run it.
+
+### Option 2: Portable Edition
+Download **`NetShift-Portable.zip`**, extract it anywhere, and run `NetShift.exe`.  
+*(Presence of `.portable` or `netshift.json` alongside `NetShift.exe` keeps all settings strictly portable.)*
+
+### Option 3: Build from Source
+Requires **Windows 10 (Build 19041+) or Windows 11 (x64)** and **Rust 1.88+**:
 
 ```powershell
+git clone https://github.com/NetForgeDev/NetShift.git
+cd NetShift
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
+The standalone binary will be created at `target\release\NetShift.exe`.
+
+---
+
+## ⌨️ CLI Reference
+
+NetShift ships with a fast CLI that communicates seamlessly with the running engine over IPC:
+
+```powershell
+# Show adapters, default route, and live engine telemetry
+NetShift.exe status
+NetShift.exe status --json
+
+# Switch to a saved profile
+NetShift.exe switch "Cloudflare"
+
+# Run a DNS lookup through the live engine (shows route, status, and RTT)
+NetShift.exe lookup cloudflare.com A
+NetShift.exe lookup cloudflare.com HTTPS
+
+# Reset an adapter back to automatic DHCP
+NetShift.exe reset "Wi-Fi"
+
+# Flush the Windows DNS resolver cache
+NetShift.exe flush-dns
+```
+
+---
+
+## 🔒 Security & Privacy
+
+- **100% Local & Open Source:** Zero analytics, telemetry, or external background calls (except explicit GitHub update checks, which can be disabled in Settings).
+- **SHA-256 Verified Self-Updater:** Downloads are verified against the release's `SHA256SUMS.txt` before execution or binary swap.
+- See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
+
 ## 📄 License
 
-Distributed under the **GNU General Public License v3.0**. See [LICENSE](LICENSE) for full terms.
+Distributed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. See [LICENSE](LICENSE) for full details.

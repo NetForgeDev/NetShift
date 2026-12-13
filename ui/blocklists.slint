@@ -1,0 +1,206 @@
+import { CheckBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { NsBadge, NsButton, NsCard, NsChip, NsInput } from "components.slint";
+import { RuleGroupItem } from "types.slint";
+
+export component BlocklistsView inherits VerticalLayout {
+    in property <[RuleGroupItem]> rule-groups;
+    in property <string> total-blocked-label;
+    in property <bool> engine-running;
+    in property <bool> busy;
+
+    in-out property <string> new-name;
+    in-out property <string> new-url;
+
+    callback add-preset(string);
+    callback add-custom(string, string);
+    callback toggle-group(int, bool);
+    callback update-group(int);
+    callback update-all();
+    callback delete-group(int);
+
+    spacing: 12px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: "Adblock & DNS Blocklists";
+                color: Theme.text-primary;
+                font-size: 20px;
+                font-weight: 700;
+            }
+            Text {
+                text: "High-speed O(1) domain filtering · Custom Bypass rules in Split-DNS act as Whitelist";
+                color: Theme.text-muted;
+                font-size: 12px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            NsBadge {
+                label: root.total-blocked-label;
+                badge-color: root.engine-running ? Theme.success : Theme.accent;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            NsButton {
+                icon-name: "refresh";
+                label: root.busy ? "Updating..." : "Update All";
+                tone: 1;
+                compact: true;
+                enabled: !root.busy && root.rule-groups.length > 0;
+                clicked => { root.update-all(); }
+            }
+        }
+    }
+
+    // Curated Global Blocklist Presets
+    NsCard {
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text {
+                text: "Quick-Add Curated Global Blocklists";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                NsChip { label: "+ OISD Small (Balanced)"; clicked => { root.add-preset("oisd_small"); } }
+                NsChip { label: "+ StevenBlack Hosts"; clicked => { root.add-preset("stevenblack"); } }
+                NsChip { label: "+ AdGuard DNS Filter"; clicked => { root.add-preset("adguard_dns"); } }
+                NsChip { label: "+ HaGeZi Multi Light"; clicked => { root.add-preset("hagezi_light"); } }
+            }
+        }
+    }
+
+    // Custom Subscription Form
+    NsCard {
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text {
+                text: "Add Custom Blocklist (HTTPS URL or Local File)";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Text {
+                text: "Supports standard /etc/hosts, Adblock (||domain.com^), wildcard (*.domain), and plain domain-per-line formats.";
+                color: Theme.text-dim;
+                font-size: 11.5px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                NsInput {
+                    width: 190px;
+                    text <=> root.new-name;
+                    placeholder: "List Name (e.g. Tracking)";
+                }
+                NsInput {
+                    horizontal-stretch: 1;
+                    mono: true;
+                    text <=> root.new-url;
+                    placeholder: "https://example.com/hosts.txt or C:\\lists\\block.txt";
+                    accepted => { root.add-custom(root.new-name, root.new-url); }
+                }
+                NsButton {
+                    icon-name: "plus";
+                    label: "Fetch & Add";
+                    tone: 2;
+                    enabled: !root.busy;
+                    clicked => { root.add-custom(root.new-name, root.new-url); }
+                }
+            }
+        }
+    }
+
+    // Subscribed Blocklists
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            spacing: 8px;
+            padding-right: 10px;
+
+            if root.rule-groups.length == 0: NsCard {
+                HorizontalLayout {
+                    padding: 22px;
+                    Text {
+                        text: "No blocklists added yet. Click any Quick-Add preset above or paste a custom blocklist URL.";
+                        color: Theme.text-dim;
+                        font-size: 13px;
+                    }
+                }
+            }
+
+            for g[idx] in root.rule-groups: NsCard {
+                highlighted: g.enabled;
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    CheckBox {
+                        checked: g.enabled;
+                        toggled => { root.toggle-group(idx, self.checked); }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text {
+                                text: g.name;
+                                color: g.enabled ? Theme.text-primary : Theme.text-dim;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            NsBadge {
+                                label: g.rule-count + " domains";
+                                badge-color: g.enabled ? Theme.success : Theme.text-dim;
+                            }
+                            if g.last-updated != "": NsBadge {
+                                label: "Updated " + g.last-updated;
+                                badge-color: Theme.text-muted;
+                            }
+                        }
+                        Text {
+                            text: g.source-url;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-family: Theme.font-mono;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        NsButton {
+                            icon-name: "refresh";
+                            label: "Update";
+                            compact: true;
+                            enabled: !root.busy;
+                            clicked => { root.update-group(idx); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        NsButton {
+                            icon-name: "trash";
+                            tone: 4;
+                            compact: true;
+                            enabled: !root.busy;
+                            clicked => { root.delete-group(idx); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

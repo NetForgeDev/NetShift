@@ -1,0 +1,328 @@
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { NsBadge, NsButton, NsCard, NsStatCard } from "components.slint";
+import { ProfileItem } from "types.slint";
+
+export component OverviewView inherits VerticalLayout {
+    in property <[string]> adapter-names;
+    in-out property <int> selected-adapter-idx;
+    in property <[string]> route-options;
+    in-out property <int> selected-route-idx;
+
+    in property <string> adapter-title;
+    in property <string> adapter-desc;
+    in property <string> adapter-kind;
+    in property <bool> adapter-up;
+    in property <string> adapter-link;
+    in property <string> adapter-status-text;
+    in property <bool> adapter-has-active-profile;
+    in property <string> ipv4-text;
+    in property <string> gateway-text;
+    in property <string> dns-text;
+    in property <string> ipv6-text;
+    in property <string> mac-text;
+    in property <string> gateway-mac-text;
+
+    in property <string> stat-queries;
+    in property <string> stat-cache-rate;
+    in property <string> stat-cache-sub;
+    in property <string> stat-hosts;
+    in property <string> stat-blocked;
+
+    in property <[ProfileItem]> quick-profiles;
+    in property <bool> busy;
+    in property <string> quick-profiles-hint: "Pinned profiles";
+
+    callback adapter-selected(int);
+    callback route-selected(int);
+    callback refresh-clicked();
+    callback renew-dhcp-clicked();
+    callback apply-profile(string);
+    callback reset-profile(string);
+
+    spacing: 14px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: space-between;
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: "Network Overview";
+                color: Theme.text-primary;
+                font-size: 20px;
+                font-weight: 700;
+                font-family: Theme.font-sans;
+            }
+            Text {
+                text: "Live adapter telemetry, routing priority, and engine metrics";
+                color: Theme.text-muted;
+                font-size: 12px;
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                ComboBox {
+                    width: 210px;
+                    height: Theme.h-ctrl;
+                    model: root.adapter-names;
+                    current-index <=> root.selected-adapter-idx;
+                    selected => { root.adapter-selected(self.current-index); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                NsButton {
+                    icon-name: "refresh";
+                    label: "Refresh";
+                    enabled: !root.busy;
+                    clicked => { root.refresh-clicked(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                NsButton {
+                    label: "Renew DHCP";
+                    enabled: !root.busy;
+                    clicked => { root.renew-dhcp-clicked(); }
+                }
+            }
+        }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            spacing: 14px;
+            padding-right: 10px;
+
+            NsCard {
+                highlighted: root.adapter-has-active-profile;
+                VerticalLayout {
+                    alignment: start;
+                    padding: 16px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text {
+                                    text: root.adapter-title;
+                                    color: Theme.text-primary;
+                                    font-size: 16px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                NsBadge { label: root.adapter-kind; badge-color: Theme.accent; }
+                                NsBadge {
+                                    label: root.adapter-up ? root.adapter-link : "Disconnected";
+                                    badge-color: root.adapter-up ? Theme.success : Theme.text-dim;
+                                }
+                            }
+                            Text {
+                                text: root.adapter-desc;
+                                color: Theme.text-dim;
+                                font-size: 11.5px;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            NsBadge {
+                                label: root.adapter-status-text;
+                                badge-color: root.adapter-has-active-profile ? Theme.success : Theme.accent;
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                    HorizontalLayout {
+                        spacing: 14px;
+                        VerticalLayout {
+                            spacing: 8px;
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "IPv4 ADDRESS"; color: Theme.text-dim; font-size: 10px; font-weight: 600; }
+                                Text { text: root.ipv4-text; color: Theme.text-primary; font-size: 13px; font-family: Theme.font-mono; }
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "IPv6 ADDRESS"; color: Theme.text-dim; font-size: 10px; font-weight: 600; }
+                                Text { text: root.ipv6-text; color: Theme.text-muted; font-size: 12.5px; font-family: Theme.font-mono; overflow: elide; }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 8px;
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "DEFAULT GATEWAY"; color: Theme.text-dim; font-size: 10px; font-weight: 600; }
+                                Text { text: root.gateway-text; color: Theme.text-primary; font-size: 13px; font-family: Theme.font-mono; }
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "ADAPTER MAC"; color: Theme.text-dim; font-size: 10px; font-weight: 600; }
+                                Text { text: root.mac-text; color: Theme.text-muted; font-size: 12.5px; font-family: Theme.font-mono; }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 8px;
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "ACTIVE DNS SERVERS"; color: Theme.text-dim; font-size: 10px; font-weight: 600; }
+                                Text { text: root.dns-text; color: Theme.accent; font-size: 13px; font-family: Theme.font-mono; overflow: elide; }
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "GATEWAY MAC (ARP)"; color: Theme.text-dim; font-size: 10px; font-weight: 600; }
+                                Text { text: root.gateway-mac-text; color: Theme.text-muted; font-size: 12.5px; font-family: Theme.font-mono; }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: "Default Internet Route Priority (Metric = 1):";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        ComboBox {
+                            width: 275px;
+                            height: Theme.h-ctrl;
+                            model: root.route-options;
+                            current-index <=> root.selected-route-idx;
+                            selected => { root.route-selected(self.current-index); }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                NsStatCard {
+                    horizontal-stretch: 1;
+                    label: "TOTAL QUERIES";
+                    value: root.stat-queries;
+                    sub: "Processed by local engine";
+                }
+                NsStatCard {
+                    horizontal-stretch: 1;
+                    label: "CACHE HIT RATE";
+                    value: root.stat-cache-rate;
+                    sub: root.stat-cache-sub;
+                    value-color: Theme.success;
+                }
+                NsStatCard {
+                    horizontal-stretch: 1;
+                    label: "SPLIT-DNS / HOSTS";
+                    value: root.stat-hosts;
+                    sub: "Custom rule matches";
+                    value-color: Theme.accent;
+                }
+                NsStatCard {
+                    horizontal-stretch: 1;
+                    label: "BLOCKED QUERIES";
+                    value: root.stat-blocked;
+                    sub: "Adblock & filter rules";
+                    value-color: Theme.danger;
+                }
+            }
+
+            VerticalLayout {
+                alignment: start;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: "QUICK SWITCH PROFILES";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-xs;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "·  " + root.quick-profiles-hint;
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.quick-profiles.length == 0: NsCard {
+                    HorizontalLayout {
+                        padding: 16px;
+                        Text {
+                            text: "No profiles yet. Open the Profiles tab to add or import Global DNS presets.";
+                            color: Theme.text-dim;
+                            font-size: 12.5px;
+                        }
+                    }
+                }
+                for p in root.quick-profiles: NsCard {
+                    highlighted: p.is-active;
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                Text {
+                                    text: p.name;
+                                    color: p.is-active ? Theme.success : Theme.text-primary;
+                                    font-size: 13.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                NsBadge { label: p.adapter-tag; badge-color: Theme.warning; }
+                                if p.proto-tag != "": NsBadge { label: p.proto-tag; badge-color: Theme.accent; }
+                                if p.latency-text != "": NsBadge {
+                                    label: p.latency-text;
+                                    badge-color: p.latency-level == 1 ? Theme.success : p.latency-level == 2 ? Theme.warning : Theme.danger;
+                                }
+                            }
+                            Text {
+                                text: p.summary;
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                font-family: Theme.font-mono;
+                                overflow: elide;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            NsButton {
+                                label: p.is-active ? "Reset" : "Apply";
+                                tone: p.is-active ? 3 : 2;
+                                compact: true;
+                                enabled: !root.busy;
+                                clicked => {
+                                    if (p.is-active) { root.reset-profile(p.name); }
+                                    else { root.apply-profile(p.name); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

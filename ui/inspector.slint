@@ -1,0 +1,221 @@
+import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { NsBadge, NsButton, NsCard, NsChip, NsInput } from "components.slint";
+import { LogEntryItem } from "types.slint";
+
+export component InspectorView inherits VerticalLayout {
+    in-out property <string> lookup-domain;
+    in-out property <int> lookup-qtype-idx;
+    in property <string> lookup-result-text;
+    in property <string> lookup-meta-text;
+    in property <bool> lookup-busy;
+
+    in property <bool> log-enabled;
+    in property <bool> log-paused;
+    in-out property <string> log-search;
+    in-out property <int> log-filter;
+    in property <[LogEntryItem]> logs;
+
+    callback run-lookup(string, int);
+    callback toggle-log-enabled(bool);
+    callback toggle-log-pause();
+    callback clear-logs();
+    callback log-search-changed(string);
+    callback log-filter-changed(int);
+    callback quick-block-domain(string);
+    callback quick-bypass-domain(string);
+
+    spacing: 12px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: "DNS Inspector & Lookup Toolkit";
+            color: Theme.text-primary;
+            font-size: 20px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        CheckBox {
+            text: "Capture Live Queries";
+            checked: root.log-enabled;
+            toggled => { root.toggle-log-enabled(self.checked); }
+        }
+        NsChip {
+            label: root.log-paused ? "Paused" : "Pause";
+            active: root.log-paused;
+            clicked => { root.toggle-log-pause(); }
+        }
+        NsButton {
+            label: "Clear";
+            compact: true;
+            clicked => { root.clear-logs(); }
+        }
+    }
+
+    NsCard {
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                NsInput {
+                    horizontal-stretch: 1;
+                    mono: true;
+                    text <=> root.lookup-domain;
+                    placeholder: "Lookup any domain through NetShift (e.g. cloudflare.com)...";
+                    accepted(v) => { root.run-lookup(v, root.lookup-qtype-idx); }
+                }
+                ComboBox {
+                    width: 96px;
+                    model: ["A", "AAAA", "HTTPS", "TXT", "MX", "CNAME"];
+                    current-index <=> root.lookup-qtype-idx;
+                }
+                NsButton {
+                    icon-name: "search";
+                    label: root.lookup-busy ? "Querying..." : "Lookup";
+                    tone: 1;
+                    enabled: !root.lookup-busy;
+                    clicked => { root.run-lookup(root.lookup-domain, root.lookup-qtype-idx); }
+                }
+            }
+            if root.lookup-result-text != "": HorizontalLayout {
+                spacing: 8px;
+                if root.lookup-meta-text != "": NsBadge { label: root.lookup-meta-text; badge-color: Theme.accent; }
+                Text {
+                    text: root.lookup-result-text;
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-family: Theme.font-mono;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        NsInput {
+            horizontal-stretch: 1;
+            text <=> root.log-search;
+            placeholder: "Filter live DNS traffic by domain, route, or IP...";
+            edited(v) => { root.log-search-changed(v); }
+        }
+        NsChip { label: "All"; active: root.log-filter == 0; clicked => { root.log-filter-changed(0); } }
+        NsChip { label: "Blocked"; active: root.log-filter == 1; clicked => { root.log-filter-changed(1); } }
+        NsChip { label: "Errors"; active: root.log-filter == 2; clicked => { root.log-filter-changed(2); } }
+        NsChip { label: "Hosts"; active: root.log-filter == 3; clicked => { root.log-filter-changed(3); } }
+        NsChip { label: "Enc/Proxy"; active: root.log-filter == 4; clicked => { root.log-filter-changed(4); } }
+    }
+
+    NsCard {
+        vertical-stretch: 1;
+        VerticalLayout {
+            Rectangle {
+                height: 30px;
+                background: Theme.bg-elevated;
+                border-top-left-radius: 10px;
+                border-top-right-radius: 10px;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 16px; spacing: 8px;
+                    Text { width: 64px; text: "TIME"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
+                    Text { horizontal-stretch: 2; preferred-width: 0px; text: "DOMAIN"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
+                    Text { width: 48px; text: "TYPE"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
+                    Text { width: 84px; text: "ROUTE"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
+                    Text { width: 52px; text: "RTT"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
+                    Text { horizontal-stretch: 1; preferred-width: 0px; text: "ANSWER"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
+                    Text { width: 116px; text: "1-CLICK RULE"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 0px;
+                    if !root.log-enabled: HorizontalLayout {
+                        padding: 24px;
+                        Text {
+                            text: "Live capture is OFF (zero overhead). Enable 'Capture Live Queries' above when local engine is active.";
+                            color: Theme.text-dim;
+                            font-size: 12.5px;
+                        }
+                    }
+                    if root.log-enabled && root.logs.length == 0: HorizontalLayout {
+                        padding: 24px;
+                        Text {
+                            text: "Waiting for DNS queries...";
+                            color: Theme.text-dim;
+                            font-size: 12.5px;
+                        }
+                    }
+                    for row in root.logs: Rectangle {
+                        height: 32px;
+                        background: transparent;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 16px; spacing: 8px;
+                            Text { width: 64px; text: row.time; color: Theme.text-dim; font-size: 11.5px; font-family: Theme.font-mono; vertical-alignment: center; }
+                            Text { horizontal-stretch: 2; preferred-width: 0px; text: row.domain; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-mono; vertical-alignment: center; overflow: elide; }
+                            Text { width: 48px; text: row.qtype; color: Theme.text-muted; font-size: 11px; font-family: Theme.font-mono; vertical-alignment: center; }
+                            HorizontalLayout {
+                                width: 84px; alignment: start;
+                                VerticalLayout {
+                                    alignment: center;
+                                    NsBadge {
+                                        label: row.route;
+                                        badge-color: row.status == "BLK" || row.status == "FAIL" || row.status == "ERR" || row.route == "ADBLOCK" ? Theme.danger
+                                            : row.route == "CACHE" || row.route == "HOSTS" ? Theme.success
+                                            : Theme.accent;
+                                    }
+                                }
+                            }
+                            Text {
+                                width: 52px;
+                                text: row.elapsed-ms + "ms";
+                                color: row.elapsed-ms <= 30 ? Theme.success : row.elapsed-ms <= 120 ? Theme.warning : Theme.danger;
+                                font-size: 11.5px;
+                                font-family: Theme.font-mono;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                text: row.answer;
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                font-family: Theme.font-mono;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            HorizontalLayout {
+                                width: 116px; spacing: 4px; alignment: end;
+                                VerticalLayout {
+                                    alignment: center;
+                                    NsButton {
+                                        label: "Block";
+                                        tone: 4;
+                                        compact: true;
+                                        clicked => { root.quick-block-domain(row.domain); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    NsButton {
+                                        label: "Bypass";
+                                        compact: true;
+                                        clicked => { root.quick-bypass-domain(row.domain); }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border-subtle; }
+                    }
+                }
+            }
+        }
+    }
+}

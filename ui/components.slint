@@ -1,0 +1,295 @@
+import { Theme } from "theme.slint";
+import { NsIcon } from "icons.slint";
+
+export component NsBadge inherits Rectangle {
+    in property <string> label;
+    in property <color> badge-color: Theme.accent;
+    height: 20px * Theme.scale;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.badge-color.transparentize(0.6);
+    background: root.badge-color.transparentize(0.86);
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.badge-color;
+            font-size: Theme.fs-xs;
+            font-weight: 600;
+            font-family: Theme.font-sans;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component NsButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-name: "";
+    // 0=subtle, 1=primary, 2=success, 3=danger, 4=ghost-danger
+    in property <int> tone: 0;
+    in property <bool> enabled: true;
+    in property <bool> compact: false;
+    callback clicked();
+
+    height: root.compact ? Theme.h-compact : Theme.h-ctrl;
+    min-width: root.label == "" ? (root.compact ? Theme.h-compact : Theme.h-ctrl) : 0px;
+    max-width: root.label == "" ? (root.compact ? Theme.h-compact : Theme.h-ctrl) : 10000px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 6px;
+    border-width: 1px;
+
+    property <bool> hovered: ta.has-hover && root.enabled;
+
+    background: !root.enabled ? Theme.bg-input
+        : root.tone == 1 ? (root.hovered ? Theme.primary-hover : Theme.primary)
+        : root.tone == 2 ? (root.hovered ? Theme.success : Theme.success.transparentize(0.86))
+        : root.tone == 3 ? (root.hovered ? Theme.danger : Theme.danger.transparentize(0.86))
+        : root.tone == 4 ? (root.hovered ? Theme.danger.transparentize(0.84) : Theme.bg-elevated)
+        : (root.hovered ? Theme.border : Theme.bg-elevated);
+
+    border-color: !root.enabled ? Theme.border-subtle
+        : root.tone == 1 ? Theme.primary
+        : root.tone == 2 ? Theme.success.transparentize(0.5)
+        : root.tone == 3 ? Theme.danger.transparentize(0.5)
+        : root.tone == 4 ? (root.hovered ? Theme.danger.transparentize(0.45) : Theme.border)
+        : Theme.border;
+
+    property <color> fg: !root.enabled ? Theme.text-dim
+        : root.tone == 1 ? #ffffff
+        : root.tone == 2 ? (root.hovered ? #06281e : Theme.success)
+        : root.tone == 3 ? (root.hovered ? #ffffff : Theme.danger)
+        : root.tone == 4 ? (root.hovered ? Theme.danger : Theme.text-muted)
+        : Theme.text-primary;
+
+    animate background { duration: 110ms; }
+    animate border-color { duration: 110ms; }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: root.label == "" ? 0px : (root.compact ? 9px : 12px);
+        padding-right: root.label == "" ? 0px : (root.compact ? 9px : 12px);
+        spacing: 6px;
+        alignment: center;
+        if root.icon-name != "": VerticalLayout {
+            alignment: center;
+            NsIcon {
+                name: root.icon-name;
+                icon-color: root.fg;
+                icon-size: root.compact ? 13px : 14px;
+            }
+        }
+        if root.label != "": Text {
+            text: root.label;
+            color: root.fg;
+            font-size: root.compact ? Theme.fs-sm : Theme.fs-base;
+            font-weight: 500;
+            font-family: Theme.font-sans;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component NsChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: Theme.h-compact;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 6px;
+    border-width: 1px;
+    background: root.active ? Theme.primary : (ta.has-hover ? Theme.bg-elevated : Theme.bg-input);
+    border-color: root.active ? Theme.primary : Theme.border;
+    animate background { duration: 100ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.active ? #ffffff : Theme.text-muted;
+            font-size: Theme.fs-base;
+            font-weight: root.active ? 600 : 400;
+            font-family: Theme.font-sans;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component NsCard inherits Rectangle {
+    in property <bool> highlighted: false;
+    vertical-stretch: 0;
+    border-radius: 10px;
+    border-width: 1px;
+    background: root.highlighted ? Theme.bg-active : Theme.bg-surface;
+    border-color: root.highlighted ? Theme.success.transparentize(0.45) : Theme.border;
+}
+
+export component NsInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <bool> enabled: true;
+    in property <bool> mono: false;
+    callback edited(string);
+    callback accepted(string);
+
+    height: Theme.h-ctrl;
+    border-radius: 6px;
+    border-width: 1px;
+    background: root.enabled ? Theme.bg-input : Theme.bg-surface;
+    border-color: inp.has-focus ? Theme.primary : Theme.border;
+    animate border-color { duration: 100ms; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Rectangle {
+            clip: true;
+            if root.text == "" && root.placeholder != "": Text {
+                x: 0;
+                width: 100%;
+                height: 100%;
+                text: root.placeholder;
+                color: Theme.text-dim;
+                font-size: Theme.fs-base;
+                font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+                vertical-alignment: center;
+            }
+            inp := TextInput {
+                width: 100%;
+                height: 100%;
+                text <=> root.text;
+                color: root.enabled ? Theme.text-primary : Theme.text-dim;
+                font-size: Theme.fs-base;
+                font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+                single-line: true;
+                read-only: !root.enabled;
+                vertical-alignment: center;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+        }
+    }
+}
+
+export component NsNavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-name;
+    in property <bool> active: false;
+    in property <string> badge-text: "";
+    callback clicked();
+
+    height: 36px * Theme.scale;
+    border-radius: 7px;
+    background: root.active ? Theme.bg-elevated : (ta.has-hover ? Theme.bg-elevated.transparentize(0.45) : transparent);
+    animate background { duration: 100ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    if root.active: Rectangle {
+        x: 0;
+        y: 8px;
+        width: 3px;
+        height: 20px;
+        border-radius: 2px;
+        background: Theme.primary;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            NsIcon {
+                name: root.icon-name;
+                icon-color: root.active ? Theme.primary : Theme.text-muted;
+                icon-size: 16px;
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text-primary : Theme.text-muted;
+            font-size: Theme.fs-md;
+            font-weight: root.active ? 600 : 400;
+            font-family: Theme.font-sans;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.badge-text != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 18px;
+                min-width: 22px;
+                border-radius: 9px;
+                background: root.active ? Theme.primary.transparentize(0.82) : Theme.bg-input;
+                HorizontalLayout {
+                    padding-left: 6px; padding-right: 6px; alignment: center;
+                    Text {
+                        text: root.badge-text;
+                        color: root.active ? Theme.accent : Theme.text-dim;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component NsStatCard inherits NsCard {
+    in property <string> label;
+    in property <string> value;
+    in property <string> sub: "";
+    in property <color> value-color: Theme.text-primary;
+    height: 78px * Theme.scale;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 3px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: Theme.text-dim;
+            font-size: Theme.fs-xs;
+            font-weight: 600;
+            font-family: Theme.font-sans;
+        }
+        Text {
+            text: root.value;
+            color: root.value-color;
+            font-size: Theme.fs-xl;
+            font-weight: 700;
+            font-family: Theme.font-mono;
+        }
+        if root.sub != "": Text {
+            text: root.sub;
+            color: Theme.text-muted;
+            font-size: Theme.fs-xs;
+            font-family: Theme.font-sans;
+        }
+    }
+}

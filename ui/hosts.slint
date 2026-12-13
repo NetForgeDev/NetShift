@@ -1,0 +1,243 @@
+import { CheckBox, ComboBox, ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { NsBadge, NsButton, NsCard, NsInput } from "components.slint";
+import { HostRuleItem } from "types.slint";
+
+export component HostsView inherits Rectangle {
+    in property <[HostRuleItem]> rules;
+    in property <string> engine-badge-text;
+    in property <bool> engine-running;
+
+    in-out property <string> draft-pattern;
+    in-out property <int> draft-kind-idx;
+    in-out property <string> draft-target;
+    in-out property <string> draft-secondary;
+    in-out property <string> draft-note;
+    in property <int> editing-rule-idx;
+
+    in-out property <string> test-domain;
+    in property <string> test-result;
+
+    in-out property <bool> bulk-open;
+    in-out property <string> bulk-text;
+
+    callback save-rule();
+    callback edit-rule(int);
+    callback cancel-rule-edit();
+    callback toggle-rule(int, bool);
+    callback delete-rule(int);
+    callback test-match(string);
+    callback open-bulk();
+    callback save-bulk(string);
+    callback close-bulk();
+
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Split-DNS & Custom Hosts Rules";
+                color: Theme.text-primary;
+                font-size: 20px;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                NsBadge {
+                    label: root.engine-badge-text;
+                    badge-color: root.engine-running ? Theme.success : Theme.warning;
+                }
+            }
+            NsButton {
+                label: "Bulk Editor";
+                compact: true;
+                clicked => { root.open-bulk(); }
+            }
+        }
+
+        NsCard {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 3px;
+                        Text { text: "Domain Pattern (*.sub, **.all, ~keyword)"; color: Theme.text-muted; font-size: 11px; }
+                        NsInput { mono: true; text <=> root.draft-pattern; placeholder: "**.example.com"; }
+                    }
+                    VerticalLayout {
+                        width: 170px; spacing: 3px;
+                        Text { text: "Action"; color: Theme.text-muted; font-size: 11px; }
+                        ComboBox {
+                            model: ["Static IP(s)", "Block (0.0.0.0 / NXD)", "Custom DNS Server", "SOCKS5 / HTTP Proxy", "Bypass (Direct DNS)"];
+                            current-index <=> root.draft-kind-idx;
+                        }
+                    }
+                    VerticalLayout {
+                        width: 160px; spacing: 3px;
+                        Text { text: "Note (optional)"; color: Theme.text-muted; font-size: 11px; }
+                        NsInput { text <=> root.draft-note; placeholder: "Work / Adblock"; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.draft-kind-idx == 0: NsInput {
+                        horizontal-stretch: 1; mono: true;
+                        text <=> root.draft-target;
+                        placeholder: "Target IPv4 / IPv6 (comma-separated, e.g. 127.0.0.1, 10.0.0.5)";
+                    }
+                    if root.draft-kind-idx == 2: NsInput {
+                        horizontal-stretch: 1; mono: true;
+                        text <=> root.draft-target;
+                        placeholder: "Custom DNS (e.g. 10.10.0.2:53 or https://dns.google/dns-query)";
+                    }
+                    if root.draft-kind-idx == 3: HorizontalLayout {
+                        horizontal-stretch: 1; spacing: 8px;
+                        NsInput { horizontal-stretch: 1; mono: true; text <=> root.draft-target; placeholder: "socks5://127.0.0.1:2080"; }
+                        NsInput { horizontal-stretch: 1; mono: true; text <=> root.draft-secondary; placeholder: "https://1.1.1.1/dns-query"; }
+                    }
+                    if root.draft-kind-idx == 1 || root.draft-kind-idx == 4: Text {
+                        horizontal-stretch: 1;
+                        text: root.draft-kind-idx == 1
+                            ? "Returns 0.0.0.0 / :: / NXDOMAIN immediately inside the local DNS engine."
+                            : "Bypasses proxy/tunnel rules and resolves directly via system/plain DNS.";
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    NsButton {
+                        label: root.editing-rule-idx >= 0 ? "Update Rule" : "+ Add Rule";
+                        tone: 2;
+                        clicked => { root.save-rule(); }
+                    }
+                    if root.editing-rule-idx >= 0: NsButton {
+                        label: "Cancel";
+                        clicked => { root.cancel-rule-edit(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    NsInput {
+                        horizontal-stretch: 1; mono: true;
+                        text <=> root.test-domain;
+                        placeholder: "Test which rule matches a domain (e.g. ads.example.com)...";
+                        accepted(v) => { root.test-match(v); }
+                    }
+                    NsButton {
+                        label: "Test Match";
+                        compact: true;
+                        clicked => { root.test-match(root.test-domain); }
+                    }
+                    if root.test-result != "": VerticalLayout {
+                        alignment: center;
+                        NsBadge { label: root.test-result; badge-color: Theme.accent; }
+                    }
+                }
+            }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 6px;
+                padding-right: 10px;
+
+                if root.rules.length == 0: NsCard {
+                    HorizontalLayout {
+                        padding: 20px;
+                        Text {
+                            text: "No custom host or Split-DNS rules configured yet.";
+                            color: Theme.text-dim;
+                            font-size: 12.5px;
+                        }
+                    }
+                }
+
+                for r[idx] in root.rules: NsCard {
+                    highlighted: r.enabled;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+                        CheckBox {
+                            checked: r.enabled;
+                            toggled => { root.toggle-rule(idx, self.checked); }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                Text {
+                                    text: r.pattern;
+                                    color: r.enabled ? Theme.text-primary : Theme.text-dim;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    font-family: Theme.font-mono;
+                                    vertical-alignment: center;
+                                }
+                                NsBadge {
+                                    label: r.kind-tag;
+                                    badge-color: r.kind-tag == "BLOCK" ? Theme.danger
+                                        : r.kind-tag == "IP" ? Theme.success
+                                        : r.kind-tag == "DNS" ? Theme.accent
+                                        : Theme.warning;
+                                }
+                            }
+                            Text {
+                                text: r.note == "" ? r.summary : (r.summary + "  ·  " + r.note);
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                font-family: Theme.font-mono;
+                                overflow: elide;
+                            }
+                        }
+                        VerticalLayout { alignment: center; NsButton { icon-name: "edit"; label: "Edit"; compact: true; clicked => { root.edit-rule(idx); } } }
+                        VerticalLayout { alignment: center; NsButton { icon-name: "trash"; tone: 4; compact: true; clicked => { root.delete-rule(idx); } } }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.bulk-open: Rectangle {
+        width: 100%; height: 100%;
+        background: #00000088;
+        TouchArea {}
+        NsCard {
+            x: 36px; y: 24px;
+            width: parent.width - 72px;
+            height: parent.height - 48px;
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                HorizontalLayout {
+                    Text { text: "Bulk Hosts & Split-DNS Editor"; color: Theme.text-primary; font-size: 16px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    NsButton { icon-name: "close"; compact: true; clicked => { root.close-bulk(); } }
+                }
+                Text {
+                    text: "Syntax: IP1,IP2 domain | block domain | bypass domain | dns://server domain | proxy://url|up domain | #! = disabled";
+                    color: Theme.text-dim; font-size: 11.5px; font-family: Theme.font-mono;
+                }
+                TextEdit {
+                    vertical-stretch: 1;
+                    text <=> root.bulk-text;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    NsButton { label: "Save All Rules"; tone: 2; clicked => { root.save-bulk(root.bulk-text); } }
+                    NsButton { label: "Cancel"; clicked => { root.close-bulk(); } }
+                }
+            }
+        }
+    }
+}

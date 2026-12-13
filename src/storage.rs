@@ -1,29 +1,59 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use crate::domain::hosts::{CompactBlocklist, domain_hash128};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::hosts::HostRule;
-use crate::domain::profile::{DnsEndpointKind, NetworkProfile};
+use crate::domain::hosts::{HostRule, RuleGroup};
+use crate::domain::matcher::AdapterState;
+use crate::domain::presets::GLOBAL_DNS_PRESETS;
+use crate::domain::profile::{
+    AdapterTarget, DnsEndpoint, DnsEndpointKind, NetworkProfile, ProfileMode,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
     #[default]
-    Obsidian,
+    FluentDark,
+    FluentLight,
     Midnight,
     Nord,
-    Daylight,
 }
 
-impl std::fmt::Display for ThemePreset {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ThemePreset {
+    pub const ALL: [Self; 4] = [
+        Self::FluentDark,
+        Self::FluentLight,
+        Self::Midnight,
+        Self::Nord,
+    ];
+
+    pub const fn index(self) -> usize {
         match self {
-            Self::Obsidian => write!(f, "Obsidian Dark"),
-            Self::Midnight => write!(f, "Midnight Blue"),
-            Self::Nord => write!(f, "Nord Slate"),
-            Self::Daylight => write!(f, "Daylight"),
+            Self::FluentDark => 0,
+            Self::FluentLight => 1,
+            Self::Midnight => 2,
+            Self::Nord => 3,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::FluentLight,
+            2 => Self::Midnight,
+            3 => Self::Nord,
+            _ => Self::FluentDark,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FluentDark => "Fluent Dark",
+            Self::FluentLight => "Fluent Light",
+            Self::Midnight => "Midnight Blue",
+            Self::Nord => "Nord Slate",
         }
     }
 }
@@ -32,15 +62,15 @@ impl std::fmt::Display for ThemePreset {
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundMode {
     #[default]
-    TrayWhenEngineActive,
+    TrayWorker,
     WindowsService,
 }
 
-impl std::fmt::Display for BackgroundMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl BackgroundMode {
+    pub const fn label(self) -> &'static str {
         match self {
-            Self::TrayWhenEngineActive => write!(f, "System Tray (when Local DNS active)"),
-            Self::WindowsService => write!(f, "Windows Service (headless)"),
+            Self::TrayWorker => "Lightweight Tray Worker (~4 MB RAM)",
+            Self::WindowsService => "Windows Service (Headless Background)",
         }
     }
 }
@@ -59,7 +89,9 @@ pub struct LearnedHistory {
 
 fn push_unique(list: &mut Vec<String>, val: String) {
     let clean = val.trim().to_string();
-    if clean.is_empty() { return; }
+    if clean.is_empty() {
+        return;
+    }
     list.retain(|x| !x.eq_ignore_ascii_case(&clean));
     list.insert(0, clean);
     list.truncate(12);
@@ -67,32 +99,52 @@ fn push_unique(list: &mut Vec<String>, val: String) {
 
 impl LearnedHistory {
     pub fn learn_from(&mut self, p: &NetworkProfile) {
-        if let Some(m) = p.ipv4.subnet_mask { push_unique(&mut self.subnets, m.to_string()); }
-        if let Some(g) = p.ipv4.gateway { push_unique(&mut self.gateways, g.to_string()); }
+        if let Some(m) = p.ipv4.subnet_mask {
+            push_unique(&mut self.subnets, m.to_string());
+        }
+        if let Some(g) = p.ipv4.gateway {
+            push_unique(&mut self.gateways, g.to_string());
+        }
         for ep in &p.dns_list {
             match ep.kind {
                 DnsEndpointKind::Plain => {
                     for val in [&ep.target, &ep.secondary] {
                         if !val.trim().is_empty() {
-                            if val.contains(':') { push_unique(&mut self.dns6, val.clone()); } else { push_unique(&mut self.dns4, val.clone()); }
+                            if val.contains(':') {
+                                push_unique(&mut self.dns6, val.clone());
+                            } else {
+                                push_unique(&mut self.dns4, val.clone());
+                            }
                         }
                     }
                 }
                 DnsEndpointKind::DoH => push_unique(&mut self.doh_urls, ep.target.clone()),
-                DnsEndpointKind::DoT | DnsEndpointKind::DoQ => push_unique(&mut self.dot_hosts, ep.target.clone()),
+                DnsEndpointKind::DoT | DnsEndpointKind::DoQ => {
+                    push_unique(&mut self.dot_hosts, ep.target.clone())
+                }
                 DnsEndpointKind::Proxy => push_unique(&mut self.proxies, ep.target.clone()),
             }
         }
     }
 }
 
-fn default_scale() -> f32 { 1.08 }
-fn default_true() -> bool { true }
-fn default_local_ip() -> String { "127.53.53.1".into() }
+fn default_scale() -> f32 {
+    1.0
+}
+fn default_true() -> bool {
+    true
+}
+fn default_local_ip() -> String {
+    "127.53.53.1".into()
+}
+fn default_rollback_secs() -> u64 {
+    15
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    #[serde(default = "default_rollback_secs")]
     pub rollback_confirm_secs: u64,
     pub theme: ThemePreset,
     #[serde(default = "default_scale")]
@@ -107,20 +159,26 @@ pub struct AppSettings {
     pub poison_ips: Vec<String>,
     #[serde(default)]
     pub optimize_fastest_ip: bool,
+    #[serde(default)]
+    pub fallback_profile: Option<String>,
+    #[serde(default)]
+    pub app_proxy: String,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            rollback_confirm_secs: 15,
-            theme: ThemePreset::Obsidian,
+            rollback_confirm_secs: default_rollback_secs(),
+            theme: ThemePreset::FluentDark,
             ui_scale: default_scale(),
             auto_check_updates: true,
-            background_mode: BackgroundMode::TrayWhenEngineActive,
+            background_mode: BackgroundMode::TrayWorker,
             start_with_windows: false,
             local_dns_ip: default_local_ip(),
             poison_ips: Vec::new(),
             optimize_fastest_ip: false,
+            fallback_profile: None,
+            app_proxy: String::new(),
         }
     }
 }
@@ -130,11 +188,18 @@ impl Default for AppSettings {
 pub struct ProfileStore {
     pub profiles: Vec<NetworkProfile>,
     pub host_rules: Vec<HostRule>,
+    pub rule_groups: Vec<RuleGroup>,
     pub active_local_profile: Option<String>,
     pub active_local_adapter: Option<String>,
     pub last_system_dns: Option<std::net::IpAddr>,
     pub settings: AppSettings,
     pub learned: LearnedHistory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmergencySnapshot {
+    pub adapter_name: String,
+    pub previous_state: AdapterState,
 }
 
 #[derive(Debug, Error)]
@@ -146,13 +211,20 @@ pub enum StorageError {
 }
 
 pub fn is_portable_mode() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false; };
-    let Some(dir) = exe.parent() else { return false; };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
     dir.join(".portable").exists() || dir.join("netshift.json").exists()
 }
 
 pub fn default_config_path() -> PathBuf {
-    if is_portable_mode() && let Ok(exe) = std::env::current_exe() && let Some(dir) = exe.parent() {
+    if is_portable_mode()
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
         return dir.join("netshift.json");
     }
     if let Some(pd) = std::env::var_os("ProgramData") {
@@ -161,13 +233,21 @@ pub fn default_config_path() -> PathBuf {
     PathBuf::from("netshift_config.json")
 }
 
+pub fn emergency_snapshot_path(config_path: &Path) -> PathBuf {
+    config_path.with_file_name("emergency_snapshot.json")
+}
+
 pub fn load_store(path: &Path) -> Result<ProfileStore, StorageError> {
     if !path.exists() {
-        if !is_portable_mode() && let Some(ad) = std::env::var_os("APPDATA") {
+        if !is_portable_mode()
+            && let Some(ad) = std::env::var_os("APPDATA")
+        {
             let legacy = PathBuf::from(ad).join("NetShift").join("config.json");
             if legacy.exists() {
                 let raw = fs::read_to_string(legacy)?;
-                let store: ProfileStore = serde_json::from_str(&raw)?;
+                let mut val: serde_json::Value = serde_json::from_str(&raw)?;
+                migrate_legacy_json(&mut val);
+                let store: ProfileStore = serde_json::from_value(val)?;
                 let _ = save_store(path, &store);
                 return Ok(store);
             }
@@ -180,26 +260,82 @@ pub fn load_store(path: &Path) -> Result<ProfileStore, StorageError> {
     Ok(serde_json::from_value(val)?)
 }
 
-fn migrate_legacy_json(root: &mut serde_json::Value) {
+pub fn migrate_legacy_json(root: &mut serde_json::Value) {
     if let Some(st) = root.get_mut("settings").and_then(|s| s.as_object_mut()) {
-        let gui = st.remove("start_gui_with_windows").and_then(|v| v.as_bool()).unwrap_or(false);
-        let svc = st.remove("start_service_with_windows").and_then(|v| v.as_bool()).unwrap_or(false);
-        if !st.contains_key("start_with_windows") {
-            st.insert("start_with_windows".into(), serde_json::Value::Bool(gui || svc));
+        let gui = st
+            .remove("start_gui_with_windows")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let svc = st
+            .remove("start_service_with_windows")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !st.contains_key("start_with_windows") && (gui || svc) {
+            st.insert("start_with_windows".into(), serde_json::Value::Bool(true));
+        }
+        if let Some(theme) = st.get("theme").and_then(|v| v.as_str()) {
+            let mapped = match theme {
+                "obsidian" => Some("fluent_dark"),
+                "daylight" => Some("fluent_light"),
+                _ => None,
+            };
+            if let Some(m) = mapped {
+                st.insert("theme".into(), serde_json::Value::String(m.into()));
+            }
+        }
+        if let Some(bg) = st.get("background_mode").and_then(|v| v.as_str())
+            && bg == "tray_when_engine_active"
+        {
+            st.insert(
+                "background_mode".into(),
+                serde_json::Value::String("tray_worker".into()),
+            );
         }
     }
-    let Some(arr) = root.get_mut("profiles").and_then(|p| p.as_array_mut()) else { return; };
+
+    let Some(arr) = root.get_mut("profiles").and_then(|p| p.as_array_mut()) else {
+        return;
+    };
     for prof in arr {
-        let Some(obj) = prof.as_object_mut() else { continue; };
-        if obj.contains_key("dns_list") { continue; }
+        let Some(obj) = prof.as_object_mut() else {
+            continue;
+        };
+        if obj.contains_key("dns_list") {
+            continue;
+        }
         let mut list = Vec::new();
         if let Some(tr) = obj.get("transport").and_then(|t| t.as_object()) {
             let kind = tr.get("kind").and_then(|k| k.as_str()).unwrap_or("plain");
-            let boot = obj.get("dns4").and_then(|d| d.get("primary")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let boot = obj
+                .get("dns4")
+                .and_then(|d| d.get("primary"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             match kind {
-                "do_h" => if let Some(u) = tr.get("url").and_then(|v| v.as_str()) { list.push(serde_json::json!({"enabled": true, "kind": "do_h", "target": u, "secondary": boot})); },
-                "do_t" | "do_q" => if let Some(h) = tr.get("host").and_then(|v| v.as_str()) { let port = tr.get("port").and_then(|v| v.as_u64()).unwrap_or(853); list.push(serde_json::json!({"enabled": true, "kind": kind, "target": format!("{h}:{port}"), "secondary": boot})); },
-                "proxy" => if let Some(p) = tr.get("proxy_url").and_then(|v| v.as_str()) { let up = tr.get("upstream").and_then(|v| v.as_str()).unwrap_or(""); list.push(serde_json::json!({"enabled": true, "kind": "proxy", "target": p, "secondary": up})); },
+                "do_h" => {
+                    if let Some(u) = tr.get("url").and_then(|v| v.as_str()) {
+                        list.push(serde_json::json!({
+                            "enabled": true, "kind": "do_h", "target": u, "secondary": boot
+                        }));
+                    }
+                }
+                "do_t" | "do_q" => {
+                    if let Some(h) = tr.get("host").and_then(|v| v.as_str()) {
+                        let port = tr.get("port").and_then(|v| v.as_u64()).unwrap_or(853);
+                        list.push(serde_json::json!({
+                            "enabled": true, "kind": kind, "target": format!("{h}:{port}"), "secondary": boot
+                        }));
+                    }
+                }
+                "proxy" => {
+                    if let Some(p) = tr.get("proxy_url").and_then(|v| v.as_str()) {
+                        let up = tr.get("upstream").and_then(|v| v.as_str()).unwrap_or("");
+                        list.push(serde_json::json!({
+                            "enabled": true, "kind": "proxy", "target": p, "secondary": up
+                        }));
+                    }
+                }
                 _ => {}
             }
         }
@@ -207,7 +343,9 @@ fn migrate_legacy_json(root: &mut serde_json::Value) {
             if let Some(pair) = obj.get(key) {
                 for slot in ["primary", "secondary"] {
                     if let Some(ip) = pair.get(slot).and_then(|v| v.as_str()) {
-                        list.push(serde_json::json!({"enabled": true, "kind": "plain", "target": ip, "secondary": ""}));
+                        list.push(serde_json::json!({
+                            "enabled": true, "kind": "plain", "target": ip, "secondary": ""
+                        }));
                     }
                 }
             }
@@ -216,13 +354,224 @@ fn migrate_legacy_json(root: &mut serde_json::Value) {
     }
 }
 
+fn atomic_replace(tmp_path: &Path, dst_path: &Path) -> Result<(), std::io::Error> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        use windows::core::PCWSTR;
+
+        let src: Vec<u16> = tmp_path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let dst: Vec<u16> = dst_path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        for attempt in 0..3 {
+            let res = unsafe {
+                MoveFileExW(
+                    PCWSTR(src.as_ptr()),
+                    PCWSTR(dst.as_ptr()),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if res.is_ok() {
+                return Ok(());
+            }
+            if attempt < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            } else {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp_path, dst_path)
+    }
+}
+
 pub fn save_store(path: &Path, store: &ProfileStore) -> Result<(), StorageError> {
-    if let Some(parent) = path.parent() && !parent.as_os_str().is_empty() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(store)?;
-    let tmp_path = path.with_extension("json.tmp");
+    let tmp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
     fs::write(&tmp_path, json)?;
-    fs::rename(&tmp_path, path)?;
+    if let Err(err) = atomic_replace(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(StorageError::Io(err));
+    }
     Ok(())
+}
+
+pub fn save_emergency_snapshot(
+    config_path: &Path,
+    snap: &EmergencySnapshot,
+) -> Result<(), StorageError> {
+    let p = emergency_snapshot_path(config_path);
+    if p.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = p.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(snap)?;
+    let tmp = p.with_extension("json.tmp");
+    fs::write(&tmp, json)?;
+    atomic_replace(&tmp, &p)?;
+    Ok(())
+}
+
+pub fn load_emergency_snapshot(config_path: &Path) -> Option<EmergencySnapshot> {
+    let p = emergency_snapshot_path(config_path);
+    let raw = fs::read_to_string(p).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn clear_emergency_snapshot(config_path: &Path) {
+    let _ = fs::remove_file(emergency_snapshot_path(config_path));
+}
+
+pub fn import_global_presets(store: &mut ProfileStore) -> usize {
+    let mut added = 0;
+    for preset in GLOBAL_DNS_PRESETS {
+        if store
+            .profiles
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(preset.name))
+        {
+            continue;
+        }
+        let (v4s, v6s) = (preset.dns4.servers(), preset.dns6.servers());
+        let dns_list: Vec<DnsEndpoint> = (0..v4s.len().max(v6s.len()))
+            .map(|i| DnsEndpoint {
+                enabled: true,
+                kind: DnsEndpointKind::Plain,
+                target: v4s.get(i).map_or_else(String::new, ToString::to_string),
+                secondary: v6s.get(i).map_or_else(String::new, ToString::to_string),
+            })
+            .collect();
+        store.profiles.push(NetworkProfile {
+            name: preset.name.into(),
+            target: AdapterTarget::Auto,
+            mode: ProfileMode::DnsOnly,
+            dns_list,
+            ..Default::default()
+        });
+        added += 1;
+    }
+    added
+}
+
+pub fn export_profile_json(profile: &NetworkProfile) -> Result<String, StorageError> {
+    Ok(serde_json::to_string_pretty(profile)?)
+}
+
+pub fn import_profile_json(raw: &str) -> Result<NetworkProfile, String> {
+    let parsed: NetworkProfile = serde_json::from_str(raw).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let normalized = parsed.normalized();
+    normalized.validate().map_err(|e| e.to_string())?;
+    Ok(normalized)
+}
+
+pub fn blocklists_dir(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .map_or_else(|| PathBuf::from("blocklists"), |p| p.join("blocklists"))
+}
+
+pub fn sanitize_group_id(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "custom_list".into()
+    } else {
+        clean
+    }
+}
+
+pub fn blocklist_file_path(config_path: &Path, id: &str) -> PathBuf {
+    blocklists_dir(config_path).join(format!("{}.txt", sanitize_group_id(id)))
+}
+
+pub fn save_blocklist_domains(
+    config_path: &Path,
+    id: &str,
+    domains: &[String],
+) -> Result<(), StorageError> {
+    let path = blocklist_file_path(config_path, id);
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("txt.tmp.{}", std::process::id()));
+    fs::write(&tmp, domains.join("\n"))?;
+    if let Err(err) = atomic_replace(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(StorageError::Io(err));
+    }
+    Ok(())
+}
+
+pub fn delete_blocklist_file(config_path: &Path, id: &str) {
+    let _ = fs::remove_file(blocklist_file_path(config_path, id));
+}
+
+pub fn load_all_enabled_blocked_domains(
+    config_path: &Path,
+    groups: &[RuleGroup],
+) -> CompactBlocklist {
+    let est: usize = groups
+        .iter()
+        .filter(|g| g.enabled)
+        .map(|g| g.rule_count.max(g.rules.len()))
+        .sum();
+    let mut hashes = Vec::with_capacity(est);
+    for g in groups.iter().filter(|g| g.enabled) {
+        if !g.id.is_empty() {
+            let p = blocklist_file_path(config_path, &g.id);
+            if let Ok(raw) = fs::read_to_string(p) {
+                for line in raw.lines() {
+                    let t = line.trim();
+                    if !t.is_empty() {
+                        hashes.push(domain_hash128(t));
+                    }
+                }
+            }
+        }
+        for r in &g.rules {
+            if r.enabled {
+                let d = r
+                    .pattern
+                    .trim_start_matches("**.")
+                    .trim_start_matches("*.")
+                    .trim();
+                if !d.is_empty() {
+                    hashes.push(domain_hash128(d));
+                }
+            }
+        }
+    }
+    CompactBlocklist::from_hashes(hashes)
 }

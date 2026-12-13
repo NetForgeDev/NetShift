@@ -4,6 +4,11 @@ mod icon;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/ui/icon.rs");
+    println!("cargo:rerun-if-changed=ui");
+
+    let slint_cfg = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    slint_build::compile_with_config("ui/main.slint", slint_cfg)
+        .expect("failed to compile Slint UI");
 
     if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return;
@@ -20,7 +25,11 @@ fn main() {
         println!("cargo:rerun-if-changed=assets/netshift.ico");
 
         let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
-        let level = if is_release { "requireAdministrator" } else { "asInvoker" };
+        let level = if is_release {
+            "requireAdministrator"
+        } else {
+            "asInvoker"
+        };
         let manifest = format!(
             r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -38,7 +47,7 @@ fn main() {
             .set("ProductName", "NetShift")
             .set("CompanyName", "NetForgeDev")
             .set("LegalCopyright", "Copyright (c) 2026 NetForgeDev (GPL-3.0)")
-            .set("FileDescription", "NetShift Network Profile & DNS Manager")
+            .set("FileDescription", "NetShift Network Profile & Encrypted DNS Manager")
             .set_manifest(&manifest);
         res.compile().expect("failed to compile Windows resources");
     }

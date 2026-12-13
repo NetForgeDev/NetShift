@@ -1,0 +1,18 @@
+name: Feature Request
+description: Suggest a new feature or improvement for NetShift
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What problem does this feature solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would expect this to work in NetShift.
+    validations:
+      required: true

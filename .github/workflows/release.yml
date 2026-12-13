@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -22,15 +23,28 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - run: cargo test
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo build --release
+      - name: Lint & Test
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
 
-      - name: Package Portable ZIP and NSIS Installer
+      - name: Build Release Binary
+        run: cargo build --release
+
+      - name: Package Portable ZIP, NSIS Installer & Checksums
         shell: pwsh
         run: |
-          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;${env:ProgramFiles}\NSIS" }
-          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;${env:ProgramFiles}\NSIS"
+          }
+          $isTag = $env:GITHUB_REF_TYPE -eq "tag"
+          $ver = if ($isTag) {
+            $env:GITHUB_REF_NAME.TrimStart('v')
+          } else {
+            ((Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value)
+          }
+
           makensis "/DVERSION=$ver" installer/netshift.nsi
 
           New-Item -ItemType Directory -Force -Path "portable_pkg" | Out-Null
@@ -40,24 +54,31 @@ jobs:
           New-Item -ItemType File -Force -Path "portable_pkg\.portable" | Out-Null
           Compress-Archive -Path "portable_pkg\*" -DestinationPath "NetShift-Portable.zip" -Force
 
-          $tag = $env:GITHUB_REF_NAME
-          $msg = (git for-each-ref --format="%(contents)" "refs/tags/$tag" | Out-String).Trim()
-          $files = @("target\release\NetShift.exe", "NetShift-Setup.exe", "NetShift-Portable.zip")
+          $msg = if ($isTag) {
+            (git for-each-ref --format="%(contents)" "refs/tags/$($env:GITHUB_REF_NAME)" | Out-String).Trim()
+          } else { "" }
+
+          $files = @("NetShift-Setup.exe", "NetShift-Portable.zip")
           $sums = foreach ($f in $files) {
-            $h = (Get-FileHash $f -Algorithm SHA256).Hash
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
             "$h  $([System.IO.Path]::GetFileName($f))"
           }
-          $sums | Out-File -Encoding utf8 "SHA256SUMS.txt"
+          $sums | Out-File -Encoding ascii "SHA256SUMS.txt"
+
           $body = if ($msg) { "$msg`n`n" } else { "" }
+          $body += "### Downloads`n"
+          $body += "- **\`NetShift-Setup.exe\`** — Windows Installer (installs/upgrades cleanly, stops running service/tray automatically)`n"
+          $body += "- **\`NetShift-Portable.zip\`** — Portable Edition (extract & run anywhere, self-contained config)`n`n"
           $body += "### Checksums (SHA-256)`n``````text`n$($sums -join "`n")`n``````"
           $body | Out-File -Encoding utf8 "release_notes.md"
 
-      - uses: softprops/action-gh-release@v2
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
         with:
           body_path: release_notes.md
           generate_release_notes: true
           files: |
-            target/release/NetShift.exe
             NetShift-Setup.exe
             NetShift-Portable.zip
             SHA256SUMS.txt
