@@ -37,6 +37,7 @@ pub enum PendingConfirm {
     DeleteHostRule(usize, String),
     DeleteRuleGroup(usize, String),
     RemoveService,
+    RestoreBackup(Box<ProfileStore>),
     InstallUpdate,
 }
 
@@ -58,6 +59,7 @@ pub struct AppState {
     pub ed_dns_list: Vec<DnsEndpoint>,
     pub ed_editing_dns_idx: Option<usize>,
     pub host_editing_idx: Option<usize>,
+    pub group_editing_idx: Option<usize>,
     pub pending_confirm: Option<PendingConfirm>,
     pub pending_rollback: Option<(AdapterSnapshot, u64)>,
     pub latest_release: Option<ReleaseInfo>,
@@ -86,6 +88,7 @@ impl AppState {
             ed_dns_list: Vec::new(),
             ed_editing_dns_idx: None,
             host_editing_idx: None,
+            group_editing_idx: None,
             pending_confirm: None,
             pending_rollback: None,
             latest_release: None,
@@ -378,7 +381,16 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     app.set_current_version(CURRENT_VERSION.into());
     app.set_is_portable(is_portable_mode());
     app.set_profiles_count_badge(st.store.profiles.len().to_string().into());
-    app.set_rules_count_badge(st.store.host_rules.len().to_string().into());
+    app.set_split_dns_enabled(st.store.settings.split_dns_enabled);
+    app.set_adblock_enabled(st.store.settings.adblock_enabled);
+    app.set_rules_count_badge(
+        if st.store.settings.split_dns_enabled {
+            st.store.host_rules.len().to_string()
+        } else {
+            "OFF".into()
+        }
+        .into(),
+    );
     let total_blocked: usize = st
         .store
         .rule_groups
@@ -386,7 +398,9 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
         .filter(|g| g.enabled)
         .map(|g| if g.rule_count > 0 { g.rule_count } else { g.rules.len() })
         .sum();
-    let bl_badge = if total_blocked >= 1000 {
+    let bl_badge = if !st.store.settings.adblock_enabled {
+        "OFF".into()
+    } else if total_blocked >= 1000 {
         format!("{}k", total_blocked / 1000)
     } else {
         total_blocked.to_string()

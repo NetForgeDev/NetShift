@@ -2,6 +2,14 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.3.0] - 2026-12-14
+
+### Added
+- **Master Enable/Pause Switches for Split-DNS & Adblock:** One-click toggles (ON by default) to pause/resume all Split-DNS rules or all Adblock blocklists instantaneously—pausing Adblock also frees in-memory blocklist RAM immediately and shows an `OFF` badge in the sidebar.
+- **Edit Adblock Blocklists:** Edit any subscribed blocklist's display name or URL/file path directly (automatically re-fetching if the URL changed).
+- **Backup & Restore (`.json`):** Native Windows Save/Open dialogs in Settings to export and restore all profiles, Split-DNS rules, blocklist subscriptions, and settings (with legacy v1.x migration and confirmation dialog).
+- **Subtle Update Indicator:** Non-intrusive `↑ vX.Y.Z` pill in the sidebar header & `NEW` badge on Settings whenever a new GitHub release is available—clicking jumps straight to the Updates section.
+
 ## [2.2.1] - 2026-12-14
 
 ### Fixed

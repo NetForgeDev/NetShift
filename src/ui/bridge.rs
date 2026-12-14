@@ -33,8 +33,9 @@ use crate::platform::windows::ipc::{self, EngineStatusDto, IpcRequest, IpcRespon
 use crate::platform::windows::monitor::NetworkMonitor;
 use crate::platform::windows::{WindowsBackend, apply, extras, service};
 use crate::storage::{
-    BackgroundMode, ThemePreset, default_config_path, delete_blocklist_file, export_profile_json,
-    import_global_presets, load_stats, load_store, sanitize_group_id, save_stats, save_store,
+    BackgroundMode, ProfileStore, ThemePreset, default_config_path, delete_blocklist_file,
+    export_profile_json, import_global_presets, load_stats, load_store, migrate_legacy_json,
+    sanitize_group_id, save_stats, save_store,
 };
 use crate::updater::{
     CURRENT_VERSION, REPO_URL, check_latest_release, download_and_apply_update,
@@ -809,6 +810,36 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                             refresh_snapshot_async(w2, s2);
                         });
                     });
+                }
+                PendingConfirm::RestoreBackup(restored) => {
+                    if let Ok(mut st) = st_arc.lock() {
+                        // Preserve currently running local adapter/profile binding safely
+                        let active_p = st.store.active_local_profile.clone();
+                        let active_a = st.store.active_local_adapter.clone();
+                        st.store = *restored;
+                        if active_p
+                            .as_deref()
+                            .is_some_and(|n| st.store.profiles.iter().any(|p| p.name == n))
+                        {
+                            st.store.active_local_profile = active_p;
+                            st.store.active_local_adapter = active_a;
+                        } else {
+                            st.store.active_local_profile = None;
+                            st.store.active_local_adapter = None;
+                        }
+                        let _ = st.save();
+                        if let Some(app) = weak.upgrade() {
+                            app.set_poison_ips_text(st.store.settings.poison_ips.join("\n").into());
+                            sync_all_ui(&app, &st);
+                        }
+                    }
+                    notify_engine_reload();
+                    show_toast(
+                        &weak,
+                        &st_arc,
+                        1,
+                        "Backup restored (run 'Update All' in Adblock if lists need download)",
+                    );
                 }
                 PendingConfirm::InstallUpdate => {
                     let (rel, app_proxy) = st_arc
@@ -1647,6 +1678,95 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
         let weak = app.as_weak();
         let st_arc = state.clone();
         app.on_add_rule_group(move |name, url| {
+            let editing = st_arc.lock().ok().and_then(|st| st.group_editing_idx);
+            if let Some(edit_i) = editing {
+                let gname = name.trim().to_string();
+                let gurl = url.trim().to_string();
+                if gname.is_empty() || gurl.is_empty() {
+                    return show_toast(&weak, &st_arc, 2, "Enter both list name and URL/file path");
+                }
+                let url_changed = st_arc.lock().ok().is_some_and(|st| {
+                    st.store
+                        .rule_groups
+                        .get(edit_i)
+                        .is_some_and(|g| g.source_url.trim() != gurl)
+                });
+                if !url_changed {
+                    if let Ok(mut st) = st_arc.lock() {
+                        if let Some(g) = st.store.rule_groups.get_mut(edit_i) {
+                            g.name = gname.clone();
+                        }
+                        st.group_editing_idx = None;
+                        let _ = st.save();
+                        if let Some(app) = weak.upgrade() {
+                            app.set_group_editing_idx(-1);
+                            app.set_host_new_group_name("".into());
+                            app.set_host_new_group_url("".into());
+                            sync_all_ui(&app, &st);
+                        }
+                    }
+                    return show_toast(&weak, &st_arc, 1, format!("Renamed blocklist to '{gname}'"));
+                }
+                let (cfg_path, app_proxy, gid) = match st_arc.lock() {
+                    Ok(st) => {
+                        let id = st
+                            .store
+                            .rule_groups
+                            .get(edit_i)
+                            .map(|g| {
+                                if g.id.is_empty() {
+                                    sanitize_group_id(&gname)
+                                } else {
+                                    g.id.clone()
+                                }
+                            })
+                            .unwrap_or_else(|| sanitize_group_id(&gname));
+                        (st.config_path.clone(), st.store.settings.app_proxy.clone(), id)
+                    }
+                    Err(_) => return,
+                };
+                if let Some(app) = weak.upgrade() {
+                    app.set_blocklists_busy(true);
+                }
+                show_toast(&weak, &st_arc, 0, format!("Updating '{gname}'..."));
+                let w2 = weak.clone();
+                let s2 = st_arc.clone();
+                std::thread::spawn(move || {
+                    let res =
+                        fetch_and_store_blocklist(&cfg_path, &gid, &gurl, non_empty_proxy(&app_proxy));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = w2.upgrade() {
+                            app.set_blocklists_busy(false);
+                        }
+                        match res {
+                            Ok((new_url, count, stamp)) => {
+                                if let Ok(mut st) = s2.lock() {
+                                    if let Some(g) = st.store.rule_groups.get_mut(edit_i) {
+                                        g.id = gid;
+                                        g.name = gname.clone();
+                                        g.source_url = new_url;
+                                        g.rule_count = count;
+                                        g.last_updated = stamp;
+                                        g.rules.clear();
+                                    }
+                                    st.group_editing_idx = None;
+                                    let _ = st.save();
+                                    if let Some(app) = w2.upgrade() {
+                                        app.set_group_editing_idx(-1);
+                                        app.set_host_new_group_name("".into());
+                                        app.set_host_new_group_url("".into());
+                                        sync_all_ui(&app, &st);
+                                    }
+                                }
+                                notify_engine_reload();
+                                show_toast(&w2, &s2, 1, format!("Saved '{gname}' ({count} domains)"));
+                            }
+                            Err(e) => show_toast(&w2, &s2, 3, format!("Fetch failed: {e}")),
+                        }
+                    });
+                });
+                return;
+            }
             let gname = name.trim().to_string();
             let gurl = url.trim().to_string();
             if gname.is_empty() || gurl.is_empty() {
@@ -1851,6 +1971,77 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                 sync_all_ui(&app, &st);
             }
             notify_engine_reload();
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_toggle_split_dns_master(move |on| {
+            if let (Ok(mut st), Some(app)) = (st_arc.lock(), weak.upgrade()) {
+                st.store.settings.split_dns_enabled = on;
+                let _ = st.save();
+                sync_all_ui(&app, &st);
+            }
+            notify_engine_reload();
+            show_toast(
+                &weak,
+                &st_arc,
+                1,
+                if on {
+                    "Split-DNS & Hosts enabled"
+                } else {
+                    "Split-DNS & Hosts paused"
+                },
+            );
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_toggle_adblock_master(move |on| {
+            if let (Ok(mut st), Some(app)) = (st_arc.lock(), weak.upgrade()) {
+                st.store.settings.adblock_enabled = on;
+                let _ = st.save();
+                sync_all_ui(&app, &st);
+            }
+            notify_engine_reload();
+            show_toast(
+                &weak,
+                &st_arc,
+                1,
+                if on {
+                    "Adblock & Blocklists enabled"
+                } else {
+                    "Adblock paused (blocklist memory freed)"
+                },
+            );
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_edit_rule_group(move |idx| {
+            let i = idx.max(0) as usize;
+            if let (Ok(mut st), Some(app)) = (st_arc.lock(), weak.upgrade())
+                && let Some(g) = st.store.rule_groups.get(i).cloned()
+            {
+                st.group_editing_idx = Some(i);
+                app.set_group_editing_idx(i as i32);
+                app.set_host_new_group_name(g.name.into());
+                app.set_host_new_group_url(g.source_url.into());
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_cancel_rule_group_edit(move || {
+            if let (Ok(mut st), Some(app)) = (st_arc.lock(), weak.upgrade()) {
+                st.group_editing_idx = None;
+                app.set_group_editing_idx(-1);
+                app.set_host_new_group_name("".into());
+                app.set_host_new_group_url("".into());
+            }
         });
     }
     {
@@ -2417,6 +2608,69 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
         app.on_open_repo(move || {
             if let Err(e) = extras::open_url(REPO_URL) {
                 show_toast(&weak, &st_arc, 3, e.to_string());
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_export_backup(move || {
+            let Some(dest) = extras::pick_save_json_file("netshift-backup.json") else {
+                return;
+            };
+            let res = st_arc.lock().map_err(|_| "State lock error".to_string()).and_then(|st| {
+                let mut export = st.store.clone();
+                // Keep backup clean of transient runtime state
+                export.active_local_profile = None;
+                export.active_local_adapter = None;
+                let json = serde_json::to_string_pretty(&export).map_err(|e| e.to_string())?;
+                std::fs::write(&dest, json).map_err(|e| e.to_string())
+            });
+            match res {
+                Ok(()) => show_toast(
+                    &weak,
+                    &st_arc,
+                    1,
+                    format!("Backup saved to {}", dest.display()),
+                ),
+                Err(e) => show_toast(&weak, &st_arc, 3, format!("Backup failed: {e}")),
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_import_backup(move || {
+            let Some(src) = extras::pick_open_json_file() else {
+                return;
+            };
+            let parsed = std::fs::read_to_string(&src)
+                .map_err(|e| e.to_string())
+                .and_then(|raw| {
+                    let mut val: serde_json::Value =
+                        serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {e}"))?;
+                    migrate_legacy_json(&mut val);
+                    serde_json::from_value::<ProfileStore>(val)
+                        .map_err(|e| format!("Invalid NetShift backup format: {e}"))
+                });
+            match parsed {
+                Ok(store) => {
+                    let p_cnt = store.profiles.len();
+                    let h_cnt = store.host_rules.len();
+                    let g_cnt = store.rule_groups.len();
+                    open_confirm(
+                        &weak,
+                        &st_arc,
+                        PendingConfirm::RestoreBackup(Box::new(store)),
+                        "Restore NetShift Backup",
+                        format!(
+                            "Replace current configuration with backup ({p_cnt} profiles, {h_cnt} Split-DNS rules, {g_cnt} blocklists)?"
+                        ),
+                        "Restore Backup",
+                        true,
+                    );
+                }
+                Err(e) => show_toast(&weak, &st_arc, 3, e),
             }
         });
     }

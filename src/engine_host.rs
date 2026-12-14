@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::dns_engine::log::{ServiceFileLogger, local_hm, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
 use crate::domain::hosts::{
-    collect_effective_rules, normalize_blocklist_url, parse_blocklist_domains,
+    CompactBlocklist, collect_effective_rules, normalize_blocklist_url, parse_blocklist_domains,
 };
 use crate::domain::matcher::{
     AdapterKind, AdapterState, classify_adapter, find_auto_triggered_profile, is_local_engine_dns,
@@ -134,11 +134,19 @@ pub fn build_engine_cfg(
     has_ipv6: bool,
     lan_bind_ips: Vec<Ipv4Addr>,
 ) -> EngineConfig {
-    let effective_rules = collect_effective_rules(&store.host_rules, &store.rule_groups);
-    let blocked_domains = Arc::new(load_all_enabled_blocked_domains(
-        config_path,
-        &store.rule_groups,
-    ));
+    let effective_rules = if store.settings.split_dns_enabled {
+        collect_effective_rules(&store.host_rules, &store.rule_groups)
+    } else {
+        Vec::new()
+    };
+    let blocked_domains = if store.settings.adblock_enabled {
+        Arc::new(load_all_enabled_blocked_domains(
+            config_path,
+            &store.rule_groups,
+        ))
+    } else {
+        Arc::new(CompactBlocklist::default())
+    };
     let ps = load_stats(config_path);
     let initial_stats = (
         ps.total_queries,

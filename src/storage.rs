@@ -183,6 +183,10 @@ pub struct AppSettings {
     pub last_blocklist_auto_update_epoch: u64,
     #[serde(default = "default_max_log_entries")]
     pub max_log_entries: usize,
+    #[serde(default = "default_true")]
+    pub split_dns_enabled: bool,
+    #[serde(default = "default_true")]
+    pub adblock_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -203,6 +207,8 @@ impl Default for AppSettings {
             blocklist_auto_update_hours: default_blocklist_hours(),
             last_blocklist_auto_update_epoch: 0,
             max_log_entries: default_max_log_entries(),
+            split_dns_enabled: true,
+            adblock_enabled: true,
         }
     }
 }

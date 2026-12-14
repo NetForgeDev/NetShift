@@ -16,6 +16,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
 };
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+    OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
+use windows::core::PWSTR;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, LR_DEFAULTCOLOR,
     LoadImageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL, SendMessageW, WM_SETICON,
@@ -225,6 +230,59 @@ pub fn is_window_minimized(window_title: &str) -> bool {
         return false;
     };
     unsafe { IsIconic(hwnd).as_bool() }
+}
+
+/// Opens a native Windows Save File dialog for exporting a `.json` backup.
+pub fn pick_save_json_file(default_name: &str) -> Option<std::path::PathBuf> {
+    let filter: Vec<u16> = "NetShift Backup (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let def_ext: Vec<u16> = "json\0".encode_utf16().collect();
+    let title: Vec<u16> = "Export NetShift Backup\0".encode_utf16().collect();
+    let mut file_buf = vec![0u16; 1024];
+    for (dst, src) in file_buf.iter_mut().zip(default_name.encode_utf16()) {
+        *dst = src;
+    }
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: file_buf.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        lpstrDefExt: PCWSTR(def_ext.as_ptr()),
+        Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if unsafe { GetSaveFileNameW(&mut ofn).as_bool() } {
+        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let path = String::from_utf16_lossy(&file_buf[..len]);
+        return (!path.is_empty()).then(|| std::path::PathBuf::from(path));
+    }
+    None
+}
+
+/// Opens a native Windows Open File dialog for restoring a `.json` backup.
+pub fn pick_open_json_file() -> Option<std::path::PathBuf> {
+    let filter: Vec<u16> = "NetShift Backup (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Restore NetShift Backup\0".encode_utf16().collect();
+    let mut file_buf = vec![0u16; 1024];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: file_buf.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
+        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let path = String::from_utf16_lossy(&file_buf[..len]);
+        return (!path.is_empty()).then(|| std::path::PathBuf::from(path));
+    }
+    None
 }
 
 pub fn os_build_number() -> u32 {

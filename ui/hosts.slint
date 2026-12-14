@@ -7,6 +7,7 @@ export component HostsView inherits Rectangle {
     in property <[HostRuleItem]> rules;
     in property <string> engine-badge-text;
     in property <bool> engine-running;
+    in-out property <bool> split-dns-enabled: true;
 
     in-out property <string> draft-pattern;
     in-out property <int> draft-kind-idx;
@@ -30,6 +31,7 @@ export component HostsView inherits Rectangle {
     callback open-bulk();
     callback save-bulk(string);
     callback close-bulk();
+    callback toggle-split-dns-master(bool);
 
     background: transparent;
 
@@ -47,6 +49,11 @@ export component HostsView inherits Rectangle {
                 horizontal-stretch: 1;
                 preferred-width: 0px;
                 overflow: elide;
+            }
+            CheckBox {
+                text: root.split-dns-enabled ? "Enabled" : "Paused";
+                checked <=> root.split-dns-enabled;
+                toggled => { root.toggle-split-dns-master(self.checked); }
             }
             VerticalLayout {
                 alignment: center;

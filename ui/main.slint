@@ -35,6 +35,9 @@ export component AppWindow inherits Window {
     in property <string> blocklists-total-label: "0 domains blocked";
     in property <bool> blocklists-busy: false;
     in-out property <int> blocklist-auto-update-idx: 3;
+    in-out property <bool> split-dns-enabled: true;
+    in-out property <bool> adblock-enabled: true;
+    in property <int> group-editing-idx: -1;
     in property <bool> busy: false;
 
     in property <[string]> adapter-names;
@@ -139,6 +142,7 @@ export component AppWindow inherits Window {
     in property <bool> update-available: false;
     in property <string> update-version-label: "";
     in property <bool> update-busy: false;
+    in-out property <length> settings-scroll-y: 0px;
 
     in property <bool> rollback-active: false;
     in property <int> rollback-secs: 0;
@@ -209,6 +213,10 @@ export component AppWindow inherits Window {
     callback update-rule-group(int);
     callback update-all-rule-groups();
     callback blocklist-auto-update-changed(int);
+    callback toggle-split-dns-master(bool);
+    callback toggle-adblock-master(bool);
+    callback edit-rule-group(int);
+    callback cancel-rule-group-edit();
 
     callback run-lookup(string, int);
     callback toggle-log-enabled(bool);
@@ -236,6 +244,8 @@ export component AppWindow inherits Window {
     callback check-updates();
     callback install-update();
     callback open-repo();
+    callback export-backup();
+    callback import-backup();
 
     callback confirm-rollback();
     callback cancel-rollback();
@@ -301,9 +311,38 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             horizontal-stretch: 1;
                             alignment: center;
-                            spacing: 0px;
+                            spacing: 1px;
                             Text { text: "NetShift"; color: Theme.text-primary; font-size: Theme.fs-lg; font-weight: 700; }
-                            Text { text: "v" + root.current-version; color: Theme.text-dim; font-size: Theme.fs-xs; font-family: Theme.font-mono; }
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                Text { text: "v" + root.current-version; color: Theme.text-dim; font-size: Theme.fs-xs; font-family: Theme.font-mono; vertical-alignment: center; }
+                                if root.update-available: Rectangle {
+                                    height: 17px * Theme.scale;
+                                    border-radius: 5px;
+                                    background: upd-ta.has-hover ? Theme.success : Theme.success.transparentize(0.84);
+                                    border-width: 1px;
+                                    border-color: Theme.success.transparentize(0.45);
+                                    upd-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.active-tab = 5;
+                                            root.settings-scroll-y = -900px;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 5px; padding-right: 5px; alignment: center;
+                                        Text {
+                                            text: "↑ v" + root.update-version-label;
+                                            color: upd-ta.has-hover ? #05281e : Theme.success;
+                                            font-size: 10px * Theme.scale;
+                                            font-weight: 700;
+                                            font-family: Theme.font-mono;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -349,7 +388,13 @@ export component AppWindow inherits Window {
                         NsNavItem { label: "Split-DNS & Hosts"; icon-name: "hosts"; active: root.active-tab == 2; badge-text: root.rules-count-badge; clicked => { root.active-tab = 2; } }
                         NsNavItem { label: "Adblock & Lists"; icon-name: "blocklist"; active: root.active-tab == 3; badge-text: root.blocklists-count-badge; clicked => { root.active-tab = 3; } }
                         NsNavItem { label: "DNS Inspector"; icon-name: "inspector"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
-                        NsNavItem { label: "Settings"; icon-name: "settings"; active: root.active-tab == 5; clicked => { root.active-tab = 5; } }
+                        NsNavItem {
+                            label: "Settings";
+                            icon-name: "settings";
+                            active: root.active-tab == 5;
+                            badge-text: root.update-available ? "NEW" : "";
+                            clicked => { root.active-tab = 5; }
+                        }
                     }
 
                     Rectangle { vertical-stretch: 1; }
@@ -497,6 +542,7 @@ export component AppWindow inherits Window {
                         rules: root.host-rules;
                         engine-badge-text: root.engine-pill-title;
                         engine-running: root.engine-running;
+                        split-dns-enabled <=> root.split-dns-enabled;
                         draft-pattern <=> root.host-draft-pattern;
                         draft-kind-idx <=> root.host-draft-kind-idx;
                         draft-target <=> root.host-draft-target;
@@ -516,6 +562,7 @@ export component AppWindow inherits Window {
                         open-bulk => { root.open-host-bulk(); }
                         save-bulk(t) => { root.save-host-bulk(t); }
                         close-bulk => { root.close-host-bulk(); }
+                        toggle-split-dns-master(v) => { root.toggle-split-dns-master(v); }
                     }
 
                     if root.active-tab == 3: BlocklistsView {
@@ -525,6 +572,8 @@ export component AppWindow inherits Window {
                         engine-running: root.engine-running;
                         busy: root.blocklists-busy;
                         auto-update-idx <=> root.blocklist-auto-update-idx;
+                        adblock-enabled <=> root.adblock-enabled;
+                        editing-group-idx: root.group-editing-idx;
                         new-name <=> root.host-new-group-name;
                         new-url <=> root.host-new-group-url;
                         add-preset(id) => { root.add-blocklist-preset(id); }
@@ -534,6 +583,9 @@ export component AppWindow inherits Window {
                         update-all => { root.update-all-rule-groups(); }
                         delete-group(i) => { root.delete-rule-group(i); }
                         auto-update-changed(i) => { root.blocklist-auto-update-changed(i); }
+                        toggle-adblock-master(v) => { root.toggle-adblock-master(v); }
+                        edit-group(i) => { root.edit-rule-group(i); }
+                        cancel-group-edit => { root.cancel-rule-group-edit(); }
                     }
 
                     if root.active-tab == 4: InspectorView {
@@ -580,6 +632,7 @@ export component AppWindow inherits Window {
                         update-version-label: root.update-version-label;
                         update-busy: root.update-busy;
                         current-version: root.current-version;
+                        scroll-y <=> root.settings-scroll-y;
                         theme-changed(i) => { root.theme-changed(i); }
                         bg-mode-changed(i) => { root.bg-mode-changed(i); }
                         local-ip-saved(ip) => { root.local-ip-saved(ip); }
@@ -596,6 +649,8 @@ export component AppWindow inherits Window {
                         check-updates => { root.check-updates(); }
                         install-update => { root.install-update(); }
                         open-repo => { root.open-repo(); }
+                        export-backup => { root.export-backup(); }
+                        import-backup => { root.import-backup(); }
                     }
                 }
             }

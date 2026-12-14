@@ -9,6 +9,8 @@ export component BlocklistsView inherits VerticalLayout {
     in property <bool> engine-running;
     in property <bool> busy;
     in-out property <int> auto-update-idx;
+    in-out property <bool> adblock-enabled: true;
+    in property <int> editing-group-idx: -1;
 
     in-out property <string> new-name;
     in-out property <string> new-url;
@@ -20,6 +22,9 @@ export component BlocklistsView inherits VerticalLayout {
     callback update-all();
     callback delete-group(int);
     callback auto-update-changed(int);
+    callback toggle-adblock-master(bool);
+    callback edit-group(int);
+    callback cancel-group-edit();
 
     spacing: 12px;
 
@@ -37,11 +42,16 @@ export component BlocklistsView inherits VerticalLayout {
                 overflow: elide;
                 vertical-alignment: center;
             }
+            CheckBox {
+                text: root.adblock-enabled ? "Enabled" : "Paused";
+                checked <=> root.adblock-enabled;
+                toggled => { root.toggle-adblock-master(self.checked); }
+            }
             VerticalLayout {
                 alignment: center;
                 NsBadge {
-                    label: root.total-blocked-label;
-                    badge-color: root.engine-running ? Theme.success : Theme.accent;
+                    label: root.adblock-enabled ? root.total-blocked-label : "Adblock Paused";
+                    badge-color: !root.adblock-enabled ? Theme.warning : (root.engine-running ? Theme.success : Theme.accent);
                 }
             }
         }
@@ -102,7 +112,7 @@ export component BlocklistsView inherits VerticalLayout {
             padding: 12px;
             spacing: 8px;
             Text {
-                text: "Add Custom Blocklist (HTTPS URL or Local File)";
+                text: root.editing-group-idx >= 0 ? "Edit Blocklist Source" : "Add Custom Blocklist (HTTPS URL or Local File)";
                 color: Theme.text-primary;
                 font-size: Theme.fs-base;
                 font-weight: 600;
@@ -129,11 +139,15 @@ export component BlocklistsView inherits VerticalLayout {
                     accepted => { root.add-custom(root.new-name, root.new-url); }
                 }
                 NsButton {
-                    icon-name: "plus";
-                    label: "Fetch & Add";
+                    icon-name: root.editing-group-idx >= 0 ? "edit" : "plus";
+                    label: root.editing-group-idx >= 0 ? "Save Changes" : "Fetch & Add";
                     tone: 2;
                     enabled: !root.busy;
                     clicked => { root.add-custom(root.new-name, root.new-url); }
+                }
+                if root.editing-group-idx >= 0: NsButton {
+                    label: "Cancel";
+                    clicked => { root.cancel-group-edit(); }
                 }
             }
         }
@@ -197,6 +211,16 @@ export component BlocklistsView inherits VerticalLayout {
                             font-size: 11px;
                             font-family: Theme.font-mono;
                             overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        NsButton {
+                            icon-name: "edit";
+                            label: "Edit";
+                            compact: true;
+                            enabled: !root.busy;
+                            clicked => { root.edit-group(idx); }
                         }
                     }
                     VerticalLayout {
