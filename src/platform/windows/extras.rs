@@ -16,11 +16,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
 };
-use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetSystemMetrics, GetWindowRect, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
-    LR_DEFAULTCOLOR, LoadImageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_SETICON,
+    FindWindowW, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, LR_DEFAULTCOLOR,
+    LoadImageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL, SendMessageW, WM_SETICON,
 };
 use windows::core::PCWSTR;
 
@@ -204,36 +202,20 @@ pub fn apply_window_icon(window_title: &str) {
     }
 }
 
-/// Centers the application window on the primary display cleanly on startup.
-pub fn center_window(window_title: &str) {
-    let title: Vec<u16> = window_title.encode_utf16().chain(Some(0)).collect();
-    let Ok(hwnd) = (unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) }) else {
-        return;
-    };
-    let mut rect = RECT::default();
-    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-        return;
-    }
-    let win_w = rect.right - rect.left;
-    let win_h = rect.bottom - rect.top;
+unsafe extern "system" {
+    fn GetDpiForSystem() -> u32;
+}
+
+/// Computes the centered physical screen position for a window of `(logical_w, logical_h)`
+/// so `Window::set_position` can be applied *before* showing the window (zero startup flash).
+pub fn centered_window_pos(logical_w: f32, logical_h: f32) -> (i32, i32) {
     let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    if scr_w <= 0 || scr_h <= 0 || win_w <= 0 || win_h <= 0 {
-        return;
-    }
-    let x = ((scr_w - win_w) / 2).max(0);
-    let y = ((scr_h - win_h) / 2).max(0);
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            None,
-            x,
-            y,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        )
-    };
+    let dpi = unsafe { GetDpiForSystem() };
+    let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
+    let win_w = (logical_w * scale).round() as i32;
+    let win_h = ((logical_h + 36.0) * scale).round() as i32;
+    (((scr_w - win_w) / 2).max(0), ((scr_h - win_h) / 2).max(0))
 }
 
 /// Returns true when the top-level window with `window_title` is currently minimized.

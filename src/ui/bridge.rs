@@ -218,11 +218,15 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let icon_buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&icon_rgba, 32, 32);
     app.set_app_icon(slint::Image::from_rgba8(icon_buf));
 
-    // Apply native Win32 .ico and center window on screen once the HWND exists
+    // Center the window BEFORE showing it so it opens directly centered with zero startup flash
+    let (cx, cy) = extras::centered_window_pos(1140.0, 730.0);
+    app.window()
+        .set_position(slint::PhysicalPosition::new(cx, cy));
+
+    // Apply native Win32 .ico directly to the titlebar & taskbar once the window HWND exists
     let init_win_timer = Timer::default();
-    init_win_timer.start(TimerMode::SingleShot, Duration::from_millis(100), || {
+    init_win_timer.start(TimerMode::SingleShot, Duration::from_millis(40), || {
         extras::apply_window_icon("NetShift");
-        extras::center_window("NetShift");
     });
 
     // Crash / abrupt power-off DNS auto-recovery + scheduled blocklist check on GUI startup

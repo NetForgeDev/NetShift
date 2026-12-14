@@ -347,6 +347,7 @@ export component NsStatCard inherits NsCard {
             font-size: Theme.fs-xs;
             font-weight: 600;
             font-family: Theme.font-sans;
+            horizontal-alignment: center;
         }
         Text {
             text: root.value;
@@ -354,12 +355,14 @@ export component NsStatCard inherits NsCard {
             font-size: Theme.fs-xl;
             font-weight: 700;
             font-family: Theme.font-mono;
+            horizontal-alignment: center;
         }
         if root.sub != "": Text {
             text: root.sub;
             color: Theme.text-muted;
             font-size: Theme.fs-xs;
             font-family: Theme.font-sans;
+            horizontal-alignment: center;
         }
     }
 }

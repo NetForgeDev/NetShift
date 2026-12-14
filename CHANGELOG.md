@@ -2,6 +2,12 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.2.1] - 2026-12-14
+
+### Fixed
+- **Zero-Flash Centered Startup:** Positioned the window at the DPI-aware screen center before showing (`Window::set_position`), eliminating the brief top-left startup flash.
+- **Centered Engine Metrics Cards:** Centered labels, values, and subtitles inside the Overview `Engine Metrics` KPI cards.
+
 ## [2.2.0] - 2026-12-14
 
 ### Added
