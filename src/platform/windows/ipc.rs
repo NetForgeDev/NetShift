@@ -60,6 +60,7 @@ pub enum IpcRequest {
     ResetAdapter { adapter: String, reset_ip: bool, reset_dns: bool },
     Lookup { domain: String, qtype: u16 },
     FlushDns,
+    ResetStats,
     HandoffStop,
     Shutdown,
 }

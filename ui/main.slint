@@ -14,13 +14,14 @@ export { Theme, CommandItem, DnsEndpointItem, HostRuleItem, LogEntryItem, Profil
 
 export component AppWindow inherits Window {
     in property <image> app-icon;
+    in-out property <bool> repaint-toggle: true;
     title: "NetShift";
     icon: root.app-icon;
     preferred-width: 1140px;
     preferred-height: 730px;
     min-width: 960px;
     min-height: 620px;
-    background: Theme.bg-root;
+    background: root.repaint-toggle ? Theme.bg-root : (Theme.theme-index == 4 ? #010101 : Theme.bg-root.brighter(0.01));
 
     in-out property <int> active-tab: 0;
     in property <bool> is-elevated: false;
@@ -116,6 +117,7 @@ export component AppWindow inherits Window {
     in property <bool> lookup-busy: false;
     in property <bool> log-enabled: false;
     in property <bool> log-paused: false;
+    in-out property <int> max-log-idx: 1;
     in-out property <string> log-search: "";
     in-out property <int> log-filter: 0;
     in property <[LogEntryItem]> live-logs;
@@ -161,6 +163,9 @@ export component AppWindow inherits Window {
     callback route-selected(int);
     callback refresh-clicked();
     callback renew-dhcp-clicked();
+    callback reset-stats-clicked();
+    callback open-adapter-settings();
+    callback open-network-connections();
 
     callback profile-search-changed(string);
     callback profile-filter-changed(int);
@@ -209,6 +214,7 @@ export component AppWindow inherits Window {
     callback toggle-log-enabled(bool);
     callback toggle-log-pause();
     callback clear-logs();
+    callback max-log-changed(int);
     callback log-search-changed(string);
     callback log-filter-changed(int);
     callback quick-block-domain(string);
@@ -362,8 +368,8 @@ export component AppWindow inherits Window {
 
             VerticalLayout {
                 horizontal-stretch: 1;
-                padding: 18px;
-                spacing: 10px;
+                padding: 16px;
+                spacing: root.rollback-active ? 10px : 0px;
 
                 if root.rollback-active: Rectangle {
                     height: 44px;
@@ -375,7 +381,7 @@ export component AppWindow inherits Window {
                         padding-left: 14px; padding-right: 12px; spacing: 8px;
                         Text {
                             text: "Keep static IP changes? Automatically reverting in " + root.rollback-secs + "s...";
-                            color: Theme.warning; font-size: 12.5px; font-weight: 600;
+                            color: Theme.warning; font-size: Theme.fs-base; font-weight: 600;
                             vertical-alignment: center; horizontal-stretch: 1;
                         }
                         VerticalLayout { alignment: center; NsButton { label: "Keep Changes"; tone: 2; compact: true; clicked => { root.confirm-rollback(); } } }
@@ -383,203 +389,214 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.active-tab == 0: OverviewView {
+                // Single tab host container eliminates hidden-sibling spacing at bottom of every page
+                Rectangle {
                     vertical-stretch: 1;
-                    adapter-names: root.adapter-names;
-                    selected-adapter-idx <=> root.selected-adapter-idx;
-                    route-options: root.route-options;
-                    selected-route-idx <=> root.selected-route-idx;
-                    adapter-title: root.adapter-title;
-                    adapter-desc: root.adapter-desc;
-                    adapter-kind: root.adapter-kind;
-                    adapter-up: root.adapter-up;
-                    adapter-link: root.adapter-link;
-                    adapter-status-text: root.adapter-status-text;
-                    adapter-has-active-profile: root.adapter-has-active-profile;
-                    ipv4-text: root.ipv4-text;
-                    gateway-text: root.gateway-text;
-                    dns-text: root.dns-text;
-                    ipv6-text: root.ipv6-text;
-                    mac-text: root.mac-text;
-                    gateway-mac-text: root.gateway-mac-text;
-                    stat-queries: root.stat-queries;
-                    stat-cache-rate: root.stat-cache-rate;
-                    stat-cache-sub: root.stat-cache-sub;
-                    stat-hosts: root.stat-hosts;
-                    stat-blocked: root.stat-blocked;
-                    quick-profiles: root.quick-profiles;
-                    busy: root.busy;
-                    quick-profiles-hint: root.quick-profiles-hint;
-                    adapter-selected(i) => { root.adapter-selected(i); }
-                    route-selected(i) => { root.route-selected(i); }
-                    refresh-clicked => { root.refresh-clicked(); }
-                    renew-dhcp-clicked => { root.renew-dhcp-clicked(); }
-                    apply-profile(n) => { root.apply-profile(n); }
-                    reset-profile(n) => { root.reset-profile(n); }
-                }
+                    background: transparent;
 
-                if root.active-tab == 1: ProfilesView {
-                    vertical-stretch: 1;
-                    profiles: root.profiles;
-                    search-query <=> root.profile-search;
-                    mode-filter <=> root.profile-filter;
-                    benching: root.benching;
-                    sort-by-ping: root.sort-by-ping;
-                    busy: root.busy;
-                    editor-open <=> root.editor-open;
-                    editor-heading: root.editor-heading;
-                    editor-is-edit: root.editor-is-edit;
-                    ed-name <=> root.ed-name;
-                    ed-adapter-options: root.ed-adapter-options;
-                    ed-adapter-idx <=> root.ed-adapter-idx;
-                    ed-mode-idx <=> root.ed-mode-idx;
-                    ed-strategy-idx <=> root.ed-strategy-idx;
-                    ed-trigger-idx <=> root.ed-trigger-idx;
-                    ed-trigger-target <=> root.ed-trigger-target;
-                    ed-use-local <=> root.ed-use-local;
-                    ed-pinned <=> root.ed-pinned;
-                    ed-dns-list: root.ed-dns-list;
-                    ed-new-kind-idx <=> root.ed-new-kind-idx;
-                    ed-new-target <=> root.ed-new-target;
-                    ed-new-secondary <=> root.ed-new-secondary;
-                    ed-editing-dns-idx: root.ed-editing-dns-idx;
-                    ed-ip4 <=> root.ed-ip4;
-                    ed-mask4 <=> root.ed-mask4;
-                    ed-gw4 <=> root.ed-gw4;
-                    ed-ip6 <=> root.ed-ip6;
-                    ed-prefix6 <=> root.ed-prefix6;
-                    ed-gw6 <=> root.ed-gw6;
-                    ed-suggest-field: root.ed-suggest-field;
-                    ed-suggestions: root.ed-suggestions;
-                    search-changed(s) => { root.profile-search-changed(s); }
-                    filter-changed(f) => { root.profile-filter-changed(f); }
-                    import-presets => { root.import-presets(); }
-                    run-benchmark => { root.run-benchmark(); }
-                    toggle-sort-ping => { root.toggle-sort-ping(); }
-                    open-new-editor => { root.open-new-editor(); }
-                    open-edit-editor(n) => { root.open-edit-editor(n); }
-                    clone-profile(n) => { root.clone-profile(n); }
-                    toggle-pin(n) => { root.toggle-pin(n); }
-                    apply-profile(n) => { root.apply-profile(n); }
-                    reset-profile(n) => { root.reset-profile(n); }
-                    request-delete-profile(n) => { root.request-delete-profile(n); }
-                    editor-close => { root.editor-close(); }
-                    editor-save => { root.editor-save(); }
-                    editor-export-json => { root.editor-export-json(); }
-                    editor-apply-preset(id) => { root.editor-apply-preset(id); }
-                    editor-add-dns => { root.editor-add-dns(); }
-                    editor-edit-dns(i) => { root.editor-edit-dns(i); }
-                    editor-cancel-dns-edit => { root.editor-cancel-dns-edit(); }
-                    editor-toggle-dns(i, v) => { root.editor-toggle-dns(i, v); }
-                    editor-move-dns(a, b) => { root.editor-move-dns(a, b); }
-                    editor-remove-dns(i) => { root.editor-remove-dns(i); }
-                    editor-use-current-gw-mac => { root.editor-use-current-gw-mac(); }
-                    editor-suggest-query(f, q) => { root.editor-suggest-query(f, q); }
-                    editor-pick-suggestion(v) => { root.editor-pick-suggestion(v); }
-                }
+                    if root.active-tab == 0: OverviewView {
+                        width: 100%; height: 100%;
+                        adapter-names: root.adapter-names;
+                        selected-adapter-idx <=> root.selected-adapter-idx;
+                        route-options: root.route-options;
+                        selected-route-idx <=> root.selected-route-idx;
+                        adapter-title: root.adapter-title;
+                        adapter-desc: root.adapter-desc;
+                        adapter-kind: root.adapter-kind;
+                        adapter-up: root.adapter-up;
+                        adapter-link: root.adapter-link;
+                        adapter-status-text: root.adapter-status-text;
+                        adapter-has-active-profile: root.adapter-has-active-profile;
+                        ipv4-text: root.ipv4-text;
+                        gateway-text: root.gateway-text;
+                        dns-text: root.dns-text;
+                        ipv6-text: root.ipv6-text;
+                        mac-text: root.mac-text;
+                        gateway-mac-text: root.gateway-mac-text;
+                        stat-queries: root.stat-queries;
+                        stat-cache-rate: root.stat-cache-rate;
+                        stat-cache-sub: root.stat-cache-sub;
+                        stat-hosts: root.stat-hosts;
+                        stat-blocked: root.stat-blocked;
+                        quick-profiles: root.quick-profiles;
+                        busy: root.busy;
+                        quick-profiles-hint: root.quick-profiles-hint;
+                        adapter-selected(i) => { root.adapter-selected(i); }
+                        route-selected(i) => { root.route-selected(i); }
+                        refresh-clicked => { root.refresh-clicked(); }
+                        renew-dhcp-clicked => { root.renew-dhcp-clicked(); }
+                        reset-stats-clicked => { root.reset-stats-clicked(); }
+                        open-adapter-settings => { root.open-adapter-settings(); }
+                        open-network-connections => { root.open-network-connections(); }
+                        apply-profile(n) => { root.apply-profile(n); }
+                        reset-profile(n) => { root.reset-profile(n); }
+                    }
 
-                if root.active-tab == 2: HostsView {
-                    vertical-stretch: 1;
-                    rules: root.host-rules;
-                    engine-badge-text: root.engine-pill-title;
-                    engine-running: root.engine-running;
-                    draft-pattern <=> root.host-draft-pattern;
-                    draft-kind-idx <=> root.host-draft-kind-idx;
-                    draft-target <=> root.host-draft-target;
-                    draft-secondary <=> root.host-draft-secondary;
-                    draft-note <=> root.host-draft-note;
-                    editing-rule-idx: root.host-editing-idx;
-                    test-domain <=> root.host-test-domain;
-                    test-result: root.host-test-result;
-                    bulk-open <=> root.host-bulk-open;
-                    bulk-text <=> root.host-bulk-text;
-                    save-rule => { root.save-host-rule(); }
-                    edit-rule(i) => { root.edit-host-rule(i); }
-                    cancel-rule-edit => { root.cancel-host-edit(); }
-                    toggle-rule(i, v) => { root.toggle-host-rule(i, v); }
-                    delete-rule(i) => { root.delete-host-rule(i); }
-                    test-match(d) => { root.test-host-match(d); }
-                    open-bulk => { root.open-host-bulk(); }
-                    save-bulk(t) => { root.save-host-bulk(t); }
-                    close-bulk => { root.close-host-bulk(); }
-                }
+                    if root.active-tab == 1: ProfilesView {
+                        width: 100%; height: 100%;
+                        profiles: root.profiles;
+                        search-query <=> root.profile-search;
+                        mode-filter <=> root.profile-filter;
+                        benching: root.benching;
+                        sort-by-ping: root.sort-by-ping;
+                        busy: root.busy;
+                        editor-open <=> root.editor-open;
+                        editor-heading: root.editor-heading;
+                        editor-is-edit: root.editor-is-edit;
+                        ed-name <=> root.ed-name;
+                        ed-adapter-options: root.ed-adapter-options;
+                        ed-adapter-idx <=> root.ed-adapter-idx;
+                        ed-mode-idx <=> root.ed-mode-idx;
+                        ed-strategy-idx <=> root.ed-strategy-idx;
+                        ed-trigger-idx <=> root.ed-trigger-idx;
+                        ed-trigger-target <=> root.ed-trigger-target;
+                        ed-use-local <=> root.ed-use-local;
+                        ed-pinned <=> root.ed-pinned;
+                        ed-dns-list: root.ed-dns-list;
+                        ed-new-kind-idx <=> root.ed-new-kind-idx;
+                        ed-new-target <=> root.ed-new-target;
+                        ed-new-secondary <=> root.ed-new-secondary;
+                        ed-editing-dns-idx: root.ed-editing-dns-idx;
+                        ed-ip4 <=> root.ed-ip4;
+                        ed-mask4 <=> root.ed-mask4;
+                        ed-gw4 <=> root.ed-gw4;
+                        ed-ip6 <=> root.ed-ip6;
+                        ed-prefix6 <=> root.ed-prefix6;
+                        ed-gw6 <=> root.ed-gw6;
+                        ed-suggest-field: root.ed-suggest-field;
+                        ed-suggestions: root.ed-suggestions;
+                        search-changed(s) => { root.profile-search-changed(s); }
+                        filter-changed(f) => { root.profile-filter-changed(f); }
+                        import-presets => { root.import-presets(); }
+                        run-benchmark => { root.run-benchmark(); }
+                        toggle-sort-ping => { root.toggle-sort-ping(); }
+                        open-new-editor => { root.open-new-editor(); }
+                        open-edit-editor(n) => { root.open-edit-editor(n); }
+                        clone-profile(n) => { root.clone-profile(n); }
+                        toggle-pin(n) => { root.toggle-pin(n); }
+                        apply-profile(n) => { root.apply-profile(n); }
+                        reset-profile(n) => { root.reset-profile(n); }
+                        request-delete-profile(n) => { root.request-delete-profile(n); }
+                        editor-close => { root.editor-close(); }
+                        editor-save => { root.editor-save(); }
+                        editor-export-json => { root.editor-export-json(); }
+                        editor-apply-preset(id) => { root.editor-apply-preset(id); }
+                        editor-add-dns => { root.editor-add-dns(); }
+                        editor-edit-dns(i) => { root.editor-edit-dns(i); }
+                        editor-cancel-dns-edit => { root.editor-cancel-dns-edit(); }
+                        editor-toggle-dns(i, v) => { root.editor-toggle-dns(i, v); }
+                        editor-move-dns(a, b) => { root.editor-move-dns(a, b); }
+                        editor-remove-dns(i) => { root.editor-remove-dns(i); }
+                        editor-use-current-gw-mac => { root.editor-use-current-gw-mac(); }
+                        editor-suggest-query(f, q) => { root.editor-suggest-query(f, q); }
+                        editor-pick-suggestion(v) => { root.editor-pick-suggestion(v); }
+                    }
 
-                if root.active-tab == 3: BlocklistsView {
-                    vertical-stretch: 1;
-                    rule-groups: root.rule-groups;
-                    total-blocked-label: root.blocklists-total-label;
-                    engine-running: root.engine-running;
-                    busy: root.blocklists-busy;
-                    auto-update-idx <=> root.blocklist-auto-update-idx;
-                    new-name <=> root.host-new-group-name;
-                    new-url <=> root.host-new-group-url;
-                    add-preset(id) => { root.add-blocklist-preset(id); }
-                    add-custom(n, u) => { root.add-rule-group(n, u); }
-                    toggle-group(i, v) => { root.toggle-rule-group(i, v); }
-                    update-group(i) => { root.update-rule-group(i); }
-                    update-all => { root.update-all-rule-groups(); }
-                    delete-group(i) => { root.delete-rule-group(i); }
-                    auto-update-changed(i) => { root.blocklist-auto-update-changed(i); }
-                }
+                    if root.active-tab == 2: HostsView {
+                        width: 100%; height: 100%;
+                        rules: root.host-rules;
+                        engine-badge-text: root.engine-pill-title;
+                        engine-running: root.engine-running;
+                        draft-pattern <=> root.host-draft-pattern;
+                        draft-kind-idx <=> root.host-draft-kind-idx;
+                        draft-target <=> root.host-draft-target;
+                        draft-secondary <=> root.host-draft-secondary;
+                        draft-note <=> root.host-draft-note;
+                        editing-rule-idx: root.host-editing-idx;
+                        test-domain <=> root.host-test-domain;
+                        test-result: root.host-test-result;
+                        bulk-open <=> root.host-bulk-open;
+                        bulk-text <=> root.host-bulk-text;
+                        save-rule => { root.save-host-rule(); }
+                        edit-rule(i) => { root.edit-host-rule(i); }
+                        cancel-rule-edit => { root.cancel-host-edit(); }
+                        toggle-rule(i, v) => { root.toggle-host-rule(i, v); }
+                        delete-rule(i) => { root.delete-host-rule(i); }
+                        test-match(d) => { root.test-host-match(d); }
+                        open-bulk => { root.open-host-bulk(); }
+                        save-bulk(t) => { root.save-host-bulk(t); }
+                        close-bulk => { root.close-host-bulk(); }
+                    }
 
-                if root.active-tab == 4: InspectorView {
-                    vertical-stretch: 1;
-                    lookup-domain <=> root.lookup-domain;
-                    lookup-qtype-idx <=> root.lookup-qtype-idx;
-                    lookup-result-text: root.lookup-result-text;
-                    lookup-meta-text: root.lookup-meta-text;
-                    lookup-busy: root.lookup-busy;
-                    log-enabled: root.log-enabled;
-                    log-paused: root.log-paused;
-                    log-search <=> root.log-search;
-                    log-filter <=> root.log-filter;
-                    logs: root.live-logs;
-                    run-lookup(d, q) => { root.run-lookup(d, q); }
-                    toggle-log-enabled(v) => { root.toggle-log-enabled(v); }
-                    toggle-log-pause => { root.toggle-log-pause(); }
-                    clear-logs => { root.clear-logs(); }
-                    log-search-changed(s) => { root.log-search-changed(s); }
-                    log-filter-changed(f) => { root.log-filter-changed(f); }
-                    quick-block-domain(d) => { root.quick-block-domain(d); }
-                    quick-bypass-domain(d) => { root.quick-bypass-domain(d); }
-                }
+                    if root.active-tab == 3: BlocklistsView {
+                        width: 100%; height: 100%;
+                        rule-groups: root.rule-groups;
+                        total-blocked-label: root.blocklists-total-label;
+                        engine-running: root.engine-running;
+                        busy: root.blocklists-busy;
+                        auto-update-idx <=> root.blocklist-auto-update-idx;
+                        new-name <=> root.host-new-group-name;
+                        new-url <=> root.host-new-group-url;
+                        add-preset(id) => { root.add-blocklist-preset(id); }
+                        add-custom(n, u) => { root.add-rule-group(n, u); }
+                        toggle-group(i, v) => { root.toggle-rule-group(i, v); }
+                        update-group(i) => { root.update-rule-group(i); }
+                        update-all => { root.update-all-rule-groups(); }
+                        delete-group(i) => { root.delete-rule-group(i); }
+                        auto-update-changed(i) => { root.blocklist-auto-update-changed(i); }
+                    }
 
-                if root.active-tab == 5: SettingsView {
-                    vertical-stretch: 1;
-                    is-portable: root.is-portable;
-                    bg-mode-idx <=> root.bg-mode-idx;
-                    local-dns-ip <=> root.local-dns-ip;
-                    start-with-windows <=> root.start-with-windows;
-                    optimize-fastest-ip <=> root.optimize-fastest-ip;
-                    auto-check-updates <=> root.auto-check-updates;
-                    poison-ips-text <=> root.poison-ips-text;
-                    app-proxy <=> root.app-proxy;
-                    allow-lan-dns <=> root.allow-lan-dns;
-                    lan-dns-status: root.lan-dns-status;
-                    service-status-label: root.service-status-label;
-                    service-installed: root.service-installed;
-                    service-running: root.service-running;
-                    update-status-text: root.update-status-text;
-                    update-available: root.update-available;
-                    update-version-label: root.update-version-label;
-                    update-busy: root.update-busy;
-                    current-version: root.current-version;
-                    theme-changed(i) => { root.theme-changed(i); }
-                    bg-mode-changed(i) => { root.bg-mode-changed(i); }
-                    local-ip-saved(ip) => { root.local-ip-saved(ip); }
-                    ui-scale-changed(s) => { root.ui-scale-changed(s); }
-                    app-proxy-saved(p) => { root.app-proxy-saved(p); }
-                    toggle-lan-dns(v) => { root.toggle-lan-dns(v); }
-                    toggle-autostart(v) => { root.toggle-autostart(v); }
-                    toggle-fastest-ip(v) => { root.toggle-fastest-ip(v); }
-                    toggle-auto-updates(v) => { root.toggle-auto-updates(v); }
-                    save-poison-ips(t) => { root.save-poison-ips(t); }
-                    service-install-start => { root.service-install-start(); }
-                    service-stop-remove => { root.service-stop-remove(); }
-                    open-service-log => { root.open-service-log(); }
-                    check-updates => { root.check-updates(); }
-                    install-update => { root.install-update(); }
-                    open-repo => { root.open-repo(); }
+                    if root.active-tab == 4: InspectorView {
+                        width: 100%; height: 100%;
+                        lookup-domain <=> root.lookup-domain;
+                        lookup-qtype-idx <=> root.lookup-qtype-idx;
+                        lookup-result-text: root.lookup-result-text;
+                        lookup-meta-text: root.lookup-meta-text;
+                        lookup-busy: root.lookup-busy;
+                        log-enabled: root.log-enabled;
+                        log-paused: root.log-paused;
+                        max-log-idx <=> root.max-log-idx;
+                        log-search <=> root.log-search;
+                        log-filter <=> root.log-filter;
+                        logs: root.live-logs;
+                        run-lookup(d, q) => { root.run-lookup(d, q); }
+                        toggle-log-enabled(v) => { root.toggle-log-enabled(v); }
+                        toggle-log-pause => { root.toggle-log-pause(); }
+                        clear-logs => { root.clear-logs(); }
+                        max-log-changed(i) => { root.max-log-changed(i); }
+                        log-search-changed(s) => { root.log-search-changed(s); }
+                        log-filter-changed(f) => { root.log-filter-changed(f); }
+                        quick-block-domain(d) => { root.quick-block-domain(d); }
+                        quick-bypass-domain(d) => { root.quick-bypass-domain(d); }
+                    }
+
+                    if root.active-tab == 5: SettingsView {
+                        width: 100%; height: 100%;
+                        is-portable: root.is-portable;
+                        bg-mode-idx <=> root.bg-mode-idx;
+                        local-dns-ip <=> root.local-dns-ip;
+                        start-with-windows <=> root.start-with-windows;
+                        optimize-fastest-ip <=> root.optimize-fastest-ip;
+                        auto-check-updates <=> root.auto-check-updates;
+                        poison-ips-text <=> root.poison-ips-text;
+                        app-proxy <=> root.app-proxy;
+                        allow-lan-dns <=> root.allow-lan-dns;
+                        lan-dns-status: root.lan-dns-status;
+                        service-status-label: root.service-status-label;
+                        service-installed: root.service-installed;
+                        service-running: root.service-running;
+                        update-status-text: root.update-status-text;
+                        update-available: root.update-available;
+                        update-version-label: root.update-version-label;
+                        update-busy: root.update-busy;
+                        current-version: root.current-version;
+                        theme-changed(i) => { root.theme-changed(i); }
+                        bg-mode-changed(i) => { root.bg-mode-changed(i); }
+                        local-ip-saved(ip) => { root.local-ip-saved(ip); }
+                        ui-scale-changed(s) => { root.ui-scale-changed(s); }
+                        app-proxy-saved(p) => { root.app-proxy-saved(p); }
+                        toggle-lan-dns(v) => { root.toggle-lan-dns(v); }
+                        toggle-autostart(v) => { root.toggle-autostart(v); }
+                        toggle-fastest-ip(v) => { root.toggle-fastest-ip(v); }
+                        toggle-auto-updates(v) => { root.toggle-auto-updates(v); }
+                        save-poison-ips(t) => { root.save-poison-ips(t); }
+                        service-install-start => { root.service-install-start(); }
+                        service-stop-remove => { root.service-stop-remove(); }
+                        open-service-log => { root.open-service-log(); }
+                        check-updates => { root.check-updates(); }
+                        install-update => { root.install-update(); }
+                        open-repo => { root.open-repo(); }
+                    }
                 }
             }
         }

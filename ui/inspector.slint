@@ -12,6 +12,7 @@ export component InspectorView inherits VerticalLayout {
 
     in property <bool> log-enabled;
     in property <bool> log-paused;
+    in-out property <int> max-log-idx;
     in-out property <string> log-search;
     in-out property <int> log-filter;
     in property <[LogEntryItem]> logs;
@@ -20,6 +21,7 @@ export component InspectorView inherits VerticalLayout {
     callback toggle-log-enabled(bool);
     callback toggle-log-pause();
     callback clear-logs();
+    callback max-log-changed(int);
     callback log-search-changed(string);
     callback log-filter-changed(int);
     callback quick-block-domain(string);
@@ -47,6 +49,13 @@ export component InspectorView inherits VerticalLayout {
                 label: root.log-paused ? "Paused" : "Pause";
                 active: root.log-paused;
                 clicked => { root.toggle-log-pause(); }
+            }
+            ComboBox {
+                width: 122px;
+                height: Theme.h-compact;
+                model: ["Keep: 100", "Keep: 250", "Keep: 500", "Keep: 1000", "Keep: 2000"];
+                current-index <=> root.max-log-idx;
+                selected => { root.max-log-changed(self.current-index); }
             }
             NsButton {
                 label: "Clear";

@@ -53,8 +53,18 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
 
     let flush = MenuItem::with_id("flush", "Flush DNS Cache", true, None);
     let reset = MenuItem::with_id("reset", "Reset Active to DHCP", true, None);
+    let win_adp = MenuItem::with_id("win_adp", "Adapter Settings (Windows)", true, None);
+    let win_ncpa = MenuItem::with_id("win_ncpa", "Network Connections (ncpa.cpl)", true, None);
     let quit = MenuItem::with_id("quit", "Exit NetShift", true, None);
-    let _ = menu.append_items(&[&flush, &reset, &PredefinedMenuItem::separator(), &quit]);
+    let _ = menu.append_items(&[
+        &flush,
+        &reset,
+        &PredefinedMenuItem::separator(),
+        &win_adp,
+        &win_ncpa,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ]);
 
     let tooltip = if active_name.is_empty() {
         "NetShift — Local DNS Engine Active".to_string()
@@ -63,6 +73,7 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
     };
     let mut builder = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_tooltip(tooltip);
     if let Some(icon) = make_icon() {
         builder = builder.with_icon(icon);
@@ -80,6 +91,17 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
             }
             "flush" => {
                 let _ = ipc::send_request(&ipc::IpcRequest::FlushDns);
+            }
+            "win_adp" => {
+                let cfg = load_store(&default_config_path()).unwrap_or_default();
+                let adp = cfg
+                    .active_local_adapter
+                    .or_else(|| super::inspect::default_active_adapter().ok().flatten())
+                    .unwrap_or_default();
+                let _ = extras::open_adapter_settings(&adp);
+            }
+            "win_ncpa" => {
+                let _ = extras::open_network_connections();
             }
             "reset" => {
                 let cfg = load_store(&default_config_path()).unwrap_or_default();

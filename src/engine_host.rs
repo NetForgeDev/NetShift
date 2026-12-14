@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
+use crate::dns_engine::log::{ServiceFileLogger, local_hm, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
 use crate::domain::hosts::{
     collect_effective_rules, normalize_blocklist_url, parse_blocklist_domains,
@@ -35,10 +35,6 @@ fn now_epoch_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn short_utc_hm(epoch: u64) -> String {
-    let secs = epoch % 86_400;
-    format!("{:02}:{:02} UTC", secs / 3600, (secs % 3600) / 60)
-}
 
 /// Single DRY blocklist downloader/parser/cache writer shared by GUI manual updates and background scheduler.
 pub fn fetch_and_store_blocklist(
@@ -64,11 +60,7 @@ pub fn fetch_and_store_blocklist(
     let domains = parse_blocklist_domains(&raw);
     let count = domains.len();
     save_blocklist_domains(config_path, group_id, &domains).map_err(|e| e.to_string())?;
-    Ok((
-        effective_url.to_string(),
-        count,
-        short_utc_hm(now_epoch_secs()),
-    ))
+    Ok((effective_url.to_string(), count, local_hm()))
 }
 
 pub fn run_due_blocklist_updates(config_path: &Path) -> bool {
@@ -177,6 +169,7 @@ pub fn build_engine_cfg(
             has_ipv6,
             lan_bind_ips,
             initial_stats,
+            max_log_entries: store.settings.max_log_entries,
         }
     } else {
         EngineConfig {
@@ -191,6 +184,7 @@ pub fn build_engine_cfg(
             has_ipv6,
             lan_bind_ips,
             initial_stats,
+            max_log_entries: store.settings.max_log_entries,
         }
     }
 }
@@ -797,6 +791,21 @@ pub fn run_headless_engine(
                     }
                     IpcResponse::Ok {
                         message: "Logs cleared".into(),
+                    }
+                }
+                IpcRequest::ResetStats => {
+                    let g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(srv) = &g.server {
+                        srv.reset_stats();
+                    }
+                    let mut ps = load_stats(&g.config_path);
+                    ps.total_queries = 0;
+                    ps.hosts_hits = 0;
+                    ps.cache_hits = 0;
+                    ps.blocked_hits = 0;
+                    let _ = save_stats(&g.config_path, &ps);
+                    IpcResponse::Ok {
+                        message: "Engine statistics reset".into(),
                     }
                 }
                 IpcRequest::HandoffStop => {

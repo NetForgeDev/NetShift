@@ -2,11 +2,11 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-const MAX_RING_ENTRIES: usize = 250;
+pub const DEFAULT_MAX_LOG_ENTRIES: usize = 250;
 const MAX_LOG_BYTES: u64 = 512 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,18 +36,61 @@ pub const fn qtype_label(qtype: u16) -> &'static str {
     }
 }
 
-fn utc_hms() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-        % 86_400;
-    format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct WinSystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
 }
 
-#[derive(Default)]
+#[cfg(windows)]
+unsafe extern "system" {
+    fn GetLocalTime(lp_system_time: *mut WinSystemTime);
+}
+
+pub fn local_hms() -> String {
+    #[cfg(windows)]
+    {
+        let mut st = WinSystemTime::default();
+        unsafe { GetLocalTime(&mut st) };
+        format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second)
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+            % 86_400;
+        format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    }
+}
+
+pub fn local_hm() -> String {
+    let hms = local_hms();
+    hms.get(..5).unwrap_or(&hms).to_string()
+}
+
 pub struct RingLog {
     enabled: AtomicBool,
+    max_entries: AtomicUsize,
     entries: Mutex<VecDeque<DnsLogEntry>>,
+}
+
+impl Default for RingLog {
+    fn default() -> Self {
+        Self {
+            enabled: AtomicBool::new(false),
+            max_entries: AtomicUsize::new(DEFAULT_MAX_LOG_ENTRIES),
+            entries: Mutex::new(VecDeque::new()),
+        }
+    }
 }
 
 impl RingLog {
@@ -57,6 +100,16 @@ impl RingLog {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_max_entries(&self, max: usize) {
+        let clamped = max.clamp(50, 5000);
+        self.max_entries.store(clamped, Ordering::Relaxed);
+        if let Ok(mut q) = self.entries.lock() {
+            while q.len() > clamped {
+                q.pop_front();
+            }
+        }
     }
 
     pub fn push(
@@ -74,11 +127,12 @@ impl RingLog {
         let Ok(mut q) = self.entries.lock() else {
             return;
         };
-        if q.len() >= MAX_RING_ENTRIES {
+        let cap = self.max_entries.load(Ordering::Relaxed).max(50);
+        while q.len() >= cap {
             q.pop_front();
         }
         q.push_back(DnsLogEntry {
-            time: utc_hms(),
+            time: local_hms(),
             domain,
             qtype: qtype_label(qtype),
             route,
@@ -156,7 +210,7 @@ impl ServiceFileLogger {
             } else {
                 String::new()
             };
-            let _ = writeln!(f, "[{}] [{category}] {msg}{extra}", utc_hms());
+            let _ = writeln!(f, "[{}] [{category}] {msg}{extra}", local_hms());
         }
     }
 }

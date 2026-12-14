@@ -2,6 +2,22 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.2.0] - 2026-12-14
+
+### Added
+- **Native Right-Click Context Menus on All Inputs:** Cut, Copy, Paste, Select All, and Clear right-click menu + smooth horizontal auto-scroll inside every text input.
+- **Configurable Live Log Buffer Capacity:** Choose how many DNS queries are retained in memory (`100`, `250`, `500`, `1000`, or `2000`) directly from DNS Inspector.
+- **Reset Engine Statistics:** One-click `Reset Stats` button on Overview with confirmation dialog (resets live engine + `stats.json` counters while preserving Quick Switch usage history).
+- **Local System Time in Logs & Blocklists:** Live DNS Inspector and Blocklist update timestamps now use exact Windows local time (`GetLocalTime`) instead of UTC.
+
+### Fixed
+- **Minimize-to-Restore Transparency Glitch:** Added automatic full-surface redraw trigger when restoring from minimized on Slint's software renderer.
+- **Profile Editor Bleed-Through:** Switched Profile Editor to a full-workspace opaque view (zero background artifacts, more room for DNS Chain & Suggestions).
+- **Bottom Empty Space Across All Pages:** Wrapped conditional tab views inside a single host container, reclaiming ~60px of vertical height on every page.
+- **Long Text / URL Layout Overflow:** Constrained `NsInput` with `preferred-width: 0px` and horizontal cursor scrolling so long URLs never push buttons off-screen.
+- **Tray Left-Click Menu Conflict:** Disabled menu popup on left-click (`.with_menu_on_left_click(false)`) so left-click opens NetShift cleanly and right-click opens the tray menu.
+- **Overview Polish:** Fixed premature subtitle truncation, tightened the active connection Hero Card, and shortened `"Automatic (Windows Default)"` so it never truncates.
+
 ## [2.1.1] - 2026-12-13
 
 ### Fixed

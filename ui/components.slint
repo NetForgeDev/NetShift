@@ -152,40 +152,103 @@ export component NsInput inherits Rectangle {
     callback edited(string);
     callback accepted(string);
 
+    property <length> scroll-x: 0px;
+
     height: Theme.h-ctrl;
+    min-width: 64px;
+    preferred-width: 0px;
     border-radius: 6px;
     border-width: 1px;
     background: root.enabled ? Theme.bg-input : Theme.bg-surface;
     border-color: inp.has-focus ? Theme.primary : Theme.border;
     animate border-color { duration: 100ms; }
 
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        Rectangle {
-            clip: true;
-            if root.text == "" && root.placeholder != "": Text {
-                x: 0;
-                width: 100%;
-                height: 100%;
-                text: root.placeholder;
-                color: Theme.text-dim;
-                font-size: Theme.fs-base;
-                font-family: root.mono ? Theme.font-mono : Theme.font-sans;
-                vertical-alignment: center;
+    ContextMenuArea {
+        width: 100%;
+        height: 100%;
+        Menu {
+            MenuItem {
+                title: "Cut";
+                enabled: root.enabled && root.text != "";
+                activated => { inp.cut(); }
             }
-            inp := TextInput {
-                width: 100%;
-                height: 100%;
-                text <=> root.text;
-                color: root.enabled ? Theme.text-primary : Theme.text-dim;
-                font-size: Theme.fs-base;
-                font-family: root.mono ? Theme.font-mono : Theme.font-sans;
-                single-line: true;
-                read-only: !root.enabled;
-                vertical-alignment: center;
-                edited => { root.edited(self.text); }
-                accepted => { root.accepted(self.text); }
+            MenuItem {
+                title: "Copy";
+                enabled: root.text != "";
+                activated => { inp.copy(); }
+            }
+            MenuItem {
+                title: "Paste";
+                enabled: root.enabled;
+                activated => {
+                    inp.focus();
+                    inp.paste();
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Select All";
+                activated => {
+                    inp.focus();
+                    inp.select-all();
+                }
+            }
+            MenuItem {
+                title: "Clear";
+                enabled: root.enabled && root.text != "";
+                activated => {
+                    root.text = "";
+                    root.scroll-x = 0px;
+                    root.edited("");
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            viewport := Rectangle {
+                clip: true;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                if root.text == "" && root.placeholder != "": Text {
+                    x: 0;
+                    width: 100%;
+                    height: 100%;
+                    text: root.placeholder;
+                    color: Theme.text-dim;
+                    font-size: Theme.fs-base;
+                    font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                inp := TextInput {
+                    x: -root.scroll-x;
+                    y: 0;
+                    width: max(viewport.width, self.preferred-width + 10px);
+                    height: 100%;
+                    text <=> root.text;
+                    color: root.enabled ? Theme.text-primary : Theme.text-dim;
+                    selection-background-color: Theme.primary;
+                    selection-foreground-color: #ffffff;
+                    font-size: Theme.fs-base;
+                    font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+                    single-line: true;
+                    read-only: !root.enabled;
+                    vertical-alignment: center;
+                    edited => {
+                        if (self.text == "") { root.scroll-x = 0px; }
+                        root.edited(self.text);
+                    }
+                    accepted => { root.accepted(self.text); }
+                    cursor-position-changed(pos) => {
+                        if (pos.x - root.scroll-x > viewport.width - 8px) {
+                            root.scroll-x = pos.x - viewport.width + 12px;
+                        } else if (pos.x - root.scroll-x < 0px) {
+                            root.scroll-x = max(0px, pos.x - 4px);
+                        }
+                    }
+                }
             }
         }
     }

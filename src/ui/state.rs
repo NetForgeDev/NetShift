@@ -31,6 +31,7 @@ use crate::updater::{CURRENT_VERSION, ReleaseInfo};
 pub enum PendingConfirm {
     FlushDns,
     ResetDhcp,
+    ResetStats,
     ResetProfile(String),
     DeleteProfile(String),
     DeleteHostRule(usize, String),
@@ -403,7 +404,7 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     app.set_adapter_names(ModelRc::new(VecModel::from(adp_opts)));
     app.set_selected_adapter_idx(st.selected_adapter_idx as i32);
 
-    let mut route_opts: Vec<SharedString> = vec!["Automatic Metric (Windows Default)".into()];
+    let mut route_opts: Vec<SharedString> = vec!["Automatic (Windows Default)".into()];
     route_opts.extend(st.adapters.iter().map(|a| SharedString::from(a.name.as_str())));
     let route_idx = st
         .default_metric_adapter
@@ -603,6 +604,14 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
         _ => 5,
     };
     app.set_blocklist_auto_update_idx(bl_idx);
+    let log_idx = match st.store.settings.max_log_entries {
+        0..=150 => 0,
+        151..=350 => 1,
+        351..=750 => 2,
+        751..=1500 => 3,
+        _ => 4,
+    };
+    app.set_max_log_idx(log_idx);
     app.set_start_with_windows(st.store.settings.start_with_windows);
     app.set_optimize_fastest_ip(st.store.settings.optimize_fastest_ip);
     app.set_auto_check_updates(st.store.settings.auto_check_updates);

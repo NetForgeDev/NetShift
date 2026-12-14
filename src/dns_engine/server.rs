@@ -36,6 +36,7 @@ pub struct EngineConfig {
     pub has_ipv6: bool,
     pub lan_bind_ips: Vec<Ipv4Addr>,
     pub initial_stats: (u64, u64, u64, u64),
+    pub max_log_entries: usize,
 }
 
 #[derive(Default)]
@@ -802,6 +803,9 @@ impl LocalDnsServer {
             .map_err(|e| e.to_string())?;
         let (init_q, init_h, init_c, init_b) = cfg.initial_stats;
         let lan_targets = cfg.lan_bind_ips.clone();
+        let max_logs = cfg.max_log_entries;
+        let ring_log = RingLog::default();
+        ring_log.set_max_entries(max_logs);
         let shared = Arc::new(SharedEngine {
             cfg: RwLock::new(cfg),
             cache: DnsCache::default(),
@@ -811,7 +815,7 @@ impl LocalDnsServer {
             health: Mutex::new(HashMap::new()),
             rr_cursor: AtomicUsize::new(0),
             proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
-            ring_log: RingLog::default(),
+            ring_log,
             file_logger,
             stats: EngineStats {
                 total_queries: AtomicU64::new(init_q),
@@ -870,6 +874,7 @@ impl LocalDnsServer {
     }
 
     pub fn update_config(&self, cfg: EngineConfig) {
+        self.shared.ring_log.set_max_entries(cfg.max_log_entries);
         if let Ok(mut w) = self.shared.cfg.write() {
             *w = cfg;
         }
@@ -893,6 +898,13 @@ impl LocalDnsServer {
             self.shared.stats.cache_hits.load(Ordering::Relaxed),
             self.shared.stats.blocked_hits.load(Ordering::Relaxed),
         )
+    }
+
+    pub fn reset_stats(&self) {
+        self.shared.stats.total_queries.store(0, Ordering::Relaxed);
+        self.shared.stats.hosts_hits.store(0, Ordering::Relaxed);
+        self.shared.stats.cache_hits.store(0, Ordering::Relaxed);
+        self.shared.stats.blocked_hits.store(0, Ordering::Relaxed);
     }
 
     pub fn uptime_secs(&self) -> u64 {

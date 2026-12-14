@@ -34,7 +34,7 @@ use crate::platform::windows::monitor::NetworkMonitor;
 use crate::platform::windows::{WindowsBackend, apply, extras, service};
 use crate::storage::{
     BackgroundMode, ThemePreset, default_config_path, delete_blocklist_file, export_profile_json,
-    import_global_presets, load_store, sanitize_group_id, save_store,
+    import_global_presets, load_stats, load_store, sanitize_group_id, save_stats, save_store,
 };
 use crate::updater::{
     CURRENT_VERSION, REPO_URL, check_latest_release, download_and_apply_update,
@@ -335,6 +335,20 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let tick_timer = Timer::default();
+    // Detect minimize -> restore transitions and force a full SoftwareRenderer surface repaint
+    let restore_timer = Timer::default();
+    {
+        let weak = app.as_weak();
+        let was_min = std::sync::atomic::AtomicBool::new(false);
+        restore_timer.start(TimerMode::Repeated, Duration::from_millis(350), move || {
+            let is_min = extras::is_window_minimized("NetShift");
+            let prev = was_min.swap(is_min, std::sync::atomic::Ordering::Relaxed);
+            if prev && !is_min && let Some(app) = weak.upgrade() {
+                app.set_repaint_toggle(!app.get_repaint_toggle());
+                app.window().request_redraw();
+            }
+        });
+    }
     {
         let weak = app.as_weak();
         let st_arc = state.clone();
@@ -424,6 +438,29 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppState>>) {
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_open_adapter_settings(move || {
+            let name = st_arc
+                .lock()
+                .ok()
+                .and_then(|st| st.selected_adapter().map(|a| a.name.clone()))
+                .unwrap_or_default();
+            if let Err(e) = extras::open_adapter_settings(&name) {
+                show_toast(&weak, &st_arc, 3, e.to_string());
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_open_network_connections(move || {
+            if let Err(e) = extras::open_network_connections() {
+                show_toast(&weak, &st_arc, 3, e.to_string());
+            }
+        });
+    }
     {
         let weak = app.as_weak();
         let st_arc = state.clone();
@@ -550,6 +587,22 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
     {
         let weak = app.as_weak();
         let st_arc = state.clone();
+        app.on_reset_stats_clicked(move || {
+            open_confirm(
+                &weak,
+                &st_arc,
+                PendingConfirm::ResetStats,
+                "Reset Engine Statistics",
+                "Reset all cumulative query, cache, hosts, and blocked counters back to zero?"
+                    .into(),
+                "Reset Counters",
+                true,
+            );
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
         app.on_reset_profile(move |name| {
             let n = name.to_string();
             open_confirm(
@@ -609,6 +662,37 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                         let _ = slint::invoke_from_event_loop(move || match res {
                             Ok(()) => show_toast(&w2, &s2, 1, "Windows DNS resolver cache flushed"),
                             Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
+                        });
+                    });
+                }
+                PendingConfirm::ResetStats => {
+                    let cfg_path = st_arc
+                        .lock()
+                        .map(|s| s.config_path.clone())
+                        .unwrap_or_else(|_| default_config_path());
+                    let w2 = weak.clone();
+                    let s2 = st_arc.clone();
+                    std::thread::spawn(move || {
+                        if ipc::is_daemon_alive() {
+                            let _ = ipc::send_request(&IpcRequest::ResetStats);
+                        }
+                        let mut ps = load_stats(&cfg_path);
+                        ps.total_queries = 0;
+                        ps.hosts_hits = 0;
+                        ps.cache_hits = 0;
+                        ps.blocked_hits = 0;
+                        let _ = save_stats(&cfg_path, &ps);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Ok(mut st) = s2.lock() {
+                                st.engine_status.queries = 0;
+                                st.engine_status.hosts_hits = 0;
+                                st.engine_status.cache_hits = 0;
+                                st.engine_status.blocked_hits = 0;
+                                if let Some(app) = w2.upgrade() {
+                                    sync_live_telemetry(&app, &st);
+                                }
+                            }
+                            show_toast(&w2, &s2, 1, "Engine statistics reset");
                         });
                     });
                 }
@@ -1895,6 +1979,25 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                 st.raw_logs.clear();
                 sync_filtered_logs(&app, &st);
             }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_max_log_changed(move |idx| {
+            let cap = match idx {
+                0 => 100,
+                1 => 250,
+                2 => 500,
+                3 => 1000,
+                _ => 2000,
+            };
+            if let Ok(mut st) = st_arc.lock() {
+                st.store.settings.max_log_entries = cap;
+                let _ = st.save();
+            }
+            notify_engine_reload();
+            show_toast(&weak, &st_arc, 1, format!("Live log buffer set to {cap} queries"));
         });
     }
     {

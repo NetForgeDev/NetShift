@@ -39,6 +39,9 @@ export component OverviewView inherits VerticalLayout {
     callback renew-dhcp-clicked();
     callback apply-profile(string);
     callback reset-profile(string);
+    callback reset-stats-clicked();
+    callback open-adapter-settings();
+    callback open-network-connections();
 
     spacing: 14px;
 
@@ -65,6 +68,7 @@ export component OverviewView inherits VerticalLayout {
             }
         }
         HorizontalLayout {
+            horizontal-stretch: 0;
             spacing: 6px;
             alignment: end;
             VerticalLayout {
@@ -110,8 +114,8 @@ export component OverviewView inherits VerticalLayout {
                 highlighted: root.adapter-has-active-profile;
                 VerticalLayout {
                     alignment: start;
-                    padding: 16px;
-                    spacing: 12px;
+                    padding: 12px;
+                    spacing: 8px;
 
                     HorizontalLayout {
                         spacing: 10px;
@@ -152,47 +156,50 @@ export component OverviewView inherits VerticalLayout {
                     Rectangle { height: 1px; background: Theme.border-subtle; }
 
                     HorizontalLayout {
-                        spacing: 14px;
+                        spacing: 12px;
                         VerticalLayout {
-                            spacing: 8px;
+                            spacing: 5px;
                             horizontal-stretch: 1;
+                            preferred-width: 0px;
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: 1px;
                                 Text { text: "IPv4 ADDRESS"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 600; }
-                                Text { text: root.ipv4-text; color: Theme.text-primary; font-size: Theme.fs-base; font-family: Theme.font-mono; }
+                                Text { text: root.ipv4-text; color: Theme.text-primary; font-size: Theme.fs-base; font-family: Theme.font-mono; overflow: elide; }
                             }
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: 1px;
                                 Text { text: "IPv6 ADDRESS"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 600; }
                                 Text { text: root.ipv6-text; color: Theme.text-muted; font-size: Theme.fs-base; font-family: Theme.font-mono; overflow: elide; }
                             }
                         }
                         VerticalLayout {
-                            spacing: 8px;
+                            spacing: 5px;
                             horizontal-stretch: 1;
+                            preferred-width: 0px;
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: 1px;
                                 Text { text: "DEFAULT GATEWAY"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 600; }
-                                Text { text: root.gateway-text; color: Theme.text-primary; font-size: Theme.fs-base; font-family: Theme.font-mono; }
+                                Text { text: root.gateway-text; color: Theme.text-primary; font-size: Theme.fs-base; font-family: Theme.font-mono; overflow: elide; }
                             }
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: 1px;
                                 Text { text: "ADAPTER MAC"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 600; }
-                                Text { text: root.mac-text; color: Theme.text-muted; font-size: Theme.fs-base; font-family: Theme.font-mono; }
+                                Text { text: root.mac-text; color: Theme.text-muted; font-size: Theme.fs-base; font-family: Theme.font-mono; overflow: elide; }
                             }
                         }
                         VerticalLayout {
-                            spacing: 8px;
+                            spacing: 5px;
                             horizontal-stretch: 1;
+                            preferred-width: 0px;
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: 1px;
                                 Text { text: "ACTIVE DNS SERVERS"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 600; }
                                 Text { text: root.dns-text; color: Theme.accent; font-size: Theme.fs-base; font-family: Theme.font-mono; overflow: elide; }
                             }
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: 1px;
                                 Text { text: "GATEWAY MAC (ARP)"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 600; }
-                                Text { text: root.gateway-mac-text; color: Theme.text-muted; font-size: Theme.fs-base; font-family: Theme.font-mono; }
+                                Text { text: root.gateway-mac-text; color: Theme.text-muted; font-size: Theme.fs-base; font-family: Theme.font-mono; overflow: elide; }
                             }
                         }
                     }
@@ -200,30 +207,57 @@ export component OverviewView inherits VerticalLayout {
                     Rectangle { height: 1px; background: Theme.border-subtle; }
 
                     HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
+                        spacing: 8px;
                         Text {
-                            text: "Default Internet Route Priority (Metric = 1):";
+                            text: "Route Priority:";
                             color: Theme.text-muted;
-                            font-size: 12px;
+                            font-size: Theme.fs-sm;
                             vertical-alignment: center;
                         }
                         ComboBox {
-                            horizontal-stretch: 1;
-                            preferred-width: 0px;
-                            max-width: 290px;
-                            height: Theme.h-ctrl;
+                            width: 235px;
+                            height: Theme.h-compact;
                             model: root.route-options;
                             current-index <=> root.selected-route-idx;
                             selected => { root.route-selected(self.current-index); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        NsButton {
+                            label: "Adapter ↗";
+                            compact: true;
+                            clicked => { root.open-adapter-settings(); }
+                        }
+                        NsButton {
+                            label: "Connections ↗";
+                            compact: true;
+                            clicked => { root.open-network-connections(); }
                         }
                     }
                 }
             }
 
-            HorizontalLayout {
-                spacing: 10px;
-                NsStatCard {
+            VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "ENGINE METRICS";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-xs;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    NsButton {
+                        label: "Reset Stats";
+                        tone: 4;
+                        compact: true;
+                        clicked => { root.reset-stats-clicked(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    NsStatCard {
                     horizontal-stretch: 1;
                     label: "TOTAL QUERIES";
                     value: root.stat-queries;
@@ -249,6 +283,7 @@ export component OverviewView inherits VerticalLayout {
                     value: root.stat-blocked;
                     sub: "Adblock & filter rules";
                     value-color: Theme.danger;
+                }
                 }
             }
 

@@ -149,6 +149,9 @@ fn default_rollback_secs() -> u64 {
 fn default_blocklist_hours() -> u64 {
     24
 }
+fn default_max_log_entries() -> usize {
+    250
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -178,6 +181,8 @@ pub struct AppSettings {
     pub blocklist_auto_update_hours: u64,
     #[serde(default)]
     pub last_blocklist_auto_update_epoch: u64,
+    #[serde(default = "default_max_log_entries")]
+    pub max_log_entries: usize,
 }
 
 impl Default for AppSettings {
@@ -197,6 +202,7 @@ impl Default for AppSettings {
             allow_lan_dns: false,
             blocklist_auto_update_hours: default_blocklist_hours(),
             last_blocklist_auto_update_epoch: 0,
+            max_log_entries: default_max_log_entries(),
         }
     }
 }

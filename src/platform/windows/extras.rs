@@ -13,10 +13,12 @@ use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGet
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{
+    SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
+};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetSystemMetrics, GetWindowRect, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+    FindWindowW, GetSystemMetrics, GetWindowRect, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
     LR_DEFAULTCOLOR, LoadImageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL, SWP_NOACTIVATE,
     SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_SETICON,
 };
@@ -97,6 +99,47 @@ pub fn open_url(url: &str) -> Result<(), PlatformError> {
         });
     }
     Ok(())
+}
+
+/// Opens classic Windows Network Connections (`ncpa.cpl`) listing all network adapters.
+pub fn open_network_connections() -> Result<(), PlatformError> {
+    Command::new("control.exe").arg("ncpa.cpl").spawn()?;
+    Ok(())
+}
+
+/// Opens the classic Windows Adapter Properties dialog (e.g., "Ethernet Properties")
+/// for the specific adapter by invoking the Shell "properties" verb on its CLSID GUID path.
+pub fn open_adapter_settings(adapter_name: &str) -> Result<(), PlatformError> {
+    let guid = super::inspect::list_adapters_with_luids()
+        .ok()
+        .and_then(|list| {
+            list.into_iter()
+                .find(|a| a.state.name.eq_ignore_ascii_case(adapter_name))
+                .map(|a| a.guid)
+        });
+
+    if let Some(g) = guid
+        && !g.trim().is_empty()
+    {
+        let shell_path = format!(
+            "shell:::{{7007ACC7-3202-11D1-AAD2-00805FC1270E}}\\{}",
+            g.trim()
+        );
+        let verb: Vec<u16> = "properties".encode_utf16().chain(Some(0)).collect();
+        let file: Vec<u16> = shell_path.encode_utf16().chain(Some(0)).collect();
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_INVOKEIDLIST,
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpFile: PCWSTR(file.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        if unsafe { ShellExecuteExW(&mut info) }.is_ok() {
+            return Ok(());
+        }
+    }
+    open_network_connections()
 }
 
 pub fn relaunch_as_admin() -> Result<(), PlatformError> {
@@ -191,6 +234,15 @@ pub fn center_window(window_title: &str) {
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         )
     };
+}
+
+/// Returns true when the top-level window with `window_title` is currently minimized.
+pub fn is_window_minimized(window_title: &str) -> bool {
+    let title: Vec<u16> = window_title.encode_utf16().chain(Some(0)).collect();
+    let Ok(hwnd) = (unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) }) else {
+        return false;
+    };
+    unsafe { IsIconic(hwnd).as_bool() }
 }
 
 pub fn os_build_number() -> u32 {
