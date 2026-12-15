@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070a10"/>
+      <stop offset="55%" stop-color="#0d1320"/>
+      <stop offset="100%" stop-color="#05070c"/>
+    </linearGradient>
+
+    <radialGradient id="glowBlue" cx="18%" cy="24%" r="48%">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="glowGreen" cx="84%" cy="82%" r="46%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="logoBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141e38"/>
+      <stop offset="100%" stop-color="#1e3a6e"/>
+    </linearGradient>
+
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#121824"/>
+      <stop offset="100%" stop-color="#0c1018"/>
+    </linearGradient>
+
+    <pattern id="dotGrid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#334155" fill-opacity="0.32"/>
+    </pattern>
+
+    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#000000" flood-opacity="0.65"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#dotGrid)"/>
+  <rect width="1280" height="640" fill="url(#glowBlue)"/>
+  <rect width="1280" height="640" fill="url(#glowGreen)"/>
+
+  <!-- Subtle Outer Frame -->
+  <rect x="20" y="20" width="1240" height="600" rx="22" fill="none" stroke="#1e293b" stroke-opacity="0.7" stroke-width="1.2"/>
+
+  <!-- LEFT COLUMN: Brand + Value Proposition -->
+  <!-- Geometric N-Shift Brand Badge -->
+  <g transform="translate(80, 108)">
+    <rect width="74" height="74" rx="18" fill="url(#logoBg)" stroke="#3b82f6" stroke-width="2"/>
+    <path d="M22 52 V22 L52 52 V22" fill="none" stroke="#f8fafc" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="52" cy="22" r="5.5" fill="#34d399"/>
+    <circle cx="22" cy="52" r="5.5" fill="#34d399"/>
+  </g>
+
+  <!-- Brand Name & Edition Badge -->
+  <text x="174" y="160" fill="#ffffff" font-family="Segoe UI, system-ui, -apple-system, sans-serif" font-size="60" font-weight="700" letter-spacing="-1.5">NetShift</text>
+  <rect x="424" y="127" width="114" height="30" rx="15" fill="#172554" stroke="#3b82f6" stroke-opacity="0.65" stroke-width="1"/>
+  <text x="481" y="147" text-anchor="middle" fill="#60a5fa" font-family="Consolas, monospace" font-size="14" font-weight="700">WINDOWS x64</text>
+
+  <!-- Tagline -->
+  <text x="80" y="242" fill="#e2e8f0" font-family="Segoe UI, system-ui, sans-serif" font-size="25" font-weight="500">Native Windows Network Profile,</text>
+  <text x="80" y="278" fill="#94a3b8" font-family="Segoe UI, system-ui, sans-serif" font-size="25" font-weight="400">Encrypted DNS &amp; Split-DNS Manager</text>
+
+  <!-- 2x2 Feature Pills -->
+  <g font-family="Segoe UI, system-ui, sans-serif" font-size="15.5" font-weight="600">
+    <!-- Pill 1 -->
+    <rect x="80" y="328" width="256" height="46" rx="10" fill="#111827" stroke="#243044" stroke-width="1"/>
+    <circle cx="102" cy="351" r="4.5" fill="#60a5fa"/>
+    <text x="118" y="356" fill="#e2e8f0">DoH · DoT · DoQ · Proxy</text>
+
+    <!-- Pill 2 -->
+    <rect x="350" y="328" width="256" height="46" rx="10" fill="#111827" stroke="#243044" stroke-width="1"/>
+    <circle cx="372" cy="351" r="4.5" fill="#34d399"/>
+    <text x="388" y="356" fill="#e2e8f0">~4 MB RAM · Zero Prereqs</text>
+
+    <!-- Pill 3 -->
+    <rect x="80" y="388" width="256" height="46" rx="10" fill="#111827" stroke="#243044" stroke-width="1"/>
+    <circle cx="102" cy="411" r="4.5" fill="#f87171"/>
+    <text x="118" y="416" fill="#e2e8f0">O(1) Adblock &amp; Split-DNS</text>
+
+    <!-- Pill 4 -->
+    <rect x="350" y="388" width="256" height="46" rx="10" fill="#111827" stroke="#243044" stroke-width="1"/>
+    <circle cx="372" cy="411" r="4.5" fill="#fbbf24"/>
+    <text x="388" y="416" fill="#e2e8f0">Rust + Native Win32 API</text>
+  </g>
+
+  <!-- Footer Metadata -->
+  <line x1="80" y1="484" x2="606" y2="484" stroke="#1e293b" stroke-width="1"/>
+  <text x="80" y="524" fill="#94a3b8" font-family="Consolas, monospace" font-size="16">github.com/NetForgeDev/NetShift</text>
+  <rect x="442" y="504" width="164" height="28" rx="7" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="524" y="523" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, sans-serif" font-size="12.5" font-weight="600">GPL-3.0 · Open Source</text>
+
+  <!-- RIGHT COLUMN: Stylized NetShift UI Preview Card -->
+  <g filter="url(#cardShadow)">
+    <rect x="656" y="76" width="544" height="488" rx="16" fill="url(#cardBg)" stroke="#27344a" stroke-width="1.3"/>
+  </g>
+
+  <!-- Mini Window Titlebar -->
+  <path d="M672 76 H1184 Q1200 76 1200 92 V122 H656 V92 Q656 76 672 76 Z" fill="#161d2b"/>
+  <line x1="656" y1="122" x2="1200" y2="122" stroke="#243044" stroke-width="1"/>
+  <rect x="676" y="88" width="22" height="22" rx="6" fill="#1d2b4a" stroke="#3b82f6" stroke-width="1"/>
+  <path d="M683 104 V94 L691 104 V94" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="708" y="104" fill="#f8fafc" font-family="Segoe UI, sans-serif" font-size="14" font-weight="600">NetShift</text>
+
+  <!-- Active Engine Status Pill -->
+  <rect x="1008" y="87" width="174" height="24" rx="12" fill="#06281e" stroke="#34d399" stroke-opacity="0.55" stroke-width="1"/>
+  <circle cx="1024" cy="99" r="4" fill="#34d399"/>
+  <text x="1036" y="103.5" fill="#34d399" font-family="Consolas, monospace" font-size="12" font-weight="700">127.53.53.1:53</text>
+
+  <!-- Active Adapter Hero Strip -->
+  <rect x="680" y="140" width="496" height="90" rx="10" fill="#0b221c" stroke="#10b981" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="698" y="168" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="17" font-weight="700">Ethernet</text>
+  <rect x="774" y="152" width="42" height="21" rx="5" fill="#132c47" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="795" y="166.5" text-anchor="middle" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700">ETH</text>
+  <rect x="824" y="152" width="78" height="21" rx="5" fill="#0c2f24" stroke="#34d399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="863" y="166.5" text-anchor="middle" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700">1000 Mbps</text>
+  <rect x="1062" y="152" width="96" height="21" rx="5" fill="#102c22" stroke="#34d399" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="1110" y="166.5" text-anchor="middle" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700">DoH + Adblock</text>
+
+  <text x="698" y="194" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="700">IPv4 ADDRESS</text>
+  <text x="698" y="214" fill="#f1f5f9" font-family="Consolas, monospace" font-size="13.5">192.168.1.50 /24</text>
+
+  <text x="874" y="194" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="700">GATEWAY</text>
+  <text x="874" y="214" fill="#cbd5e1" font-family="Consolas, monospace" font-size="13.5">192.168.1.1</text>
+
+  <text x="1024" y="194" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="700">LOCAL ENGINE</text>
+  <text x="1024" y="214" fill="#60a5fa" font-family="Consolas, monospace" font-size="13.5">127.53.53.1</text>
+
+  <!-- 3 Centered KPI Metric Cards -->
+  <g>
+    <rect x="680" y="246" width="157" height="78" rx="10" fill="#151c2a" stroke="#243044" stroke-width="1"/>
+    <text x="758" y="268" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="700">TOTAL QUERIES</text>
+    <text x="758" y="296" text-anchor="middle" fill="#ffffff" font-family="Consolas, monospace" font-size="22" font-weight="700">24,810</text>
+    <text x="758" y="313" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="10.5">Pure-async engine</text>
+
+    <rect x="850" y="246" width="157" height="78" rx="10" fill="#151c2a" stroke="#243044" stroke-width="1"/>
+    <text x="928" y="268" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="700">CACHE HIT RATE</text>
+    <text x="928" y="296" text-anchor="middle" fill="#34d399" font-family="Consolas, monospace" font-size="22" font-weight="700">42%</text>
+    <text x="928" y="313" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="10.5">10,420 cached</text>
+
+    <rect x="1019" y="246" width="157" height="78" rx="10" fill="#151c2a" stroke="#243044" stroke-width="1"/>
+    <text x="1097" y="268" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="700">BLOCKED</text>
+    <text x="1097" y="296" text-anchor="middle" fill="#f87171" font-family="Consolas, monospace" font-size="22" font-weight="700">3,194</text>
+    <text x="1097" y="313" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="10.5">Adblock &amp; filters</text>
+  </g>
+
+  <!-- Mini Live DNS Inspector Table -->
+  <rect x="680" y="340" width="496" height="202" rx="10" fill="#111723" stroke="#243044" stroke-width="1"/>
+  <path d="M690 340 H1166 Q1176 340 1176 350 V372 H680 V350 Q680 340 690 340 Z" fill="#192233"/>
+  <line x1="680" y1="372" x2="1176" y2="372" stroke="#243044" stroke-width="1"/>
+  <text x="696" y="360" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700">LIVE DNS INSPECTOR</text>
+  <text x="1160" y="360" text-anchor="end" fill="#60a5fa" font-family="Consolas, monospace" font-size="11" font-weight="700">450k domains · 5.4 MB</text>
+
+  <!-- Row 1 -->
+  <text x="696" y="401" fill="#f8fafc" font-family="Consolas, monospace" font-size="13">api.github.com</text>
+  <rect x="898" y="385" width="74" height="22" rx="5" fill="#132c47" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="935" y="400" text-anchor="middle" fill="#60a5fa" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700">DoH</text>
+  <text x="990" y="401" fill="#34d399" font-family="Consolas, monospace" font-size="12.5">18ms</text>
+  <text x="1160" y="401" text-anchor="end" fill="#cbd5e1" font-family="Consolas, monospace" font-size="12.5">140.82.121.6</text>
+  <line x1="696" y1="416" x2="1160" y2="416" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Row 2 -->
+  <text x="696" y="441" fill="#f8fafc" font-family="Consolas, monospace" font-size="13">ads.doubleclick.net</text>
+  <rect x="898" y="425" width="74" height="22" rx="5" fill="#3b141c" stroke="#f87171" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="935" y="440" text-anchor="middle" fill="#f87171" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700">ADBLOCK</text>
+  <text x="990" y="441" fill="#34d399" font-family="Consolas, monospace" font-size="12.5">0ms</text>
+  <text x="1160" y="441" text-anchor="end" fill="#f87171" font-family="Consolas, monospace" font-size="12.5">Blocked</text>
+  <line x1="696" y1="456" x2="1160" y2="456" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Row 3 -->
+  <text x="696" y="481" fill="#f8fafc" font-family="Consolas, monospace" font-size="13">cloudflare.com</text>
+  <rect x="898" y="465" width="74" height="22" rx="5" fill="#0d2f24" stroke="#34d399" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="935" y="480" text-anchor="middle" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700">CACHE</text>
+  <text x="990" y="481" fill="#34d399" font-family="Consolas, monospace" font-size="12.5">1ms</text>
+  <text x="1160" y="481" text-anchor="end" fill="#cbd5e1" font-family="Consolas, monospace" font-size="12.5">104.16.132.229</text>
+  <line x1="696" y1="496" x2="1160" y2="496" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Row 4 -->
+  <text x="696" y="521" fill="#f8fafc" font-family="Consolas, monospace" font-size="13">git.internal.local</text>
+  <rect x="898" y="505" width="74" height="22" rx="5" fill="#33260b" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="935" y="520" text-anchor="middle" fill="#fbbf24" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700">BYPASS</text>
+  <text x="990" y="521" fill="#34d399" font-family="Consolas, monospace" font-size="12.5">6ms</text>
+  <text x="1160" y="521" text-anchor="end" fill="#cbd5e1" font-family="Consolas, monospace" font-size="12.5">10.0.0.42</text>
+</svg>
