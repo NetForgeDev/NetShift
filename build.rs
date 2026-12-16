@@ -1,3 +1,4 @@
+#[cfg(windows)]
 #[path = "src/ui/icon.rs"]
 mod icon;
 
@@ -10,12 +11,8 @@ fn main() {
     slint_build::compile_with_config("ui/main.slint", slint_cfg)
         .expect("failed to compile Slint UI");
 
-    if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
-        return;
-    }
-
     #[cfg(windows)]
-    {
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         use std::path::Path;
 
         let ico_path = Path::new("assets/netshift.ico");
