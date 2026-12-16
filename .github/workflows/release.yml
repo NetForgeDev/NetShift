@@ -13,7 +13,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -54,7 +54,7 @@ jobs:
           New-Item -ItemType File -Force -Path "portable_pkg\.portable" | Out-Null
           Compress-Archive -Path "portable_pkg\*" -DestinationPath "NetShift-Portable.zip" -Force
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-dist
           path: |
@@ -64,7 +64,7 @@ jobs:
   build-linux:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -94,7 +94,7 @@ jobs:
           cp LICENSE README.md linux_pkg/
           tar -czf NetShift-Linux-x86_64.tar.gz -C linux_pkg .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-dist
           path: NetShift-Linux-x86_64.tar.gz
@@ -102,7 +102,7 @@ jobs:
   build-macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -132,7 +132,7 @@ jobs:
           cp LICENSE README.md mac_x64/
           tar -czf NetShift-macOS-x86_64.tar.gz -C mac_x64 .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-dist
           path: |
@@ -144,11 +144,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release_assets
           merge-multiple: true
@@ -173,7 +173,7 @@ jobs:
           $body += "### Checksums (SHA-256)`n``````text`n$($sums -join "`n")`n``````"
           $body | Out-File -Encoding utf8 "release_notes.md"
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           body_path: release_notes.md
           generate_release_notes: true
