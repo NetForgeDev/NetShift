@@ -66,6 +66,7 @@ struct SharedEngine {
     health: HealthMap,
     ewma_ms: LatencyMap,
     rr_cursor: AtomicUsize,
+    #[cfg(windows)]
     proxy_pids_cache: Mutex<(Instant, Vec<u32>)>,
     ring_log: RingLog,
     file_logger: Option<ServiceFileLogger>,
@@ -1038,6 +1039,7 @@ impl LocalDnsServer {
             health: Mutex::new(HashMap::new()),
             ewma_ms: Mutex::new(HashMap::new()),
             rr_cursor: AtomicUsize::new(0),
+            #[cfg(windows)]
             proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
             ring_log,
             file_logger,
