@@ -572,6 +572,7 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
                     proxy_url,
                     upstream,
                 } => ("PROXY", format!("{proxy_url} -> {upstream}")),
+                HostAction::ResolveAlias { targets } => ("ALIAS", format!("-> {}", targets.join(", "))),
                 HostAction::Bypass => ("BYPASS", "Direct System DNS".into()),
             };
             HostRuleItem {

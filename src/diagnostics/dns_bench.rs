@@ -219,6 +219,31 @@ pub fn run_network_quality_test(
     }
 }
 
+/// Detects the user's current public IPv4 via a single plain TXT query and formats its /24 ECS prefix.
+pub fn detect_public_ecs_subnet() -> Result<String, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let raw_ip = rt.block_on(async {
+        let q = build_query("o-o.myaddr.l.google.com", 16, 0x4E55);
+        let ep = DnsEndpoint::plain(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)));
+        let resp = tokio::time::timeout(Duration::from_secs(3), query_endpoint_async(&ep, &q))
+            .await
+            .map_err(|_| "Detection timed out".to_string())??;
+        extract_txt_strings(&resp)
+            .into_iter()
+            .next()
+            .ok_or_else(|| "No TXT record returned".to_string())
+    })?;
+    let v4: Ipv4Addr = raw_ip
+        .trim()
+        .parse()
+        .map_err(|_| format!("Public IP is not IPv4 ({raw_ip})"))?;
+    let [a, b, c, _] = v4.octets();
+    Ok(format!("{a}.{b}.{c}.0/24"))
+}
+
 async fn probe_host_async(ip: IpAddr) -> Option<u32> {
     if let IpAddr::V4(v4) = ip
         && let Some(ms) = ping_icmp_v4(v4)

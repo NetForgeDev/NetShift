@@ -938,14 +938,21 @@ pub fn run_headless_engine(
                             }
                         }
                     }
-                    IpcRequest::FlushDns => match CurrentBackend.flush_dns_cache() {
-                        Ok(()) => IpcResponse::Ok {
-                            message: "Windows DNS resolver cache flushed".into(),
-                        },
-                        Err(e) => IpcResponse::Error {
-                            message: e.to_string(),
-                        },
-                    },
+                    IpcRequest::FlushDns => {
+                        let g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(srv) = &g.server {
+                            srv.clear_caches();
+                        }
+                        drop(g);
+                        match CurrentBackend.flush_dns_cache() {
+                            Ok(()) => IpcResponse::Ok {
+                                message: "Flushed OS & NetShift DNS caches".into(),
+                            },
+                            Err(e) => IpcResponse::Error {
+                                message: e.to_string(),
+                            },
+                        }
+                    }
                     _ => IpcResponse::Pong,
                 })
                 .await

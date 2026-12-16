@@ -17,6 +17,7 @@ use super::codec::{
     build_block_response, build_query, build_servfail, build_static_response, extract_answer_ips,
     extract_answer_strings, extract_min_ttl, format_answer_summary, inject_edns_client_subnet,
     is_poisoned_ip, parse_ecs_v4, parse_question, rcode, reorder_a_records_in_place, rewrite_tx_id,
+    DnsQuestion,
 };
 use super::log::{DnsLogEntry, RingLog, ServiceFileLogger, qtype_label};
 use super::proxy::{forward_via_proxy_async, parse_host_port};
@@ -249,6 +250,92 @@ async fn resolve_direct_bypass_async(cfg: &EngineConfig, query: &[u8]) -> Result
     Err("Direct bypass timed out".into())
 }
 
+/// Resolves `targets` (secondary CDN/mirror domain(s)) directly through enabled upstreams
+/// and synthesizes a clean DNS response for the original `qname` without recursive rule loops.
+async fn resolve_alias_targets_async(
+    shared: &Arc<SharedEngine>,
+    cfg: &EngineConfig,
+    targets: &[String],
+    orig_query: &[u8],
+    q: &DnsQuestion,
+) -> Result<Vec<u8>, String> {
+    if q.qtype != 1 && q.qtype != 28 {
+        return Ok(build_static_response(orig_query, q, &[], &[]));
+    }
+    if q.qtype == 28 && !cfg.has_ipv6 {
+        return Ok(build_static_response(orig_query, q, &[], &[]));
+    }
+
+    let mut v4s = Vec::new();
+    let mut v6s = Vec::new();
+    let candidates: Vec<DnsEndpoint> = cfg.endpoints.iter().filter(|e| e.enabled).cloned().collect();
+    let mut last_err = None;
+
+    for target_dom in targets {
+        let dom = target_dom.trim();
+        if dom.is_empty() {
+            continue;
+        }
+        if let Some(rule) = find_matching_rule(&cfg.host_rules, dom)
+            && let HostAction::StaticIps { ipv4, ipv6 } = &rule.action
+        {
+            for ip in ipv4 {
+                if !v4s.contains(ip) {
+                    v4s.push(*ip);
+                }
+            }
+            for ip in ipv6 {
+                if !v6s.contains(ip) {
+                    v6s.push(*ip);
+                }
+            }
+            continue;
+        }
+
+        let sub_q = build_query(dom, q.qtype, q.tx_id);
+        let res = if !candidates.is_empty() {
+            query_candidates_async(shared, cfg, candidates.clone(), &sub_q)
+                .await
+                .map(|(_, r)| r)
+                .map_err(|(_, e)| e)
+        } else {
+            resolve_direct_bypass_async(cfg, &sub_q).await
+        };
+
+        match res {
+            Ok(resp) => {
+                for ip in extract_answer_ips(&resp) {
+                    match ip {
+                        IpAddr::V4(v4) if !v4s.contains(&v4) => v4s.push(v4),
+                        IpAddr::V6(v6) if !v6s.contains(&v6) => v6s.push(v6),
+                        _ => {}
+                    }
+                }
+                if (q.qtype == 1 && !v4s.is_empty()) || (q.qtype == 28 && !v6s.is_empty()) {
+                    break;
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    if v4s.is_empty() && v6s.is_empty() {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        return Ok(build_static_response(orig_query, q, &[], &[]));
+    }
+
+    if q.qtype == 1 && cfg.optimize_fastest_ip && v4s.len() >= 2
+        && let Some(best) = cached_fastest_v4(shared, &q.qname, &v4s)
+        && let Some(pos) = v4s.iter().position(|x| *x == best)
+    {
+        v4s.swap(0, pos);
+    }
+
+    Ok(build_static_response(orig_query, q, &v4s, &v6s))
+}
+
 pub async fn query_endpoint_async(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<u8>, String> {
     let boot = ep.secondary.trim().parse::<IpAddr>().ok();
     match ep.kind {
@@ -282,7 +369,7 @@ pub async fn query_endpoint_async(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<
 fn cached_fastest_v4(shared: &SharedEngine, qname: &str, ips: &[Ipv4Addr]) -> Option<Ipv4Addr> {
     let g = shared.fastest_cache.lock().ok()?;
     let (ip, ts) = g.get(qname)?;
-    (ts.elapsed() < Duration::from_secs(1200) && ips.contains(ip)).then_some(*ip)
+    (ts.elapsed() < Duration::from_secs(300) && ips.contains(ip)).then_some(*ip)
 }
 
 /// Zero-latency background multi-IP prober: picks up to 4 IPs from distinct /24 subnets,
@@ -335,7 +422,7 @@ fn spawn_background_fastest_probe(
         if let Some(winner) = rx.recv().await {
             if let Ok(mut g) = shared.fastest_cache.lock() {
                 if g.len() >= 512 {
-                    g.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(1200));
+                    g.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(300));
                 }
                 g.insert(qname, (winner, Instant::now()));
             }
@@ -593,6 +680,10 @@ async fn resolve_query_core(
                 "HOST-PROXY",
                 forward_via_proxy_async(proxy_url, upstream, query).await,
             ),
+            HostAction::ResolveAlias { targets } => (
+                "HOST-ALIAS",
+                resolve_alias_targets_async(&shared, &cfg, targets, query, &q).await,
+            ),
         };
         let elapsed = ms();
         return match res {
@@ -654,6 +745,10 @@ async fn resolve_query_core(
             } => (
                 "LIST-PRX",
                 forward_via_proxy_async(proxy_url, upstream, query).await,
+            ),
+            GroupAction::ResolveAlias { targets } => (
+                "LIST-ALIAS",
+                resolve_alias_targets_async(&shared, &cfg, targets, query, &q).await,
             ),
             GroupAction::Block => ("ADBLOCK", Ok(build_block_response(query, &q))),
         };
@@ -1159,6 +1254,21 @@ impl LocalDnsServer {
     pub fn on_network_change(&self, cfg: EngineConfig) {
         super::upstream::clear_upstream_pools();
         self.update_config(cfg);
+    }
+
+    pub fn clear_caches(&self) {
+        super::upstream::clear_upstream_pools();
+        self.shared.cache.clear();
+        self.shared.flight.clear();
+        if let Ok(mut f) = self.shared.fastest_cache.lock() {
+            f.clear();
+        }
+        if let Ok(mut bp) = self.shared.bypass_domains.lock() {
+            bp.clear();
+        }
+        if let Ok(mut h) = self.shared.health.lock() {
+            h.clear();
+        }
     }
 
     pub async fn lookup_domain_async(&self, domain: &str, qtype: u16) -> LookupOutcome {

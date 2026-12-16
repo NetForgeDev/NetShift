@@ -12,7 +12,8 @@ use super::state::{
 use super::suggestions::{SuggestField, suggestions_for};
 use super::{AppWindow, Theme};
 use crate::diagnostics::dns_bench::{
-    benchmark_profiles_sync, direct_lookup_sync, run_network_quality_test, target_for_profile,
+    benchmark_profiles_sync, detect_public_ecs_subnet, direct_lookup_sync,
+    run_network_quality_test, target_for_profile,
 };
 use crate::dns_engine::codec::parse_ecs_v4;
 use crate::dns_engine::log::service_log_path;
@@ -676,10 +677,22 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                     let w2 = weak.clone();
                     let s2 = st_arc.clone();
                     std::thread::spawn(move || {
-                        let res = CurrentBackend.flush_dns_cache();
+                        let res = if ipc::is_daemon_alive() {
+                            match ipc::send_request(&IpcRequest::FlushDns) {
+                                Ok(IpcResponse::Ok { message }) => Ok(message),
+                                Ok(IpcResponse::Error { message }) => Err(message),
+                                Err(e) => Err(e),
+                                _ => Ok("Flushed DNS caches".into()),
+                            }
+                        } else {
+                            CurrentBackend
+                                .flush_dns_cache()
+                                .map(|()| "OS DNS resolver cache flushed".into())
+                                .map_err(|e| e.to_string())
+                        };
                         let _ = slint::invoke_from_event_loop(move || match res {
-                            Ok(()) => show_toast(&w2, &s2, 1, "Windows DNS resolver cache flushed"),
-                            Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
+                            Ok(m) => show_toast(&w2, &s2, 1, m),
+                            Err(e) => show_toast(&w2, &s2, 3, e),
                         });
                     });
                 }
@@ -1437,6 +1450,23 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                     }
                 }
                 4 => HostAction::Bypass,
+                5 => {
+                    let targets: Vec<String> = app
+                        .get_host_draft_target()
+                        .split([',', ' ', ';', '|'])
+                        .map(normalize_domain)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if targets.is_empty() {
+                        return show_toast(
+                            &weak,
+                            &st_arc,
+                            2,
+                            "Enter at least one target domain to resolve from",
+                        );
+                    }
+                    HostAction::ResolveAlias { targets }
+                }
                 _ => {
                     let (mut v4, mut v6) = (Vec::new(), Vec::new());
                     for tok in app
@@ -1517,6 +1547,10 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                         app.set_host_draft_secondary(upstream.into());
                     }
                     HostAction::Bypass => app.set_host_draft_kind_idx(4),
+                    HostAction::ResolveAlias { targets } => {
+                        app.set_host_draft_kind_idx(5);
+                        app.set_host_draft_target(targets.join(", ").into());
+                    }
                 }
             }
         });
@@ -1713,6 +1747,18 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                         proxy_url: p,
                         upstream: u,
                     }
+                }
+                4 => {
+                    let targets: Vec<String> = app
+                        .get_host_new_group_action_target()
+                        .split([',', ' ', ';', '|'])
+                        .map(normalize_domain)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if targets.is_empty() {
+                        return show_toast(&weak, &st_arc, 2, "Enter at least one target CDN/mirror domain");
+                    }
+                    GroupAction::ResolveAlias { targets }
                 }
                 _ => GroupAction::Block,
             };
@@ -2097,6 +2143,11 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                         app.set_host_new_group_action_target(proxy_url.into());
                         app.set_host_new_group_action_secondary(upstream.into());
                     }
+                    GroupAction::ResolveAlias { targets } => {
+                        app.set_host_new_group_action_idx(4);
+                        app.set_host_new_group_action_target(targets.join(", ").into());
+                        app.set_host_new_group_action_secondary("".into());
+                    }
                 }
             }
         });
@@ -2368,6 +2419,32 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
 }
 
 fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppState>>) {
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_detect_ecs_subnet(move || {
+            let w2 = weak.clone();
+            let s2 = st_arc.clone();
+            show_toast(&weak, &st_arc, 0, "Detecting public IPv4 /24 subnet...");
+            std::thread::spawn(move || {
+                let res = detect_public_ecs_subnet();
+                let _ = slint::invoke_from_event_loop(move || match res {
+                    Ok(cidr) => {
+                        if let Some(app) = w2.upgrade() {
+                            app.set_ecs_subnet(cidr.clone().into());
+                        }
+                        if let Ok(mut st) = s2.lock() {
+                            st.store.settings.ecs_subnet = cidr.clone();
+                            let _ = st.save();
+                        }
+                        notify_engine_reload();
+                        show_toast(&w2, &s2, 1, format!("Detected & saved ECS: {cidr}"));
+                    }
+                    Err(e) => show_toast(&w2, &s2, 3, format!("ECS detect failed: {e}")),
+                });
+            });
+        });
+    }
     {
         let weak = app.as_weak();
         let st_arc = state.clone();
@@ -2903,10 +2980,22 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                 let w2 = weak.clone();
                 let s2 = st_arc.clone();
                 std::thread::spawn(move || {
-                    let res = CurrentBackend.flush_dns_cache();
+                    let res = if ipc::is_daemon_alive() {
+                        match ipc::send_request(&IpcRequest::FlushDns) {
+                            Ok(IpcResponse::Ok { message }) => Ok(message),
+                            Ok(IpcResponse::Error { message }) => Err(message),
+                            Err(e) => Err(e),
+                            _ => Ok("Flushed DNS caches".into()),
+                        }
+                    } else {
+                        CurrentBackend
+                            .flush_dns_cache()
+                            .map(|()| "DNS cache flushed".into())
+                            .map_err(|e| e.to_string())
+                    };
                     let _ = slint::invoke_from_event_loop(move || match res {
-                        Ok(()) => show_toast(&w2, &s2, 1, "DNS cache flushed"),
-                        Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
+                        Ok(m) => show_toast(&w2, &s2, 1, m),
+                        Err(e) => show_toast(&w2, &s2, 3, e),
                     });
                 });
             } else if cmd == "cmd:reset" {

@@ -87,6 +87,14 @@ fn bulk_rules_roundtrip_with_block() {
             enabled: false,
             note: String::new(),
         },
+        HostRule {
+            pattern: "filtered-cdn.example".into(),
+            action: HostAction::ResolveAlias {
+                targets: vec!["clean1.cdn.net".into(), "clean2.cdn.net".into()],
+            },
+            enabled: true,
+            note: "CDN fronting".into(),
+        },
     ];
     let exported = export_host_rules(&rules);
     let reparsed = parse_host_rules_bulk(&exported).unwrap();

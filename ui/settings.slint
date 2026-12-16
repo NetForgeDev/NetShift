@@ -37,6 +37,7 @@ export component SettingsView inherits VerticalLayout {
     callback toggle-serve-stale(bool);
     callback toggle-skip-https(bool);
     callback ecs-subnet-saved(string);
+    callback detect-ecs-subnet();
     callback toggle-autostart(bool);
     callback toggle-fastest-ip(bool);
     callback toggle-auto-updates(bool);
@@ -181,17 +182,30 @@ export component SettingsView inherits VerticalLayout {
                             clicked => { root.open-service-log(); }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: "EDNS Subnet:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
-                        NsInput {
-                            horizontal-stretch: 1;
-                            preferred-width: 0px;
-                            mono: true;
-                            text <=> root.ecs-subnet;
-                            placeholder: "Optional IPv4/CIDR (e.g. 185.10.20.0/24) for closer CDN IPs";
+                    VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "EDNS Subnet:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
+                            NsInput {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                mono: true;
+                                text <=> root.ecs-subnet;
+                                placeholder: "Single ISP IPv4/24 (e.g. 5.112.40.0/24) — leave empty to disable";
+                            }
+                            NsButton { label: "Detect"; compact: true; clicked => { root.detect-ecs-subnet(); } }
+                            NsButton { label: "Save ECS"; compact: true; clicked => { root.ecs-subnet-saved(root.ecs-subnet); } }
                         }
-                        NsButton { label: "Save ECS"; compact: true; clicked => { root.ecs-subnet-saved(root.ecs-subnet); } }
+                        HorizontalLayout {
+                            padding-left: 120px;
+                            Text {
+                                text: "Optional RFC 7871 hint (NOT for domains): sends your local /24 prefix so DoH/Proxy DNS returns closer CDN servers.";
+                                color: Theme.text-dim;
+                                font-size: Theme.fs-xs;
+                                wrap: word-wrap;
+                            }
+                        }
                     }
                     CheckBox {
                         text: "Serve-Stale + Background Prefetch Cache (RFC 8767 — instant repeat loads)";

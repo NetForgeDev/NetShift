@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 const MAX_CACHE_ENTRIES: usize = 2048;
-const STALE_GRACE_SECS: u64 = 600;
+const STALE_GRACE_SECS: u64 = 120;
 
 #[derive(Clone)]
 struct CacheEntry {
@@ -48,8 +48,11 @@ impl DnsCache {
         }
         if allow_stale && entry.stale_until > now {
             entry.last_used = now;
-            entry.stale_until = now + Duration::from_secs(STALE_GRACE_SECS);
-            return CacheLookup::ServeAndRefresh(entry.packet.clone());
+            if now >= entry.prefetch_at {
+                entry.prefetch_at = now + Duration::from_secs(10);
+                return CacheLookup::ServeAndRefresh(entry.packet.clone());
+            }
+            return CacheLookup::Fresh(entry.packet.clone());
         }
         guard.remove(key);
         CacheLookup::Miss

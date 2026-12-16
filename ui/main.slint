@@ -249,6 +249,7 @@ export component AppWindow inherits Window {
     callback toggle-serve-stale(bool);
     callback toggle-skip-https(bool);
     callback ecs-subnet-saved(string);
+    callback detect-ecs-subnet();
     callback toggle-autostart(bool);
     callback toggle-fastest-ip(bool);
     callback toggle-auto-updates(bool);
@@ -669,6 +670,7 @@ export component AppWindow inherits Window {
                         toggle-serve-stale(v) => { root.toggle-serve-stale(v); }
                         toggle-skip-https(v) => { root.toggle-skip-https(v); }
                         ecs-subnet-saved(s) => { root.ecs-subnet-saved(s); }
+                        detect-ecs-subnet => { root.detect-ecs-subnet(); }
                         toggle-autostart(v) => { root.toggle-autostart(v); }
                         toggle-fastest-ip(v) => { root.toggle-fastest-ip(v); }
                         toggle-auto-updates(v) => { root.toggle-auto-updates(v); }

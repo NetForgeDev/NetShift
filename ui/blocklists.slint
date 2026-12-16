@@ -136,7 +136,7 @@ export component BlocklistsView inherits VerticalLayout {
                 ComboBox {
                     width: 112px;
                     height: Theme.h-ctrl;
-                    model: ["Block", "Bypass", "Custom DNS", "Proxy"];
+                    model: ["Block", "Bypass", "Custom DNS", "Proxy", "Alias"];
                     current-index <=> root.new-action-idx;
                 }
                 NsInput {
@@ -181,6 +181,15 @@ export component BlocklistsView inherits VerticalLayout {
                     mono: true;
                     text <=> root.new-action-secondary;
                     placeholder: "Upstream DNS (e.g. https://1.1.1.1/dns-query)";
+                }
+            }
+            if root.new-action-idx == 4: HorizontalLayout {
+                spacing: 8px;
+                NsInput {
+                    horizontal-stretch: 1;
+                    mono: true;
+                    text <=> root.new-action-target;
+                    placeholder: "Target CDN/mirror domain(s) (comma-separated, e.g. clean-cdn.com)";
                 }
             }
         }
@@ -233,6 +242,7 @@ export component BlocklistsView inherits VerticalLayout {
                                 label: g.action-tag;
                                 badge-color: g.action-tag == "BLOCK" ? Theme.danger
                                     : g.action-tag == "BYPASS" ? Theme.warning
+                                    : g.action-tag == "ALIAS" ? Theme.success
                                     : Theme.accent;
                             }
                             NsBadge {

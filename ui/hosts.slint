@@ -84,7 +84,7 @@ export component HostsView inherits Rectangle {
                         width: 170px; spacing: 3px;
                         Text { text: "Action"; color: Theme.text-muted; font-size: 11px; }
                         ComboBox {
-                            model: ["Static IP(s)", "Block (0.0.0.0 / NXD)", "Custom DNS Server", "SOCKS5 / HTTP Proxy", "Bypass (Direct DNS)"];
+                            model: ["Static IP(s)", "Block (0.0.0.0 / NXD)", "Custom DNS Server", "SOCKS5 / HTTP Proxy", "Bypass (Direct DNS)", "Alias / CDN Domain"];
                             current-index <=> root.draft-kind-idx;
                         }
                     }
@@ -111,6 +111,11 @@ export component HostsView inherits Rectangle {
                         horizontal-stretch: 1; spacing: 8px;
                         NsInput { horizontal-stretch: 1; mono: true; text <=> root.draft-target; placeholder: "socks5://127.0.0.1:2080"; }
                         NsInput { horizontal-stretch: 1; mono: true; text <=> root.draft-secondary; placeholder: "https://1.1.1.1/dns-query"; }
+                    }
+                    if root.draft-kind-idx == 5: NsInput {
+                        horizontal-stretch: 1; mono: true;
+                        text <=> root.draft-target;
+                        placeholder: "Target domain(s) to look up IPs from (e.g. clean-cdn.com, cloudflare.com)";
                     }
                     if root.draft-kind-idx == 1 || root.draft-kind-idx == 4: Text {
                         horizontal-stretch: 1;
@@ -235,8 +240,8 @@ export component HostsView inherits Rectangle {
                     NsButton { icon-name: "close"; compact: true; clicked => { root.close-bulk(); } }
                 }
                 Text {
-                    text: "Syntax: IP1,IP2 domain | block domain | bypass domain | dns://server domain | proxy://url|up domain | #! = disabled";
-                    color: Theme.text-dim; font-size: 11.5px; font-family: Theme.font-mono;
+                    text: "Syntax: IP1,IP2 domain | block domain | bypass domain | dns://srv domain | proxy://url|up domain | alias://t1,t2 domain | #! = disabled";
+                    color: Theme.text-dim; font-size: Theme.fs-sm; font-family: Theme.font-mono; wrap: word-wrap;
                 }
                 TextEdit {
                     vertical-stretch: 1;

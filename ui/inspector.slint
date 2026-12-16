@@ -76,16 +76,18 @@ export component InspectorView inherits VerticalLayout {
             padding: 12px;
             spacing: 8px;
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 6px;
                 NsInput {
                     horizontal-stretch: 1;
+                    preferred-width: 0px;
                     mono: true;
                     text <=> root.lookup-domain;
                     placeholder: "Lookup any domain through NetShift (e.g. cloudflare.com)...";
                     accepted(v) => { root.run-lookup(v, root.lookup-qtype-idx); }
                 }
                 ComboBox {
-                    width: 96px;
+                    width: 88px;
+                    height: Theme.h-ctrl;
                     model: ["A", "AAAA", "HTTPS", "TXT", "MX", "CNAME"];
                     current-index <=> root.lookup-qtype-idx;
                 }
@@ -96,21 +98,61 @@ export component InspectorView inherits VerticalLayout {
                     enabled: !root.lookup-busy;
                     clicked => { root.run-lookup(root.lookup-domain, root.lookup-qtype-idx); }
                 }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
                 NsButton {
                     icon-name: "speed";
-                    label: root.diag-busy ? "Testing Line..." : "Line Quality, MTU & DNS Check";
-                    compact: true;
+                    label: root.diag-busy ? "Testing..." : "Line Check";
                     enabled: !root.diag-busy;
                     clicked => { root.run-quality-diag(); }
                 }
-                if root.diag-gw-text != "": VerticalLayout { alignment: center; NsBadge { label: "Router: " + root.diag-gw-text; badge-color: Theme.text-muted; } }
-                if root.diag-inet-text != "": VerticalLayout { alignment: center; NsBadge { label: "Net: " + root.diag-inet-text; badge-color: Theme.accent; } }
-                if root.diag-mtu-text != "": VerticalLayout { alignment: center; NsBadge { label: "MTU: " + root.diag-mtu-text; badge-color: Theme.success; } }
-                if root.diag-resolver-text != "": VerticalLayout { alignment: center; NsBadge { label: "DNS IP: " + root.diag-resolver-text; badge-color: Theme.warning; } }
+            }
+            if root.diag-gw-text != "": VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1; preferred-width: 0px;
+                        height: 28px * Theme.scale; border-radius: 6px;
+                        background: Theme.bg-elevated; border-width: 1px; border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 9px; padding-right: 9px; spacing: 6px;
+                            Text { text: "Router:"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                            Text { text: root.diag-gw-text; color: Theme.text-primary; font-size: Theme.fs-sm; font-family: Theme.font-mono; vertical-alignment: center; horizontal-stretch: 1; preferred-width: 0px; overflow: elide; }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; preferred-width: 0px;
+                        height: 28px * Theme.scale; border-radius: 6px;
+                        background: Theme.bg-elevated; border-width: 1px; border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 9px; padding-right: 9px; spacing: 6px;
+                            Text { text: "Internet:"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                            Text { text: root.diag-inet-text; color: Theme.accent; font-size: Theme.fs-sm; font-family: Theme.font-mono; vertical-alignment: center; horizontal-stretch: 1; preferred-width: 0px; overflow: elide; }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1; preferred-width: 0px;
+                        height: 28px * Theme.scale; border-radius: 6px;
+                        background: Theme.bg-elevated; border-width: 1px; border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 9px; padding-right: 9px; spacing: 6px;
+                            Text { text: "Path MTU:"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                            Text { text: root.diag-mtu-text; color: Theme.success; font-size: Theme.fs-sm; font-family: Theme.font-mono; vertical-alignment: center; horizontal-stretch: 1; preferred-width: 0px; overflow: elide; }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; preferred-width: 0px;
+                        height: 28px * Theme.scale; border-radius: 6px;
+                        background: Theme.bg-elevated; border-width: 1px; border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 9px; padding-right: 9px; spacing: 6px;
+                            Text { text: "Visible DNS IP:"; color: Theme.text-dim; font-size: Theme.fs-xs; font-weight: 700; vertical-alignment: center; }
+                            Text { text: root.diag-resolver-text; color: Theme.warning; font-size: Theme.fs-sm; font-family: Theme.font-mono; vertical-alignment: center; horizontal-stretch: 1; preferred-width: 0px; overflow: elide; }
+                        }
+                    }
+                }
             }
             if root.lookup-result-text != "": HorizontalLayout {
                 spacing: 8px;

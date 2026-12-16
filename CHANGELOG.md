@@ -2,6 +2,17 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.5.1] - 2026-12-16
+
+### Added
+- **Alias / CDN Domain Resolution (`HostAction::ResolveAlias` & `GroupAction::ResolveAlias`):** Map any domain (or entire domain list) to look up and return the clean IPs of one or more secondary CDN/mirror domains (`alias://target1,target2 domain` in Bulk Editor) without recursive rule loops.
+- **One-Click ECS Subnet Auto-Detect:** Added a `Detect` button and clear explanation under Settings → EDNS Subnet to auto-fill your current ISP `/24` prefix.
+
+### Fixed
+- **Cache Freshness & Flush Completeness:** Fixed `Serve-Stale` extending `stale_until` endlessly on repeated failed reads (capped strictly at 2 minutes after expiry), shortened `fastest_cache` TTL to 5 minutes, and updated `Flush DNS Cache` to purge both OS and NetShift in-memory DNS/pool caches simultaneously.
+- **Inspector Line Check Layout:** Moved `Line Check` cleanly inline with the `Lookup` bar (zero idle gap) and rendered diagnostic metrics in a responsive 2×2 grid that never overflows narrow windows.
+- **Clean Release Notes:** Automatically stripped `SSH/PGP SIGNATURE` blocks from signed annotated git tags in GitHub Releases.
+
 ## [2.5.0] - 2026-12-16
 
 ### Added

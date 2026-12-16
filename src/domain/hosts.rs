@@ -21,6 +21,10 @@ pub enum HostAction {
         proxy_url: String,
         upstream: String,
     },
+    /// Resolves this domain using the IPs returned by looking up `targets` (CDN / mirror fronting).
+    ResolveAlias {
+        targets: Vec<String>,
+    },
     Bypass,
 }
 
@@ -55,6 +59,7 @@ pub enum GroupAction {
     Bypass,
     ForwardDns { server: String },
     ForwardProxy { proxy_url: String, upstream: String },
+    ResolveAlias { targets: Vec<String> },
 }
 
 impl GroupAction {
@@ -64,6 +69,7 @@ impl GroupAction {
             Self::Bypass => "BYPASS",
             Self::ForwardDns { .. } => "DNS",
             Self::ForwardProxy { .. } => "PROXY",
+            Self::ResolveAlias { .. } => "ALIAS",
         }
     }
 }
@@ -450,7 +456,7 @@ pub fn export_host_rules(rules: &[HostRule]) -> String {
     let mut lines = Vec::with_capacity(rules.len() + 2);
     lines.push("# NetShift Hosts & Split-DNS Rules (#! = disabled)".to_string());
     lines.push(
-        "# Syntax: IP1,IP2 domain | block domain | bypass domain | dns://srv domain | proxy://url|up domain"
+        "# Syntax: IP1,IP2 domain | block domain | bypass domain | dns://srv domain | proxy://url|up domain | alias://t1,t2 domain"
             .to_string(),
     );
     for r in rules {
@@ -467,6 +473,7 @@ pub fn export_host_rules(rules: &[HostRule]) -> String {
                 proxy_url,
                 upstream,
             } => format!("proxy://{proxy_url}|{upstream}"),
+            HostAction::ResolveAlias { targets } => format!("alias://{}", targets.join(",")),
             HostAction::Bypass => "bypass".to_string(),
         };
         let note = if r.note.trim().is_empty() {
@@ -529,6 +536,16 @@ pub fn parse_host_rules_bulk(raw: &str) -> Result<Vec<HostRule>, String> {
                 proxy_url: p.trim().into(),
                 upstream: u.trim().into(),
             }
+        } else if let Some(rest) = target.strip_prefix("alias://") {
+            let targets: Vec<String> = rest
+                .split([',', '|'])
+                .map(normalize_domain)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if targets.is_empty() {
+                return Err(format!("Line {line_no}: empty alias:// target domain(s)"));
+            }
+            HostAction::ResolveAlias { targets }
         } else {
             let (mut v4, mut v6) = (Vec::new(), Vec::new());
             for tok in target.split(',').filter(|s| !s.trim().is_empty()) {

@@ -156,7 +156,8 @@ jobs:
       - name: Generate SHA256SUMS & Release Notes
         shell: pwsh
         run: |
-          $msg = (git for-each-ref --format="%(contents)" "refs/tags/$($env:GITHUB_REF_NAME)" | Out-String).Trim()
+          $rawMsg = (git for-each-ref --format="%(contents)" "refs/tags/$($env:GITHUB_REF_NAME)" | Out-String)
+          $msg = ($rawMsg -replace '(?s)-----BEGIN [A-Z]+ SIGNATURE-----.*?-----END [A-Z]+ SIGNATURE-----', '').Trim()
           $files = Get-ChildItem release_assets -File | Sort-Object Name
           $sums = foreach ($f in $files) {
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
