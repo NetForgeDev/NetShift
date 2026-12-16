@@ -100,14 +100,15 @@ jobs:
           path: NetShift-Linux-x86_64.tar.gz
 
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
@@ -116,21 +117,21 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test
 
-      - name: Build & Package macOS (Apple Silicon & Intel)
+      - name: Build & Package macOS (Intel & Apple Silicon)
         run: |
-          cargo build --release --target aarch64-apple-darwin
-          mkdir -p mac_arm64
-          cp target/aarch64-apple-darwin/release/NetShift mac_arm64/NetShift
-          chmod +x mac_arm64/NetShift
-          cp LICENSE README.md mac_arm64/
-          tar -czf NetShift-macOS-arm64.tar.gz -C mac_arm64 .
-
           cargo build --release --target x86_64-apple-darwin
           mkdir -p mac_x64
           cp target/x86_64-apple-darwin/release/NetShift mac_x64/NetShift
           chmod +x mac_x64/NetShift
           cp LICENSE README.md mac_x64/
           tar -czf NetShift-macOS-x86_64.tar.gz -C mac_x64 .
+
+          cargo build --release --target aarch64-apple-darwin
+          mkdir -p mac_arm64
+          cp target/aarch64-apple-darwin/release/NetShift mac_arm64/NetShift
+          chmod +x mac_arm64/NetShift
+          cp LICENSE README.md mac_arm64/
+          tar -czf NetShift-macOS-arm64.tar.gz -C mac_arm64 .
 
       - uses: actions/upload-artifact@v7
         with:
