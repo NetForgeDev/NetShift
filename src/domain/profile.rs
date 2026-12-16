@@ -26,6 +26,7 @@ pub enum UpstreamStrategy {
     Failover,
     Parallel,
     LoadBalance,
+    Adaptive,
 }
 
 impl UpstreamStrategy {
@@ -34,6 +35,7 @@ impl UpstreamStrategy {
             Self::Failover => "Ordered Failover",
             Self::Parallel => "Fastest (Parallel Race)",
             Self::LoadBalance => "Round-Robin Balance",
+            Self::Adaptive => "Adaptive (Live EWMA)",
         }
     }
 }

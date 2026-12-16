@@ -8,13 +8,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
-use crate::domain::hosts::{CompactBlocklist, HostAction, HostRule, find_matching_rule};
+use crate::domain::hosts::{
+    CompactBlocklist, GroupAction, HostAction, HostRule, find_matching_rule,
+};
 use crate::domain::profile::{DnsEndpoint, DnsEndpointKind, UpstreamStrategy};
-use super::cache::{DnsCache, FlightAcquire, Singleflight};
+use super::cache::{CacheLookup, DnsCache, FlightAcquire, Singleflight};
 use super::codec::{
     build_block_response, build_query, build_servfail, build_static_response, extract_answer_ips,
-    extract_answer_strings, extract_min_ttl, format_answer_summary, is_poisoned_ip, parse_question,
-    rcode, reorder_a_records_in_place, rewrite_tx_id,
+    extract_answer_strings, extract_min_ttl, format_answer_summary, inject_edns_client_subnet,
+    is_poisoned_ip, parse_ecs_v4, parse_question, rcode, reorder_a_records_in_place, rewrite_tx_id,
 };
 use super::log::{DnsLogEntry, RingLog, ServiceFileLogger, qtype_label};
 use super::proxy::{forward_via_proxy_async, parse_host_port};
@@ -31,8 +33,12 @@ pub struct EngineConfig {
     pub fallback_dns: Option<IpAddr>,
     pub host_rules: Vec<HostRule>,
     pub blocked_domains: Arc<CompactBlocklist>,
+    pub routing_groups: Arc<Vec<(GroupAction, CompactBlocklist)>>,
     pub poison_ips: Vec<String>,
     pub optimize_fastest_ip: bool,
+    pub serve_stale_cache: bool,
+    pub skip_https_svcb: bool,
+    pub ecs_subnet: String,
     pub has_ipv6: bool,
     pub lan_bind_ips: Vec<Ipv4Addr>,
     pub initial_stats: (u64, u64, u64, u64),
@@ -48,6 +54,7 @@ pub struct EngineStats {
 }
 
 type HealthMap = Mutex<HashMap<String, (u8, Option<Instant>)>>;
+type LatencyMap = Mutex<HashMap<String, f32>>;
 type FastestIpCache = Mutex<HashMap<String, (Ipv4Addr, Instant)>>;
 
 struct SharedEngine {
@@ -57,6 +64,7 @@ struct SharedEngine {
     fastest_cache: FastestIpCache,
     bypass_domains: Mutex<HashMap<String, Instant>>,
     health: HealthMap,
+    ewma_ms: LatencyMap,
     rr_cursor: AtomicUsize,
     proxy_pids_cache: Mutex<(Instant, Vec<u32>)>,
     ring_log: RingLog,
@@ -173,6 +181,21 @@ fn mark_ok(sh: &SharedEngine, key: &str) {
     }
 }
 
+fn record_ewma(sh: &SharedEngine, key: &str, sample_ms: f32) {
+    if let Ok(mut m) = sh.ewma_ms.lock() {
+        let cur = m.entry(key.to_string()).or_insert(sample_ms);
+        *cur = (*cur * 0.7) + (sample_ms * 0.3);
+    }
+}
+
+fn get_ewma(sh: &SharedEngine, key: &str) -> f32 {
+    sh.ewma_ms
+        .lock()
+        .ok()
+        .and_then(|m| m.get(key).copied())
+        .unwrap_or(50.0)
+}
+
 fn mark_fail(sh: &SharedEngine, key: String) {
     if let Ok(mut m) = sh.health.lock() {
         let e = m.entry(key).or_insert((0, None));
@@ -255,46 +278,70 @@ pub async fn query_endpoint_async(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<
     }
 }
 
-async fn probe_fastest_v4_async(
-    shared: &SharedEngine,
-    qname: &str,
-    ips: &[Ipv4Addr],
-) -> Option<Ipv4Addr> {
-    if ips.len() < 2 {
-        return None;
+fn cached_fastest_v4(shared: &SharedEngine, qname: &str, ips: &[Ipv4Addr]) -> Option<Ipv4Addr> {
+    let g = shared.fastest_cache.lock().ok()?;
+    let (ip, ts) = g.get(qname)?;
+    (ts.elapsed() < Duration::from_secs(1200) && ips.contains(ip)).then_some(*ip)
+}
+
+/// Zero-latency background multi-IP prober: picks up to 4 IPs from distinct /24 subnets,
+/// races TCP:443 in the background, stores the fastest winner, and reorders the cached DNS packet.
+fn spawn_background_fastest_probe(
+    shared: Arc<SharedEngine>,
+    qname: String,
+    cache_key: (String, u16, u16),
+    mut cached_pkt: Vec<u8>,
+    ips: Vec<Ipv4Addr>,
+) {
+    // Select distinct /24 subnets first so we never waste probes on identical edge racks
+    let mut selected = Vec::with_capacity(4);
+    let mut seen_slash24 = Vec::with_capacity(4);
+    for ip in &ips {
+        let o = ip.octets();
+        let s24 = (o[0], o[1], o[2]);
+        if !seen_slash24.contains(&s24) {
+            seen_slash24.push(s24);
+            selected.push(*ip);
+            if selected.len() >= 4 {
+                break;
+            }
+        }
     }
-    if let Ok(g) = shared.fastest_cache.lock()
-        && let Some((ip, ts)) = g.get(qname)
-        && ts.elapsed() < Duration::from_secs(300)
-        && ips.contains(ip)
-    {
-        return Some(*ip);
+    if selected.len() < 2 {
+        selected = ips.into_iter().take(4).collect();
+    }
+    if selected.len() < 2 {
+        return;
     }
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-    for &ip in ips.iter().take(4) {
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            if tokio::time::timeout(
-                Duration::from_millis(220),
-                TcpStream::connect(SocketAddr::new(IpAddr::V4(ip), 443)),
-            )
-            .await
-            .is_ok_and(|r| r.is_ok())
-            {
-                let _ = tx.send(ip).await;
-            }
-        });
-    }
-    drop(tx);
-    let winner = rx.recv().await?;
-    if let Ok(mut g) = shared.fastest_cache.lock() {
-        if g.len() >= 512 {
-            g.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(300));
+    tokio::spawn(async move {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        for ip in selected {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                if tokio::time::timeout(
+                    Duration::from_millis(350),
+                    TcpStream::connect(SocketAddr::new(IpAddr::V4(ip), 443)),
+                )
+                .await
+                .is_ok_and(|r| r.is_ok())
+                {
+                    let _ = tx.send(ip).await;
+                }
+            });
         }
-        g.insert(qname.to_string(), (winner, Instant::now()));
-    }
-    Some(winner)
+        drop(tx);
+        if let Some(winner) = rx.recv().await {
+            if let Ok(mut g) = shared.fastest_cache.lock() {
+                if g.len() >= 512 {
+                    g.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(1200));
+                }
+                g.insert(qname, (winner, Instant::now()));
+            }
+            reorder_a_records_in_place(&mut cached_pkt, winner);
+            shared.cache.update_packet_in_place(&cache_key, cached_pkt);
+        }
+    });
 }
 
 fn validate_upstream_response(
@@ -335,6 +382,12 @@ async fn query_candidates_async(
     if cfg.strategy == UpstreamStrategy::LoadBalance && healthy.len() > 1 {
         let rot = shared.rr_cursor.fetch_add(1, Ordering::Relaxed) % healthy.len();
         healthy.rotate_left(rot);
+    } else if cfg.strategy == UpstreamStrategy::Adaptive && healthy.len() > 1 {
+        healthy.sort_by(|a, b| {
+            get_ewma(shared, &ep_key(a))
+                .partial_cmp(&get_ewma(shared, &ep_key(b)))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
     }
 
     if cfg.strategy == UpstreamStrategy::Parallel && healthy.len() >= 2 {
@@ -397,10 +450,12 @@ async fn query_candidates_async(
     for ep in healthy {
         let ek = ep_key(&ep);
         let tag = ep.kind.tag();
+        let t0 = Instant::now();
         match query_endpoint_async(&ep, query).await {
             Ok(resp) => match validate_upstream_response(resp, &cfg.poison_ips, tag) {
                 Ok(ok) => {
                     mark_ok(shared, &ek);
+                    record_ewma(shared, &ek, t0.elapsed().as_millis().max(1) as f32);
                     return Ok((tag, ok));
                 }
                 Err(err) => last_err = Some(err),
@@ -412,6 +467,73 @@ async fn query_candidates_async(
         }
     }
     Err(last_err.unwrap_or(("ENGINE", "No upstream available".into())))
+}
+
+async fn refresh_cache_background(
+    shared: Arc<SharedEngine>,
+    query: Vec<u8>,
+    sender_pid: Option<u32>,
+) {
+    let Some(q) = parse_question(&query) else {
+        return;
+    };
+    let cfg = shared
+        .cfg
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|e| e.into_inner().clone());
+    let skip_proxy = is_proxy_sender(&shared, sender_pid, &cfg.endpoints)
+        || is_transport_host(&cfg, &q.qname)
+        || shared
+            .bypass_domains
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&q.qname).copied())
+            .is_some_and(|e| e > Instant::now());
+    let FlightAcquire::Leader(leader) = shared
+        .flight
+        .acquire((q.qname.clone(), q.qtype, skip_proxy))
+    else {
+        return;
+    };
+    let candidates: Vec<DnsEndpoint> = cfg
+        .endpoints
+        .iter()
+        .filter(|e| e.enabled && !(skip_proxy && e.kind == DnsEndpointKind::Proxy))
+        .cloned()
+        .collect();
+    let upstream_pkt_owned;
+    let upstream_query: &[u8] = if let Some(ecs) = parse_ecs_v4(&cfg.ecs_subnet) {
+        upstream_pkt_owned = inject_edns_client_subnet(&query, ecs);
+        &upstream_pkt_owned
+    } else {
+        &query
+    };
+    let mut outcome = query_candidates_async(&shared, &cfg, candidates, upstream_query).await;
+    if outcome.is_err() && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled))
+        && let Ok(r) = resolve_direct_bypass_async(&cfg, &query).await
+    {
+        outcome = Ok(("BYPASS", r));
+    }
+    if let Ok((_, mut resp)) = outcome {
+        if cfg.optimize_fastest_ip && rcode(&resp) == 0 && q.qtype == 1 {
+            let v4s: Vec<Ipv4Addr> = extract_answer_ips(&resp)
+                .into_iter()
+                .filter_map(|ip| match ip {
+                    IpAddr::V4(v4) => Some(v4),
+                    IpAddr::V6(_) => None,
+                })
+                .collect();
+            if let Some(best) = cached_fastest_v4(&shared, &q.qname, &v4s) {
+                reorder_a_records_in_place(&mut resp, best);
+            }
+        }
+        let ttl = extract_min_ttl(&resp);
+        shared
+            .cache
+            .insert((q.qname, q.qtype, q.qclass), u64::from(ttl), resp.clone());
+        leader.complete(resp);
+    }
 }
 
 async fn resolve_query_core(
@@ -513,6 +635,65 @@ async fn resolve_query_core(
         return (pkt, "ADBLOCK", "BLK", elapsed);
     }
 
+    // 1c. Compact O(1) Split-DNS Routing Lists (Bypass / Custom DNS / Proxy lists)
+    if let Some((action, _)) = cfg
+        .routing_groups
+        .iter()
+        .find(|(_, list)| list.contains_domain(&q.qname))
+    {
+        shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
+        let (route, res) = match action {
+            GroupAction::Bypass => ("LIST-BYP", resolve_direct_bypass_async(&cfg, query).await),
+            GroupAction::ForwardDns { server } => {
+                ("LIST-DNS", forward_custom_dns_async(server, query).await)
+            }
+            GroupAction::ForwardProxy {
+                proxy_url,
+                upstream,
+            } => (
+                "LIST-PRX",
+                forward_via_proxy_async(proxy_url, upstream, query).await,
+            ),
+            GroupAction::Block => ("ADBLOCK", Ok(build_block_response(query, &q))),
+        };
+        let elapsed = ms();
+        return match res {
+            Ok(mut r) => {
+                rewrite_tx_id(&mut r, q.tx_id);
+                shared.ring_log.push(
+                    q.qname,
+                    q.qtype,
+                    route,
+                    "OK",
+                    elapsed,
+                    format_answer_summary(&r),
+                );
+                (r, route, "OK", elapsed)
+            }
+            Err(e) => {
+                shared
+                    .ring_log
+                    .push(q.qname, q.qtype, route, "ERR", elapsed, e);
+                (build_servfail(query), route, "ERR", elapsed)
+            }
+        };
+    }
+
+    // 2a. Optional Fast-Skip HTTPS/SVCB (QTYPE 65) to eliminate redundant upstream queries & QUIC stalls
+    if q.qtype == 65 && cfg.skip_https_svcb {
+        let pkt = build_static_response(query, &q, &[], &[]);
+        let elapsed = ms();
+        shared.ring_log.push(
+            q.qname,
+            q.qtype,
+            "NO-HTTPS",
+            "OK",
+            elapsed,
+            "HTTPS skipped".into(),
+        );
+        return (pkt, "NO-HTTPS", "OK", elapsed);
+    }
+
     // 2. IPv6 Auto-Guard when no IPv6 route exists
     if q.qtype == 28 && !cfg.has_ipv6 {
         let pkt = build_static_response(query, &q, &[], &[]);
@@ -523,23 +704,44 @@ async fn resolve_query_core(
         return (pkt, "NO-V6", "OK", elapsed);
     }
 
-    // 3. TTL Cache Lookup (Fast Path)
+    // 3. TTL Cache Lookup with Serve-Stale + Background Prefetch (RFC 8767)
     let cache_key = (q.qname.clone(), q.qtype, q.qclass);
-    if !bypass_cache
-        && let Some(mut cached) = shared.cache.get(&cache_key)
-    {
-        shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
-        rewrite_tx_id(&mut cached, q.tx_id);
-        let elapsed = ms();
-        shared.ring_log.push(
-            q.qname,
-            q.qtype,
-            "CACHE",
-            "OK",
-            elapsed,
-            format_answer_summary(&cached),
-        );
-        return (cached, "CACHE", "OK", elapsed);
+    if !bypass_cache {
+        match shared.cache.get_with_stale(&cache_key, cfg.serve_stale_cache) {
+            CacheLookup::Fresh(mut cached) => {
+                shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+                rewrite_tx_id(&mut cached, q.tx_id);
+                let elapsed = ms();
+                shared.ring_log.push(
+                    q.qname,
+                    q.qtype,
+                    "CACHE",
+                    "OK",
+                    elapsed,
+                    format_answer_summary(&cached),
+                );
+                return (cached, "CACHE", "OK", elapsed);
+            }
+            CacheLookup::ServeAndRefresh(mut cached) => {
+                shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+                rewrite_tx_id(&mut cached, q.tx_id);
+                let elapsed = ms();
+                shared.ring_log.push(
+                    q.qname,
+                    q.qtype,
+                    "PREFETCH",
+                    "OK",
+                    elapsed,
+                    format_answer_summary(&cached),
+                );
+                // Refresh silently in background without blocking the caller or inflating stats
+                let bg_sh = shared.clone();
+                let bg_query = query.to_vec();
+                tokio::spawn(refresh_cache_background(bg_sh, bg_query, sender_pid));
+                return (cached, "PREFETCH", "OK", elapsed);
+            }
+            CacheLookup::Miss => {}
+        }
     }
 
     // 4. Proxy Loop Protection + Singleflight Request Coalescing
@@ -597,7 +799,14 @@ async fn resolve_query_core(
         .cloned()
         .collect();
 
-    let mut outcome = query_candidates_async(&shared, &cfg, candidates, query).await;
+    let upstream_pkt_owned;
+    let upstream_query: &[u8] = if let Some(ecs) = parse_ecs_v4(&cfg.ecs_subnet) {
+        upstream_pkt_owned = inject_edns_client_subnet(query, ecs);
+        &upstream_pkt_owned
+    } else {
+        query
+    };
+    let mut outcome = query_candidates_async(&shared, &cfg, candidates, upstream_query).await;
     if outcome.is_err() && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled)) {
         match resolve_direct_bypass_async(&cfg, query).await {
             Ok(r) => outcome = Ok(("BYPASS", r)),
@@ -609,6 +818,7 @@ async fn resolve_query_core(
     match outcome {
         Ok((route, mut resp)) => {
             let rc = rcode(&resp);
+            let mut need_bg_probe: Option<Vec<Ipv4Addr>> = None;
             if cfg.optimize_fastest_ip && rc == 0 && q.qtype == 1 {
                 let v4s: Vec<Ipv4Addr> = extract_answer_ips(&resp)
                     .into_iter()
@@ -617,12 +827,25 @@ async fn resolve_query_core(
                         IpAddr::V6(_) => None,
                     })
                     .collect();
-                if let Some(best) = probe_fastest_v4_async(&shared, &q.qname, &v4s).await {
-                    reorder_a_records_in_place(&mut resp, best);
+                if v4s.len() >= 2 {
+                    if let Some(best) = cached_fastest_v4(&shared, &q.qname, &v4s) {
+                        reorder_a_records_in_place(&mut resp, best);
+                    } else {
+                        need_bg_probe = Some(v4s);
+                    }
                 }
             }
             let ttl = extract_min_ttl(&resp);
-            shared.cache.insert(cache_key, u64::from(ttl), resp.clone());
+            shared.cache.insert(cache_key.clone(), u64::from(ttl), resp.clone());
+            if let Some(v4s) = need_bg_probe {
+                spawn_background_fastest_probe(
+                    shared.clone(),
+                    q.qname.clone(),
+                    cache_key,
+                    resp.clone(),
+                    v4s,
+                );
+            }
             if let Some(l) = leader {
                 l.complete(resp.clone());
             }
@@ -813,6 +1036,7 @@ impl LocalDnsServer {
             fastest_cache: Mutex::new(HashMap::new()),
             bypass_domains: Mutex::new(HashMap::new()),
             health: Mutex::new(HashMap::new()),
+            ewma_ms: Mutex::new(HashMap::new()),
             rr_cursor: AtomicUsize::new(0),
             proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
             ring_log,
@@ -888,6 +1112,9 @@ impl LocalDnsServer {
         }
         if let Ok(mut h) = self.shared.health.lock() {
             h.clear();
+        }
+        if let Ok(mut e) = self.shared.ewma_ms.lock() {
+            e.clear();
         }
     }
 

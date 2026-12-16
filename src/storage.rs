@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
-use crate::domain::hosts::{CompactBlocklist, domain_hash128};
+use crate::domain::hosts::{CompactBlocklist, GroupAction, domain_hash128};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -187,6 +187,12 @@ pub struct AppSettings {
     pub split_dns_enabled: bool,
     #[serde(default = "default_true")]
     pub adblock_enabled: bool,
+    #[serde(default = "default_true")]
+    pub serve_stale_cache: bool,
+    #[serde(default)]
+    pub skip_https_svcb: bool,
+    #[serde(default)]
+    pub ecs_subnet: String,
 }
 
 impl Default for AppSettings {
@@ -209,6 +215,9 @@ impl Default for AppSettings {
             max_log_entries: default_max_log_entries(),
             split_dns_enabled: true,
             adblock_enabled: true,
+            serve_stale_cache: true,
+            skip_https_svcb: false,
+            ecs_subnet: String::new(),
         }
     }
 }
@@ -305,8 +314,41 @@ pub fn default_config_path() -> PathBuf {
     {
         return dir.join("netshift.json");
     }
-    if let Some(pd) = std::env::var_os("ProgramData") {
-        return PathBuf::from(pd).join("NetShift").join("config.json");
+    #[cfg(windows)]
+    {
+        if let Some(pd) = std::env::var_os("ProgramData") {
+            return PathBuf::from(pd).join("NetShift").join("config.json");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let sys = PathBuf::from("/Library/Application Support/NetShift");
+        if sys.exists() || std::fs::create_dir_all(&sys).is_ok() {
+            return sys.join("config.json");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("NetShift")
+                .join("config.json");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let sys = PathBuf::from("/var/lib/netshift");
+        if sys.exists() || std::fs::create_dir_all(&sys).is_ok() {
+            return sys.join("config.json");
+        }
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            return PathBuf::from(xdg).join("netshift").join("config.json");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("netshift")
+                .join("config.json");
+        }
     }
     PathBuf::from("netshift_config.json")
 }
@@ -616,40 +658,66 @@ pub fn delete_blocklist_file(config_path: &Path, id: &str) {
     let _ = fs::remove_file(blocklist_file_path(config_path, id));
 }
 
+fn load_group_hashes(config_path: &Path, g: &RuleGroup, out: &mut Vec<u128>) {
+    if !g.id.is_empty() {
+        let p = blocklist_file_path(config_path, &g.id);
+        if let Ok(raw) = fs::read_to_string(p) {
+            for line in raw.lines() {
+                let t = line.trim();
+                if !t.is_empty() {
+                    out.push(domain_hash128(t));
+                }
+            }
+        }
+    }
+    for r in &g.rules {
+        if r.enabled {
+            let d = r
+                .pattern
+                .trim_start_matches("**.")
+                .trim_start_matches("*.")
+                .trim();
+            if !d.is_empty() {
+                out.push(domain_hash128(d));
+            }
+        }
+    }
+}
+
 pub fn load_all_enabled_blocked_domains(
     config_path: &Path,
     groups: &[RuleGroup],
 ) -> CompactBlocklist {
     let est: usize = groups
         .iter()
-        .filter(|g| g.enabled)
+        .filter(|g| g.enabled && matches!(g.action, GroupAction::Block))
         .map(|g| g.rule_count.max(g.rules.len()))
         .sum();
     let mut hashes = Vec::with_capacity(est);
-    for g in groups.iter().filter(|g| g.enabled) {
-        if !g.id.is_empty() {
-            let p = blocklist_file_path(config_path, &g.id);
-            if let Ok(raw) = fs::read_to_string(p) {
-                for line in raw.lines() {
-                    let t = line.trim();
-                    if !t.is_empty() {
-                        hashes.push(domain_hash128(t));
-                    }
-                }
-            }
-        }
-        for r in &g.rules {
-            if r.enabled {
-                let d = r
-                    .pattern
-                    .trim_start_matches("**.")
-                    .trim_start_matches("*.")
-                    .trim();
-                if !d.is_empty() {
-                    hashes.push(domain_hash128(d));
-                }
-            }
-        }
+    for g in groups
+        .iter()
+        .filter(|g| g.enabled && matches!(g.action, GroupAction::Block))
+    {
+        load_group_hashes(config_path, g, &mut hashes);
     }
     CompactBlocklist::from_hashes(hashes)
+}
+
+pub fn load_enabled_routing_groups(
+    config_path: &Path,
+    groups: &[RuleGroup],
+) -> Vec<(GroupAction, CompactBlocklist)> {
+    let mut out = Vec::new();
+    for g in groups
+        .iter()
+        .filter(|g| g.enabled && !matches!(g.action, GroupAction::Block))
+    {
+        let mut hashes = Vec::with_capacity(g.rule_count.max(g.rules.len()));
+        load_group_hashes(config_path, g, &mut hashes);
+        let list = CompactBlocklist::from_hashes(hashes);
+        if !list.is_empty() {
+            out.push((g.action.clone(), list));
+        }
+    }
+    out
 }

@@ -2,6 +2,28 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.5.0] - 2026-12-16
+
+### Added
+- **Cross-Platform Linux & macOS Support:**
+  - **Linux (`x86_64`):** Native backend using `ip -j`, `nmcli`, `resolvectl`, `systemd` (`netshift-dns.service`), `pkexec`, XDG autostart, and Unix Domain Socket IPC (`/tmp/netshift-engine.sock`).
+  - **macOS (`Apple Silicon` & `Intel`):** Native backend using `networksetup`, `ifconfig lo0 alias` (automatic `127.53.53.x` loopback binding), `dscacheutil`/`mDNSResponder`, `launchd` LaunchDaemon, `osascript` Finder dialogs, and Unix Domain Socket IPC.
+- **Multi-OS Automated Release Pipeline:** Pushing any `v*` tag now builds, tests, lints, packages, and checksums Windows (`Setup.exe` & `Portable.zip`), Linux (`x86_64.tar.gz`), and macOS (`arm64.tar.gz` & `x86_64.tar.gz`) automatically.
+- **Cross-Platform Self-Updater:** Extended SHA-256 verified updates to handle `.tar.gz` archives on Linux and macOS cleanly.
+
+## [2.4.0] - 2026-12-15
+
+### Added
+- **Serve-Stale + Background Prefetch Cache (RFC 8767):** Serves hot DNS records in ~0.1ms and refreshes expiring entries silently in the background, dramatically boosting cache hit rates and browsing snappiness.
+- **Zero-Latency Background Multi-IP Optimizer:** Returns the first DNS answer immediately (0ms wait) while racing distinct `/24` subnets asynchronously in the background and reordering the cached A records for subsequent lookups.
+- **Adaptive (Live EWMA) Upstream Strategy:** Dynamically ranks healthy DNS upstreams by live exponential moving average latency.
+- **EDNS0 Client Subnet (ECS) & Fast-Skip `HTTPS/SVCB` (`QTYPE 65`):** Optional RFC 7871 ECS injection for closer regional CDN IPs over DoH/Proxy, plus optional zero-delay skip of redundant `HTTPS/SVCB` queries.
+- **Multi-Action Domain Lists (`Block` / `Bypass` / `Custom DNS` / `Proxy`):** Subscribe to massive domain lists for Split-DNS routing—not just adblocking—using the same ultra-compact 128-bit `CompactBlocklist` engine.
+- **Line Quality, Path MTU & DNS Resolver Diagnostics:** Built-in Inspector diagnostic testing Router vs. Internet latency/jitter/loss, safe Path MTU (`DF` binary search), and visible external DNS resolver IP.
+
+### Fixed
+- **100% Reliable Window Titlebar Icon:** Replaced single-shot title search with PID-matched `EnumWindows` + automatic startup retry so the titlebar icon always loads even on busy cold boots.
+
 ## [2.3.0] - 2026-12-14
 
 ### Added

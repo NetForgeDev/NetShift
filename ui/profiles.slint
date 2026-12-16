@@ -321,7 +321,7 @@ export component ProfilesView inherits Rectangle {
                                         horizontal-stretch: 1; spacing: 3px;
                                         Text { text: "DNS Upstream Strategy"; color: Theme.text-muted; font-size: 11px; }
                                         ComboBox {
-                                            model: ["Ordered Failover", "Parallel Fastest Race", "Round-Robin Balance"];
+                                            model: ["Ordered Failover", "Parallel Fastest Race", "Round-Robin Balance", "Adaptive (Live EWMA)"];
                                             current-index <=> root.ed-strategy-idx;
                                         }
                                     }

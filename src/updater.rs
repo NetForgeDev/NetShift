@@ -118,26 +118,48 @@ pub fn check_latest_release(proxy_url: Option<&str>) -> Result<Option<ReleaseInf
         .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
         .map(|a| a.browser_download_url.clone());
 
-    let preferred = if portable {
-        gh.assets
-            .iter()
-            .find(|a| {
-                let n = a.name.to_ascii_lowercase();
-                n.contains("portable") && n.ends_with(".zip")
-            })
-            .or_else(|| {
-                gh.assets.iter().find(|a| {
+    let preferred = if cfg!(windows) {
+        if portable {
+            gh.assets
+                .iter()
+                .find(|a| {
                     let n = a.name.to_ascii_lowercase();
-                    n.ends_with(".exe") && !n.contains("setup")
+                    n.contains("portable") && n.ends_with(".zip")
                 })
-            })
-    } else {
-        gh.assets
-            .iter()
-            .find(|a| {
+                .or_else(|| {
+                    gh.assets.iter().find(|a| {
+                        let n = a.name.to_ascii_lowercase();
+                        n.ends_with(".exe") && !n.contains("setup")
+                    })
+                })
+        } else {
+            gh.assets.iter().find(|a| {
                 let n = a.name.to_ascii_lowercase();
                 n.contains("setup") && n.ends_with(".exe")
             })
+        }
+    } else if cfg!(target_os = "linux") {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        gh.assets.iter().find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.contains("linux") && n.contains(arch) && n.ends_with(".tar.gz")
+        })
+    } else if cfg!(target_os = "macos") {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        gh.assets.iter().find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.contains("macos") && (n.contains(arch) || n.contains("universal")) && n.ends_with(".tar.gz")
+        })
+    } else {
+        None
     };
 
     Ok(Some(ReleaseInfo {
@@ -193,8 +215,8 @@ pub fn download_and_apply_update(info: &ReleaseInfo, proxy_url: Option<&str>) ->
         }
     }
 
-    let is_zip = download_url.to_ascii_lowercase().ends_with(".zip");
-    if download_url.to_ascii_lowercase().contains("setup") {
+    let low_url = download_url.to_ascii_lowercase();
+    if cfg!(windows) && low_url.contains("setup") {
         if bytes.len() < 2 || &bytes[0..2] != b"MZ" {
             return Err("Downloaded installer is not a valid Windows executable.".into());
         }
@@ -207,50 +229,61 @@ pub fn download_and_apply_update(info: &ReleaseInfo, proxy_url: Option<&str>) ->
         return Ok(());
     }
 
-    let exe_bytes = if is_zip {
+    let bin_name = if cfg!(windows) {
+        "NetShift.exe"
+    } else {
+        "NetShift"
+    };
+    let tar_cmd = if cfg!(windows) { "tar.exe" } else { "tar" };
+    let is_archive = low_url.ends_with(".zip") || low_url.ends_with(".tar.gz");
+    let exe_bytes = if is_archive {
         let tmp_dir = std::env::temp_dir().join(format!("netshift-upd-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp_dir);
         fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
-        let zip_path = tmp_dir.join("portable.zip");
-        fs::write(&zip_path, &bytes).map_err(|e| e.to_string())?;
-        let status = Command::new("tar.exe")
+        let arc_path = tmp_dir.join(if low_url.ends_with(".zip") {
+            "update.zip"
+        } else {
+            "update.tar.gz"
+        });
+        fs::write(&arc_path, &bytes).map_err(|e| e.to_string())?;
+        let status = Command::new(tar_cmd)
             .args([
                 "-xf",
-                &zip_path.to_string_lossy(),
+                &arc_path.to_string_lossy(),
                 "-C",
                 &tmp_dir.to_string_lossy(),
-                "NetShift.exe",
+                bin_name,
             ])
             .status()
-            .map_err(|e| format!("Failed to extract portable update: {e}"))?;
+            .map_err(|e| format!("Failed to extract update archive: {e}"))?;
         if !status.success() {
             let _ = fs::remove_dir_all(&tmp_dir);
-            return Err("Failed to extract NetShift.exe from portable archive.".into());
+            return Err(format!("Failed to extract {bin_name} from update archive."));
         }
-        let extracted = fs::read(tmp_dir.join("NetShift.exe")).map_err(|e| e.to_string())?;
+        let extracted = fs::read(tmp_dir.join(bin_name)).map_err(|e| e.to_string())?;
         let _ = fs::remove_dir_all(&tmp_dir);
         extracted
     } else {
         bytes
     };
 
-    if exe_bytes.len() < 2 || &exe_bytes[0..2] != b"MZ" {
+    if cfg!(windows) && (exe_bytes.len() < 2 || &exe_bytes[0..2] != b"MZ") {
         return Err("Extracted binary is not a valid Windows executable.".into());
     }
 
-    // Release any running portable Tray Worker cleanly before renaming NetShift.exe
-    #[cfg(windows)]
-    {
-        let _ = crate::platform::windows::ipc::send_request(
-            &crate::platform::windows::ipc::IpcRequest::HandoffStop,
-        );
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    // Release any running background worker cleanly before swapping the executable
+    let _ = crate::platform::os::ipc::send_request(&crate::platform::ipc_proto::IpcRequest::HandoffStop);
+    std::thread::sleep(Duration::from_millis(250));
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let new_path = exe.with_extension("exe.new");
-    let old_path = exe.with_extension("exe.old");
+    let new_path = exe.with_extension("new");
+    let old_path = exe.with_extension("old");
     fs::write(&new_path, &exe_bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&new_path, fs::Permissions::from_mode(0o755));
+    }
     let _ = fs::remove_file(&old_path);
     fs::rename(&exe, &old_path).map_err(|e| e.to_string())?;
     if let Err(err) = fs::rename(&new_path, &exe) {

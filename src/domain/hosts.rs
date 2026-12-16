@@ -48,11 +48,33 @@ impl Default for HostRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GroupAction {
+    #[default]
+    Block,
+    Bypass,
+    ForwardDns { server: String },
+    ForwardProxy { proxy_url: String, upstream: String },
+}
+
+impl GroupAction {
+    pub const fn tag(&self) -> &'static str {
+        match self {
+            Self::Block => "BLOCK",
+            Self::Bypass => "BYPASS",
+            Self::ForwardDns { .. } => "DNS",
+            Self::ForwardProxy { .. } => "PROXY",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct RuleGroup {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    pub action: GroupAction,
     pub source_url: String,
     pub rule_count: usize,
     pub last_updated: String,

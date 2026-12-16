@@ -12,12 +12,14 @@ use super::state::{
 use super::suggestions::{SuggestField, suggestions_for};
 use super::{AppWindow, Theme};
 use crate::diagnostics::dns_bench::{
-    benchmark_profiles_sync, direct_lookup_sync, target_for_profile,
+    benchmark_profiles_sync, direct_lookup_sync, run_network_quality_test, target_for_profile,
 };
+use crate::dns_engine::codec::parse_ecs_v4;
 use crate::dns_engine::log::service_log_path;
 use crate::domain::hosts::{
-    GLOBAL_BLOCKLIST_PRESETS, HostAction, HostRule, RuleGroup, collect_effective_rules,
-    export_host_rules, find_matching_rule, normalize_domain, parse_host_rules_bulk,
+    GLOBAL_BLOCKLIST_PRESETS, GroupAction, HostAction, HostRule, RuleGroup,
+    collect_effective_rules, export_host_rules, find_matching_rule, normalize_domain,
+    parse_host_rules_bulk,
 };
 use crate::domain::matcher::is_local_engine_dns;
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
@@ -28,10 +30,10 @@ use crate::domain::profile::{
 use crate::engine_host::{
     fetch_and_store_blocklist, reset_profile_direct, run_due_blocklist_updates,
 };
-use crate::platform::NetworkBackend;
-use crate::platform::windows::ipc::{self, EngineStatusDto, IpcRequest, IpcResponse};
-use crate::platform::windows::monitor::NetworkMonitor;
-use crate::platform::windows::{WindowsBackend, apply, extras, service};
+use crate::platform::ipc_proto::{EngineStatusDto, IpcRequest, IpcResponse};
+use crate::platform::os::monitor::NetworkMonitor;
+use crate::platform::os::{apply, extras, inspect, ipc, service};
+use crate::platform::{CurrentBackend, NetworkBackend};
 use crate::storage::{
     BackgroundMode, ProfileStore, ThemePreset, default_config_path, delete_blocklist_file,
     export_profile_json, import_global_presets, load_stats, load_store, migrate_legacy_json,
@@ -130,6 +132,7 @@ fn open_editor_for(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>, existi
             UpstreamStrategy::Failover => 0,
             UpstreamStrategy::Parallel => 1,
             UpstreamStrategy::LoadBalance => 2,
+            UpstreamStrategy::Adaptive => 3,
         });
         match &p.auto_trigger {
             AutoTrigger::Manual => {
@@ -224,11 +227,21 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     app.window()
         .set_position(slint::PhysicalPosition::new(cx, cy));
 
-    // Apply native Win32 .ico directly to the titlebar & taskbar once the window HWND exists
+    // Retry applying native Win32 .ico via PID-matched HWND until window is created & visible
     let init_win_timer = Timer::default();
-    init_win_timer.start(TimerMode::SingleShot, Duration::from_millis(40), || {
-        extras::apply_window_icon("NetShift");
-    });
+    {
+        let attempts = std::sync::atomic::AtomicU8::new(0);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        init_win_timer.start(TimerMode::Repeated, Duration::from_millis(60), move || {
+            if done.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let n = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if extras::apply_window_icon("NetShift") || n >= 20 {
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+    }
 
     // Crash / abrupt power-off DNS auto-recovery + scheduled blocklist check on GUI startup
     {
@@ -256,7 +269,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             refresh_snapshot_async(w2, s2);
                         });
                     }
-                } else if let Ok(list) = crate::platform::windows::inspect::list_adapters_with_luids()
+                } else if let Ok(list) = inspect::list_adapters_with_luids()
                     && list
                         .iter()
                         .any(|a| a.state.dns4.iter().copied().any(is_local_engine_dns))
@@ -379,7 +392,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 let w2 = weak.clone();
                 let s2 = st_arc.clone();
                 std::thread::spawn(move || {
-                    let res = WindowsBackend.restore_snapshot(&snap);
+                    let res = CurrentBackend.restore_snapshot(&snap);
                     let _ = slint::invoke_from_event_loop(move || {
                         match res {
                             Ok(()) => show_toast(&w2, &s2, 2, "Reverted previous network config"),
@@ -508,7 +521,7 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
-                let res = WindowsBackend.set_default_internet_metric(target.as_deref());
+                let res = CurrentBackend.set_default_internet_metric(target.as_deref());
                 let _ = slint::invoke_from_event_loop(move || {
                     match res {
                         Ok(()) => show_toast(
@@ -544,7 +557,7 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
-                let res = WindowsBackend.renew_dhcp_lease(&adp);
+                let res = CurrentBackend.renew_dhcp_lease(&adp);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = w2.upgrade() {
                         app.set_busy(false);
@@ -663,7 +676,7 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                     let w2 = weak.clone();
                     let s2 = st_arc.clone();
                     std::thread::spawn(move || {
-                        let res = WindowsBackend.flush_dns_cache();
+                        let res = CurrentBackend.flush_dns_cache();
                         let _ = slint::invoke_from_event_loop(move || match res {
                             Ok(()) => show_toast(&w2, &s2, 1, "Windows DNS resolver cache flushed"),
                             Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
@@ -724,7 +737,7 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                                 _ => Ok(format!("Reset '{adp}' to DHCP")),
                             }
                         } else {
-                            WindowsBackend
+                            CurrentBackend
                                 .reset_adapter(&adp, true, true)
                                 .map(|()| format!("Reset '{adp}' to DHCP"))
                                 .map_err(|e| e.to_string())
@@ -1336,6 +1349,7 @@ fn save_editor_profile(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>) {
             strategy: match app.get_ed_strategy_idx() {
                 1 => UpstreamStrategy::Parallel,
                 2 => UpstreamStrategy::LoadBalance,
+                3 => UpstreamStrategy::Adaptive,
                 _ => UpstreamStrategy::Failover,
             },
             use_local_engine: app.get_ed_use_local(),
@@ -1650,6 +1664,7 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                                     id: preset.id.into(),
                                     name: preset.name.into(),
                                     enabled: true,
+                                    action: GroupAction::Block,
                                     source_url: url,
                                     rule_count: count,
                                     last_updated: stamp,
@@ -1678,6 +1693,30 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
         let weak = app.as_weak();
         let st_arc = state.clone();
         app.on_add_rule_group(move |name, url| {
+            let Some(app) = weak.upgrade() else { return };
+            let group_action = match app.get_host_new_group_action_idx() {
+                1 => GroupAction::Bypass,
+                2 => {
+                    let srv = app.get_host_new_group_action_target().trim().to_string();
+                    if srv.is_empty() {
+                        return show_toast(&weak, &st_arc, 2, "Enter a custom DNS server for this list");
+                    }
+                    GroupAction::ForwardDns { server: srv }
+                }
+                3 => {
+                    let p = app.get_host_new_group_action_target().trim().to_string();
+                    let u = app.get_host_new_group_action_secondary().trim().to_string();
+                    if p.is_empty() || u.is_empty() {
+                        return show_toast(&weak, &st_arc, 2, "Enter both Proxy URL and Upstream DNS");
+                    }
+                    GroupAction::ForwardProxy {
+                        proxy_url: p,
+                        upstream: u,
+                    }
+                }
+                _ => GroupAction::Block,
+            };
+
             let editing = st_arc.lock().ok().and_then(|st| st.group_editing_idx);
             if let Some(edit_i) = editing {
                 let gname = name.trim().to_string();
@@ -1695,17 +1734,20 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                     if let Ok(mut st) = st_arc.lock() {
                         if let Some(g) = st.store.rule_groups.get_mut(edit_i) {
                             g.name = gname.clone();
+                            g.action = group_action;
                         }
                         st.group_editing_idx = None;
                         let _ = st.save();
-                        if let Some(app) = weak.upgrade() {
-                            app.set_group_editing_idx(-1);
-                            app.set_host_new_group_name("".into());
-                            app.set_host_new_group_url("".into());
-                            sync_all_ui(&app, &st);
-                        }
+                        app.set_group_editing_idx(-1);
+                        app.set_host_new_group_name("".into());
+                        app.set_host_new_group_url("".into());
+                        app.set_host_new_group_action_idx(0);
+                        app.set_host_new_group_action_target("".into());
+                        app.set_host_new_group_action_secondary("".into());
+                        sync_all_ui(&app, &st);
                     }
-                    return show_toast(&weak, &st_arc, 1, format!("Renamed blocklist to '{gname}'"));
+                    notify_engine_reload();
+                    return show_toast(&weak, &st_arc, 1, format!("Saved changes to '{gname}'"));
                 }
                 let (cfg_path, app_proxy, gid) = match st_arc.lock() {
                     Ok(st) => {
@@ -1744,6 +1786,7 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                                     if let Some(g) = st.store.rule_groups.get_mut(edit_i) {
                                         g.id = gid;
                                         g.name = gname.clone();
+                                        g.action = group_action;
                                         g.source_url = new_url;
                                         g.rule_count = count;
                                         g.last_updated = stamp;
@@ -1801,6 +1844,7 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                                     id: gid,
                                     name: gname.clone(),
                                     enabled: true,
+                                    action: group_action,
                                     source_url: url,
                                     rule_count: count,
                                     last_updated: stamp,
@@ -2029,6 +2073,31 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                 app.set_group_editing_idx(i as i32);
                 app.set_host_new_group_name(g.name.into());
                 app.set_host_new_group_url(g.source_url.into());
+                match g.action {
+                    GroupAction::Block => {
+                        app.set_host_new_group_action_idx(0);
+                        app.set_host_new_group_action_target("".into());
+                        app.set_host_new_group_action_secondary("".into());
+                    }
+                    GroupAction::Bypass => {
+                        app.set_host_new_group_action_idx(1);
+                        app.set_host_new_group_action_target("".into());
+                        app.set_host_new_group_action_secondary("".into());
+                    }
+                    GroupAction::ForwardDns { server } => {
+                        app.set_host_new_group_action_idx(2);
+                        app.set_host_new_group_action_target(server.into());
+                        app.set_host_new_group_action_secondary("".into());
+                    }
+                    GroupAction::ForwardProxy {
+                        proxy_url,
+                        upstream,
+                    } => {
+                        app.set_host_new_group_action_idx(3);
+                        app.set_host_new_group_action_target(proxy_url.into());
+                        app.set_host_new_group_action_secondary(upstream.into());
+                    }
+                }
             }
         });
     }
@@ -2041,6 +2110,9 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                 app.set_group_editing_idx(-1);
                 app.set_host_new_group_name("".into());
                 app.set_host_new_group_url("".into());
+                app.set_host_new_group_action_idx(0);
+                app.set_host_new_group_action_target("".into());
+                app.set_host_new_group_action_secondary("".into());
             }
         });
     }
@@ -2097,6 +2169,7 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
     {
         let weak = app.as_weak();
         app.on_run_lookup(move |dom, q_idx| {
+            let _ = &weak;
             let domain = dom.trim().to_string();
             if domain.is_empty() {
                 return;
@@ -2142,6 +2215,42 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                             app.set_lookup_result_text(e.into());
                         }
                     }
+                });
+            });
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_run_quality_diag(move || {
+            let (gw, active_dns) = st_arc
+                .lock()
+                .ok()
+                .and_then(|st| {
+                    st.selected_adapter()
+                        .map(|a| (a.gateway, a.dns4.first().copied()))
+                })
+                .unwrap_or((None, None));
+            if let Some(app) = weak.upgrade() {
+                app.set_diag_busy(true);
+            }
+            let w2 = weak.clone();
+            let s2 = st_arc.clone();
+            std::thread::spawn(move || {
+                let rep = run_network_quality_test(gw, active_dns);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = w2.upgrade() {
+                        app.set_diag_busy(false);
+                        app.set_diag_gw_text(rep.gateway_summary.into());
+                        app.set_diag_inet_text(rep.internet_summary.into());
+                        app.set_diag_mtu_text(
+                            rep.optimal_mtu
+                                .map_or_else(|| "N/A".into(), |m| format!("{m} B"))
+                                .into(),
+                        );
+                        app.set_diag_resolver_text(rep.resolver_seen.into());
+                    }
+                    show_toast(&w2, &s2, 1, "Line quality, MTU & DNS diagnostics completed");
                 });
             });
         });
@@ -2407,6 +2516,56 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                 let _ = st.save();
             }
             notify_engine_reload();
+        });
+    }
+    {
+        let st_arc = state.clone();
+        app.on_toggle_serve_stale(move |v| {
+            if let Ok(mut st) = st_arc.lock() {
+                st.store.settings.serve_stale_cache = v;
+                let _ = st.save();
+            }
+            notify_engine_reload();
+        });
+    }
+    {
+        let st_arc = state.clone();
+        app.on_toggle_skip_https(move |v| {
+            if let Ok(mut st) = st_arc.lock() {
+                st.store.settings.skip_https_svcb = v;
+                let _ = st.save();
+            }
+            notify_engine_reload();
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_ecs_subnet_saved(move |raw| {
+            let clean = raw.trim().to_string();
+            if !clean.is_empty() && parse_ecs_v4(&clean).is_none() {
+                return show_toast(
+                    &weak,
+                    &st_arc,
+                    2,
+                    "Enter a valid IPv4 or CIDR (e.g. 185.10.20.0/24) or leave empty",
+                );
+            }
+            if let Ok(mut st) = st_arc.lock() {
+                st.store.settings.ecs_subnet = clean.clone();
+                let _ = st.save();
+            }
+            notify_engine_reload();
+            show_toast(
+                &weak,
+                &st_arc,
+                1,
+                if clean.is_empty() {
+                    "EDNS Client Subnet (ECS) disabled"
+                } else {
+                    "EDNS Client Subnet (ECS) saved"
+                },
+            );
         });
     }
     {
@@ -2702,7 +2861,7 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                 let w2 = weak.clone();
                 let s2 = st_arc.clone();
                 std::thread::spawn(move || {
-                    let res = WindowsBackend.restore_snapshot(&snap);
+                    let res = CurrentBackend.restore_snapshot(&snap);
                     let _ = slint::invoke_from_event_loop(move || {
                         match res {
                             Ok(()) => {
@@ -2744,7 +2903,7 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                 let w2 = weak.clone();
                 let s2 = st_arc.clone();
                 std::thread::spawn(move || {
-                    let res = WindowsBackend.flush_dns_cache();
+                    let res = CurrentBackend.flush_dns_cache();
                     let _ = slint::invoke_from_event_loop(move || match res {
                         Ok(()) => show_toast(&w2, &s2, 1, "DNS cache flushed"),
                         Err(e) => show_toast(&w2, &s2, 3, e.to_string()),

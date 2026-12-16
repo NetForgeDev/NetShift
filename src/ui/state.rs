@@ -18,9 +18,9 @@ use crate::domain::profile::{
     AdapterTarget, AutoTrigger, DnsEndpoint, DnsEndpointKind, NetworkProfile, ProfileMode,
     UpstreamStrategy, mask_to_cidr,
 };
-use crate::platform::{AdapterSnapshot, NetworkBackend};
-use crate::platform::windows::ipc::{self, DnsLogDto, EngineStatusDto, IpcRequest, IpcResponse};
-use crate::platform::windows::{WindowsBackend, extras, inspect, service};
+use crate::platform::ipc_proto::{DnsLogDto, EngineStatusDto, IpcRequest, IpcResponse};
+use crate::platform::os::{extras, inspect, ipc, service};
+use crate::platform::{AdapterSnapshot, CurrentBackend, NetworkBackend, ServiceStatusInfo};
 use crate::storage::{
     BackgroundMode, ProfileStore, default_config_path, is_portable_mode, load_stats, load_store,
     record_profile_usage, save_store,
@@ -51,7 +51,7 @@ pub struct AppState {
     pub adapters: Vec<AdapterState>,
     pub selected_adapter_idx: usize,
     pub engine_status: EngineStatusDto,
-    pub service_status: service::ServiceStatusInfo,
+    pub service_status: ServiceStatusInfo,
     pub raw_logs: Vec<DnsLogDto>,
     pub latencies: HashMap<String, Option<u32>>,
     pub sort_by_ping: bool,
@@ -80,7 +80,7 @@ impl AppState {
             adapters: Vec::new(),
             selected_adapter_idx: 0,
             engine_status: EngineStatusDto::default(),
-            service_status: service::ServiceStatusInfo::default(),
+            service_status: ServiceStatusInfo::default(),
             raw_logs: Vec::new(),
             latencies: HashMap::new(),
             sort_by_ping: false,
@@ -215,6 +215,7 @@ fn to_profile_item(
         UpstreamStrategy::Failover => "",
         UpstreamStrategy::Parallel => "PARALLEL",
         UpstreamStrategy::LoadBalance => "LB",
+        UpstreamStrategy::Adaptive => "EWMA",
     };
     let trigger_tag = match &p.auto_trigger {
         AutoTrigger::Manual => "",
@@ -590,6 +591,7 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
         .iter()
         .map(|g| RuleGroupItem {
             name: g.name.clone().into(),
+            action_tag: g.action.tag().into(),
             source_url: g.source_url.clone().into(),
             rule_count: if g.rule_count > 0 {
                 g.rule_count as i32
@@ -609,6 +611,9 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     app.set_local_dns_ip(st.store.settings.local_dns_ip.clone().into());
     app.set_app_proxy(st.store.settings.app_proxy.clone().into());
     app.set_allow_lan_dns(st.store.settings.allow_lan_dns);
+    app.set_serve_stale_cache(st.store.settings.serve_stale_cache);
+    app.set_skip_https_svcb(st.store.settings.skip_https_svcb);
+    app.set_ecs_subnet(st.store.settings.ecs_subnet.clone().into());
     let bl_idx = match st.store.settings.blocklist_auto_update_hours {
         0 => 0,
         6 => 1,
@@ -788,7 +793,7 @@ pub fn trigger_apply_profile(weak: Weak<AppWindow>, state: Arc<Mutex<AppState>>,
                 .map(|s| s.adapter_name.clone())
                 .ok_or_else(|| "No active adapter found".to_string());
             match target {
-                Ok(t) => WindowsBackend
+                Ok(t) => CurrentBackend
                     .apply_profile(&prof, &t, false)
                     .map(|()| {
                         record_profile_usage(&default_config_path(), &prof.name);

@@ -16,16 +16,18 @@ use crate::domain::matcher::{
     should_preserve_active_dns,
 };
 use crate::domain::profile::{AdapterTarget, DnsEndpointKind, NetworkProfile};
-use crate::platform::NetworkBackend;
-use crate::platform::windows::ipc::{
-    DnsLogDto, EngineStatusDto, IpcRequest, IpcResponse, LookupResultDto, run_ipc_server,
+use crate::platform::ipc_proto::{
+    DnsLogDto, EngineStatusDto, IpcRequest, IpcResponse, LookupResultDto,
 };
-use crate::platform::windows::monitor::NetworkMonitor;
-use crate::platform::windows::{WindowsBackend, apply, extras, inspect};
+use crate::platform::os::ipc::run_ipc_server;
+use crate::platform::os::monitor::NetworkMonitor;
+use crate::platform::os::{apply, extras, inspect, tray};
+use crate::platform::{CurrentBackend, NetworkBackend};
 use crate::storage::{
     EmergencySnapshot, ProfileStore, clear_emergency_snapshot, default_config_path,
-    load_all_enabled_blocked_domains, load_stats, load_store, record_profile_usage,
-    sanitize_group_id, save_blocklist_domains, save_emergency_snapshot, save_stats, save_store,
+    load_all_enabled_blocked_domains, load_enabled_routing_groups, load_stats, load_store,
+    record_profile_usage, sanitize_group_id, save_blocklist_domains, save_emergency_snapshot,
+    save_stats, save_store,
 };
 use crate::updater::build_http_agent;
 
@@ -147,6 +149,11 @@ pub fn build_engine_cfg(
     } else {
         Arc::new(CompactBlocklist::default())
     };
+    let routing_groups = if store.settings.split_dns_enabled {
+        Arc::new(load_enabled_routing_groups(config_path, &store.rule_groups))
+    } else {
+        Arc::new(Vec::new())
+    };
     let ps = load_stats(config_path);
     let initial_stats = (
         ps.total_queries,
@@ -172,8 +179,12 @@ pub fn build_engine_cfg(
             fallback_dns: fb,
             host_rules: effective_rules,
             blocked_domains,
+            routing_groups,
             poison_ips: store.settings.poison_ips.clone(),
             optimize_fastest_ip: store.settings.optimize_fastest_ip,
+            serve_stale_cache: store.settings.serve_stale_cache,
+            skip_https_svcb: store.settings.skip_https_svcb,
+            ecs_subnet: store.settings.ecs_subnet.clone(),
             has_ipv6,
             lan_bind_ips,
             initial_stats,
@@ -187,8 +198,12 @@ pub fn build_engine_cfg(
             fallback_dns: store.last_system_dns,
             host_rules: effective_rules,
             blocked_domains,
+            routing_groups,
             poison_ips: store.settings.poison_ips.clone(),
             optimize_fastest_ip: store.settings.optimize_fastest_ip,
+            serve_stale_cache: store.settings.serve_stale_cache,
+            skip_https_svcb: store.settings.skip_https_svcb,
+            ecs_subnet: store.settings.ecs_subnet.clone(),
             has_ipv6,
             lan_bind_ips,
             initial_stats,
@@ -256,6 +271,8 @@ impl HostState {
             .local_dns_ip
             .parse()
             .unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
+        #[cfg(target_os = "macos")]
+        apply::ensure_loopback_alias(bind_ip);
         let srv = LocalDnsServer::start_with_logger(bind_ip, cfg, Some(self.logger.clone()))?;
         let bound = (srv.bound_ip, srv.bound_ip6);
         self.server = Some(srv);
@@ -326,7 +343,7 @@ impl HostState {
             .any(|e| e.kind == DnsEndpointKind::DoH);
 
         if !needs_local {
-            match WindowsBackend.apply_profile(&profile, &target, skip_dns) {
+            match CurrentBackend.apply_profile(&profile, &target, skip_dns) {
                 Ok(()) => {
                     self.persist_live_stats();
                     self.server = None;
@@ -354,7 +371,7 @@ impl HostState {
         let Some((b4, b6)) = self.ensure_server_matches_store(has_v6, &adapters)? else {
             return Err("Failed to initialize local DNS engine".into());
         };
-        WindowsBackend
+        CurrentBackend
             .apply_profile(&profile, &target, true)
             .map_err(|e| e.to_string())?;
         apply::apply_local_dns_redirect(&target, b4, b6).map_err(|e| e.to_string())?;
@@ -373,7 +390,7 @@ impl HostState {
             let _ = save_store(&self.config_path, &self.store);
             clear_emergency_snapshot(&self.config_path);
         }
-        WindowsBackend
+        CurrentBackend
             .reset_adapter(adapter, reset_ip, reset_dns)
             .map_err(|e| e.to_string())?;
         Ok(format!("Reset '{adapter}' to DHCP"))
@@ -461,25 +478,25 @@ pub fn reset_profile_direct(
             dns6,
             source_name,
         } => {
-            WindowsBackend
+            CurrentBackend
                 .apply_dns(&target, dns4, dns6)
                 .map_err(|e| e.to_string())?;
             format!("Reverted DNS to '{source_name}'")
         }
         crate::domain::matcher::ResetAction::ResetDnsOnlyToDhcp => {
-            WindowsBackend
+            CurrentBackend
                 .reset_adapter(&target, false, true)
                 .map_err(|e| e.to_string())?;
             format!("Reset DNS on '{target}' to DHCP")
         }
         crate::domain::matcher::ResetAction::ResetIpOnlyKeepDns => {
-            WindowsBackend
+            CurrentBackend
                 .reset_adapter(&target, true, false)
                 .map_err(|e| e.to_string())?;
             format!("Reset IP on '{target}' (DNS preserved)")
         }
         crate::domain::matcher::ResetAction::ResetAllToDhcp => {
-            WindowsBackend
+            CurrentBackend
                 .reset_adapter(&target, true, true)
                 .map_err(|e| e.to_string())?;
             format!("Reset '{target}' to DHCP")
@@ -700,7 +717,7 @@ pub fn run_headless_engine(
                     if let Some(old_adp) = st.store.active_local_adapter.clone()
                         && new_def.as_deref() != Some(old_adp.as_str())
                     {
-                        let _ = WindowsBackend.reset_adapter(&old_adp, false, true);
+                        let _ = CurrentBackend.reset_adapter(&old_adp, false, true);
                     }
                     let _ = st.apply_profile_by_name(&lname);
                 } else if let Some(active_adp) = st.store.active_local_adapter.clone()
@@ -822,7 +839,7 @@ pub fn run_headless_engine(
                     clear_arc.store(false, Ordering::Relaxed);
                     stop_arc.store(true, Ordering::Relaxed);
                     if is_tray_worker {
-                        crate::platform::windows::tray::wake_and_quit_tray();
+                        tray::wake_and_quit_tray();
                     }
                     IpcResponse::Ok {
                         message: "Engine released for handoff".into(),
@@ -833,7 +850,7 @@ pub fn run_headless_engine(
                     clear_arc.store(false, Ordering::Relaxed);
                     stop_arc.store(true, Ordering::Relaxed);
                     if is_tray_worker {
-                        crate::platform::windows::tray::wake_and_quit_tray();
+                        tray::wake_and_quit_tray();
                     }
                     IpcResponse::Ok {
                         message: "Shutting down NetShift engine".into(),
@@ -855,7 +872,7 @@ pub fn run_headless_engine(
                                             skip_arc.store(true, Ordering::Relaxed);
                                             clear_arc.store(false, Ordering::Relaxed);
                                             stop_arc.store(true, Ordering::Relaxed);
-                                            crate::platform::windows::tray::wake_and_quit_tray();
+                                            tray::wake_and_quit_tray();
                                         }
                                         IpcResponse::Ok {
                                             message: "Engine configuration reloaded".into(),
@@ -878,7 +895,7 @@ pub fn run_headless_engine(
                                     skip_arc.store(true, Ordering::Relaxed);
                                     clear_arc.store(false, Ordering::Relaxed);
                                     stop_arc.store(true, Ordering::Relaxed);
-                                    crate::platform::windows::tray::wake_and_quit_tray();
+                                    tray::wake_and_quit_tray();
                                 }
                                 IpcResponse::Ok { message }
                             }
@@ -896,7 +913,7 @@ pub fn run_headless_engine(
                             skip_arc.store(true, Ordering::Relaxed);
                             clear_arc.store(false, Ordering::Relaxed);
                             stop_arc.store(true, Ordering::Relaxed);
-                            crate::platform::windows::tray::wake_and_quit_tray();
+                            tray::wake_and_quit_tray();
                         }
                         match res {
                             Ok(message) => IpcResponse::Ok { message },
@@ -921,7 +938,7 @@ pub fn run_headless_engine(
                             }
                         }
                     }
-                    IpcRequest::FlushDns => match WindowsBackend.flush_dns_cache() {
+                    IpcRequest::FlushDns => match CurrentBackend.flush_dns_cache() {
                         Ok(()) => IpcResponse::Ok {
                             message: "Windows DNS resolver cache flushed".into(),
                         },
@@ -961,6 +978,6 @@ pub fn run_headless_engine(
         apply::restore_emergency_or_reset(&cfg_path, saved_adapter.as_deref());
     }
     if is_tray_worker {
-        crate::platform::windows::tray::wake_and_quit_tray();
+        tray::wake_and_quit_tray();
     }
 }

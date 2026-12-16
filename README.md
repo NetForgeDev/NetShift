@@ -4,13 +4,13 @@
 
 **English** | [فارسی](README.fa.md)
 
-**A fast, ultra-lightweight, native Windows network profile, encrypted DNS, Split-DNS, and routing manager.**  
-Built with **Rust**, **Slint (Fluent Design 2)**, and **Native Win32 APIs** — zero external runtimes, ~4 MB background RAM.
+**A fast, ultra-lightweight, native network profile, encrypted DNS, Split-DNS, and routing manager for Windows, Linux, and macOS.**  
+Built with **Rust**, **Slint (Fluent Design 2)**, and **Native OS APIs** — zero external runtimes, ~4 MB background RAM.
 
 [![Release](https://img.shields.io/github/v/release/NetForgeDev/NetShift?style=flat-square&color=3b82f6)](https://github.com/NetForgeDev/NetShift/releases)
 [![Downloads](https://img.shields.io/github/downloads/NetForgeDev/NetShift/total?style=flat-square&color=10b981)](https://github.com/NetForgeDev/NetShift/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%202004%2B%20%7C%2011%20(x64)-0078d4?style=flat-square)](#-installation)
+[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4?style=flat-square)](#-installation)
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024-orange?style=flat-square)](Cargo.toml)
 
 <br />
@@ -97,12 +97,16 @@ flowchart LR
 ### Option 1: Windows Installer (Recommended)
 Download **`NetShift-Setup.exe`** from the [Latest Release](https://github.com/NetForgeDev/NetShift/releases/latest) and run it.
 
-### Option 2: Portable Edition
+### Option 2: Windows Portable Edition
 Download **`NetShift-Portable.zip`**, extract it anywhere, and run `NetShift.exe`.  
 *(Presence of `.portable` or `netshift.json` alongside `NetShift.exe` keeps all settings strictly portable.)*
 
-### Option 3: Build from Source
-Requires **Windows 10 (Build 19041+) or Windows 11 (x64)** and **Rust 1.88+**:
+### Option 3: Linux & macOS
+- **Linux (`x86_64`):** Download `NetShift-Linux-x86_64.tar.gz`, extract, and run `./NetShift` (uses `NetworkManager` / `systemd-resolved` / `systemd`).
+- **macOS (`arm64` / `x86_64`):** Download `NetShift-macOS-arm64.tar.gz` or `NetShift-macOS-x86_64.tar.gz`, extract, and run `./NetShift` (uses `networksetup` / `launchd` and automatically binds the `lo0` loopback alias).
+
+### Option 4: Build from Source
+Requires **Rust 1.88+** on Windows 10/11, Linux (`libfontconfig1-dev libxkbcommon-dev`), or macOS:
 
 ```powershell
 git clone https://github.com/NetForgeDev/NetShift.git

@@ -1,12 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-#[cfg(windows)]
+use netshift::diagnostics::dns_bench::direct_lookup_sync;
+use netshift::domain::matcher::resolve_target_adapter;
+use netshift::domain::profile::DnsEndpoint;
+use netshift::platform::ipc_proto::{IpcRequest, IpcResponse};
+use netshift::platform::os::{apply, ipc, service, tray};
+use netshift::platform::{CurrentBackend, NetworkBackend};
+use netshift::storage::{BackgroundMode, default_config_path, load_store};
+
 fn run_tray_worker() {
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-
     let Some(_guard) = acquire_single_instance("Local\\NetShift_TrayWorker_v2", false) else {
         return;
     };
@@ -16,30 +23,22 @@ fn run_tray_worker() {
     let eng_thread = std::thread::spawn(move || {
         netshift::engine_host::run_headless_engine("tray_worker", s_eng, c_eng);
     });
-    netshift::platform::windows::tray::run_tray_ui_loop(stop);
+    tray::run_tray_ui_loop(stop);
     let _ = eng_thread.join();
 }
 
-#[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(exe) = std::env::current_exe() {
-        let old = exe.with_extension("exe.old");
-        if old.exists() {
-            let _ = std::fs::remove_file(old);
+        for ext in ["exe.old", "old"] {
+            let old = exe.with_extension(ext);
+            if old.exists() {
+                let _ = std::fs::remove_file(old);
+            }
         }
     }
 
-    use std::net::{IpAddr, Ipv4Addr};
-    use netshift::diagnostics::dns_bench::direct_lookup_sync;
-    use netshift::domain::matcher::resolve_target_adapter;
-    use netshift::domain::profile::DnsEndpoint;
-    use netshift::platform::NetworkBackend;
-    use netshift::platform::windows::WindowsBackend;
-    use netshift::platform::windows::ipc::{self, IpcRequest, IpcResponse};
-    use netshift::storage::{BackgroundMode, default_config_path, load_store};
-
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let backend = WindowsBackend;
+    let backend = CurrentBackend;
     match args.first().map(String::as_str) {
         None => {
             let Some(_guard) = acquire_single_instance("Local\\NetShift_SingleInstance_v2", true)
@@ -55,18 +54,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 && store.active_local_profile.is_some()
             {
                 run_tray_worker();
-            } else {
-                // Clean up any dangling 127.53.53.x DNS left after a sudden power loss
-                if !ipc::is_daemon_alive() {
-                    netshift::platform::windows::apply::restore_emergency_or_reset(&cfg_path, None);
-                }
+            } else if !ipc::is_daemon_alive() {
+                apply::restore_emergency_or_reset(&cfg_path, None);
             }
         }
         Some("--tray-worker") => {
             run_tray_worker();
         }
         Some("--service") => {
-            netshift::platform::windows::service::run_service_dispatcher()?;
+            service::run_service_dispatcher()?;
         }
         Some("status") => {
             let as_json = args.iter().any(|a| a == "--json");
@@ -188,7 +184,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("flush-dns") => {
             backend.flush_dns_cache()?;
-            println!("Windows DNS resolver cache flushed.");
+            println!("DNS resolver cache flushed.");
         }
         Some(other) => {
             return Err(format!(
@@ -239,13 +235,18 @@ fn acquire_single_instance(mutex_name: &str, focus_existing: bool) -> Option<Sin
     Some(SingleInstanceGuard(handle.0 as usize))
 }
 
+#[cfg(not(windows))]
+struct SingleInstanceGuard;
+
+#[cfg(not(windows))]
+fn acquire_single_instance(_mutex_name: &str, _focus_existing: bool) -> Option<SingleInstanceGuard> {
+    Some(SingleInstanceGuard)
+}
+
 fn main() -> ExitCode {
-    #[cfg(windows)]
     if let Err(err) = run() {
         eprintln!("Error: {err}");
         return ExitCode::FAILURE;
     }
-    #[cfg(not(windows))]
-    eprintln!("NetShift requires Windows.");
     ExitCode::SUCCESS
 }

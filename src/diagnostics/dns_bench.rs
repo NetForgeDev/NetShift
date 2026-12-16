@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
 
-use crate::dns_engine::codec::{build_query, extract_answer_strings, rcode};
+use crate::dns_engine::codec::{
+    build_query, extract_answer_strings, extract_txt_strings, rcode,
+};
 use crate::dns_engine::server::query_endpoint_async;
 use crate::domain::profile::{DnsEndpoint, NetworkProfile};
 
@@ -67,6 +69,154 @@ pub fn ping_icmp_v4(ip: Ipv4Addr) -> Option<u32> {
 #[cfg(not(windows))]
 pub fn ping_icmp_v4(_ip: Ipv4Addr) -> Option<u32> {
     None
+}
+
+#[cfg(windows)]
+fn ping_icmp_df(ip: Ipv4Addr, payload_size: usize) -> bool {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        ICMP_ECHO_REPLY, IP_OPTION_INFORMATION, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+    };
+    let Ok(handle) = (unsafe { IcmpCreateFile() }) else {
+        return false;
+    };
+    let payload = vec![0x4Eu8; payload_size];
+    let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + payload_size + 32];
+    let opt = IP_OPTION_INFORMATION {
+        Ttl: 64,
+        Flags: 0x02, // IP_FLAG_DF (Don't Fragment)
+        ..Default::default()
+    };
+    let dest = u32::from_ne_bytes(ip.octets());
+    let count = unsafe {
+        IcmpSendEcho(
+            handle,
+            dest,
+            payload.as_ptr().cast(),
+            payload.len() as u16,
+            Some(&opt),
+            reply.as_mut_ptr().cast(),
+            reply.len() as u32,
+            900,
+        )
+    };
+    let _ = unsafe { IcmpCloseHandle(handle) };
+    if count == 0 {
+        return false;
+    }
+    let echo = unsafe { &*reply.as_ptr().cast::<ICMP_ECHO_REPLY>() };
+    echo.Status == 0
+}
+
+#[cfg(not(windows))]
+fn ping_icmp_df(_ip: Ipv4Addr, _payload_size: usize) -> bool {
+    false
+}
+
+#[derive(Debug, Clone)]
+pub struct NetworkQualityReport {
+    pub gateway_summary: String,
+    pub internet_summary: String,
+    pub optimal_mtu: Option<u16>,
+    pub resolver_seen: String,
+}
+
+fn measure_ping_series(ip: Ipv4Addr, count: usize) -> (Option<u32>, Option<u32>, u32) {
+    let mut samples = Vec::with_capacity(count);
+    for _ in 0..count {
+        if let Some(ms) = ping_icmp_v4(ip) {
+            samples.push(ms);
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    let loss_pct = (((count - samples.len()) * 100) / count.max(1)) as u32;
+    if samples.is_empty() {
+        return (None, None, loss_pct);
+    }
+    let avg = (samples.iter().sum::<u32>()) / samples.len() as u32;
+    let jitter = if samples.len() >= 2 {
+        let diffs: u32 = samples
+            .windows(2)
+            .map(|w| w[0].abs_diff(w[1]))
+            .sum();
+        diffs / (samples.len() as u32 - 1)
+    } else {
+        0
+    };
+    (Some(avg), Some(jitter), loss_pct)
+}
+
+fn discover_path_mtu(target: Ipv4Addr) -> Option<u16> {
+    if !ping_icmp_df(target, 1252) {
+        return None;
+    }
+    if ping_icmp_df(target, 1472) {
+        return Some(1500);
+    }
+    let (mut lo, mut hi) = (1252usize, 1472usize);
+    while lo + 4 < hi {
+        let mid = (lo + hi) / 2;
+        if ping_icmp_df(target, mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    Some((lo + 28) as u16)
+}
+
+/// Runs a fast (~1.5s) diagnostic checking Router vs Internet Jitter/Loss, Path MTU, and visible DNS resolver.
+pub fn run_network_quality_test(
+    gateway: Option<Ipv4Addr>,
+    active_dns: Option<Ipv4Addr>,
+) -> NetworkQualityReport {
+    let gw_str = if let Some(gw) = gateway {
+        let (avg, jit, loss) = measure_ping_series(gw, 5);
+        match (avg, jit) {
+            (Some(a), Some(j)) => format!("{a}ms avg · {j}ms jitter · {loss}% loss"),
+            _ => format!("Unreachable ({loss}% loss)"),
+        }
+    } else {
+        "No IPv4 gateway".into()
+    };
+
+    let target = Ipv4Addr::new(1, 1, 1, 1);
+    let (i_avg, i_jit, i_loss) = measure_ping_series(target, 5);
+    let inet_str = match (i_avg, i_jit) {
+        (Some(a), Some(j)) => format!("{a}ms avg · {j}ms jitter · {i_loss}% loss"),
+        _ => format!("Timeout ({i_loss}% loss)"),
+    };
+
+    let optimal_mtu = discover_path_mtu(target);
+
+    // Pure-DNS resolver IP check via Google's public o-o.myaddr.l.google.com TXT diagnostic record
+    let dns_ip = active_dns.unwrap_or(Ipv4Addr::new(8, 8, 8, 8));
+    let resolver_seen = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()
+        .and_then(|rt| {
+            rt.block_on(async {
+                let q = build_query("o-o.myaddr.l.google.com", 16, 0x4E54);
+                let ep = DnsEndpoint::plain(IpAddr::V4(dns_ip));
+                let resp = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    query_endpoint_async(&ep, &q),
+                )
+                .await
+                .ok()?
+                .ok()?;
+                let txts = extract_txt_strings(&resp);
+                txts.into_iter().next()
+            })
+        })
+        .unwrap_or_else(|| "Unavailable".into());
+
+    NetworkQualityReport {
+        gateway_summary: gw_str,
+        internet_summary: inet_str,
+        optimal_mtu,
+        resolver_seen,
+    }
 }
 
 async fn probe_host_async(ip: IpAddr) -> Option<u32> {

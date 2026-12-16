@@ -14,6 +14,9 @@ export component BlocklistsView inherits VerticalLayout {
 
     in-out property <string> new-name;
     in-out property <string> new-url;
+    in-out property <int> new-action-idx: 0; // 0=Block, 1=Bypass, 2=Custom DNS, 3=Proxy
+    in-out property <string> new-action-target;
+    in-out property <string> new-action-secondary;
 
     callback add-preset(string);
     callback add-custom(string, string);
@@ -126,16 +129,22 @@ export component BlocklistsView inherits VerticalLayout {
             HorizontalLayout {
                 spacing: 8px;
                 NsInput {
-                    width: 145px;
+                    width: 130px;
                     text <=> root.new-name;
                     placeholder: "List Name";
+                }
+                ComboBox {
+                    width: 112px;
+                    height: Theme.h-ctrl;
+                    model: ["Block", "Bypass", "Custom DNS", "Proxy"];
+                    current-index <=> root.new-action-idx;
                 }
                 NsInput {
                     horizontal-stretch: 1;
                     preferred-width: 0px;
                     mono: true;
                     text <=> root.new-url;
-                    placeholder: "https://example.com/hosts.txt or local path";
+                    placeholder: "https://example.com/list.txt or local path";
                     accepted => { root.add-custom(root.new-name, root.new-url); }
                 }
                 NsButton {
@@ -148,6 +157,30 @@ export component BlocklistsView inherits VerticalLayout {
                 if root.editing-group-idx >= 0: NsButton {
                     label: "Cancel";
                     clicked => { root.cancel-group-edit(); }
+                }
+            }
+            if root.new-action-idx == 2: HorizontalLayout {
+                spacing: 8px;
+                NsInput {
+                    horizontal-stretch: 1;
+                    mono: true;
+                    text <=> root.new-action-target;
+                    placeholder: "Target DNS for matched domains (e.g. 1.1.1.1 or https://dns.google/dns-query)";
+                }
+            }
+            if root.new-action-idx == 3: HorizontalLayout {
+                spacing: 8px;
+                NsInput {
+                    horizontal-stretch: 1;
+                    mono: true;
+                    text <=> root.new-action-target;
+                    placeholder: "Proxy URL (e.g. socks5://127.0.0.1:2080)";
+                }
+                NsInput {
+                    horizontal-stretch: 1;
+                    mono: true;
+                    text <=> root.new-action-secondary;
+                    placeholder: "Upstream DNS (e.g. https://1.1.1.1/dns-query)";
                 }
             }
         }
@@ -195,6 +228,12 @@ export component BlocklistsView inherits VerticalLayout {
                                 font-size: 13.5px;
                                 font-weight: 600;
                                 vertical-alignment: center;
+                            }
+                            NsBadge {
+                                label: g.action-tag;
+                                badge-color: g.action-tag == "BLOCK" ? Theme.danger
+                                    : g.action-tag == "BYPASS" ? Theme.warning
+                                    : Theme.accent;
                             }
                             NsBadge {
                                 label: g.rule-count + " domains";

@@ -17,6 +17,19 @@ use netshift::domain::profile::{
 use netshift::storage::{BackgroundMode, ProfileStore, ThemePreset, migrate_legacy_json};
 
 #[test]
+fn ecs_injection_and_adaptive_strategy_work() {
+    use netshift::dns_engine::codec::{build_query, inject_edns_client_subnet, parse_ecs_v4};
+
+    let ecs = parse_ecs_v4("185.10.20.55/24").unwrap();
+    assert_eq!(ecs, (Ipv4Addr::new(185, 10, 20, 0), 24));
+    let q = build_query("example.com", 1, 0x1234);
+    let with_ecs = inject_edns_client_subnet(&q, ecs);
+    assert!(with_ecs.len() > q.len());
+    assert_eq!(u16::from_be_bytes([with_ecs[10], with_ecs[11]]), 1);
+    assert_eq!(UpstreamStrategy::Adaptive.label(), "Adaptive (Live EWMA)");
+}
+
+#[test]
 fn cidr_and_mac_helpers_work() {
     assert_eq!(mask_to_cidr(Ipv4Addr::new(255, 255, 255, 0)), Some(24));
     assert_eq!(mask_to_cidr(Ipv4Addr::new(255, 0, 255, 0)), None);

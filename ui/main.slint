@@ -110,6 +110,9 @@ export component AppWindow inherits Window {
     in-out property <bool> host-show-group-add: false;
     in-out property <string> host-new-group-name: "";
     in-out property <string> host-new-group-url: "";
+    in-out property <int> host-new-group-action-idx: 0;
+    in-out property <string> host-new-group-action-target: "";
+    in-out property <string> host-new-group-action-secondary: "";
     in-out property <bool> host-bulk-open: false;
     in-out property <string> host-bulk-text: "";
 
@@ -118,6 +121,11 @@ export component AppWindow inherits Window {
     in property <string> lookup-result-text: "";
     in property <string> lookup-meta-text: "";
     in property <bool> lookup-busy: false;
+    in property <bool> diag-busy: false;
+    in property <string> diag-gw-text: "";
+    in property <string> diag-inet-text: "";
+    in property <string> diag-mtu-text: "";
+    in property <string> diag-resolver-text: "";
     in property <bool> log-enabled: false;
     in property <bool> log-paused: false;
     in-out property <int> max-log-idx: 1;
@@ -135,6 +143,9 @@ export component AppWindow inherits Window {
     in-out property <string> app-proxy: "";
     in-out property <bool> allow-lan-dns: false;
     in property <string> lan-dns-status: "";
+    in-out property <bool> serve-stale-cache: true;
+    in-out property <bool> skip-https-svcb: false;
+    in-out property <string> ecs-subnet: "";
     in property <string> service-status-label: "Not Installed";
     in property <bool> service-installed: false;
     in property <bool> service-running: false;
@@ -219,6 +230,7 @@ export component AppWindow inherits Window {
     callback cancel-rule-group-edit();
 
     callback run-lookup(string, int);
+    callback run-quality-diag();
     callback toggle-log-enabled(bool);
     callback toggle-log-pause();
     callback clear-logs();
@@ -234,6 +246,9 @@ export component AppWindow inherits Window {
     callback ui-scale-changed(float);
     callback app-proxy-saved(string);
     callback toggle-lan-dns(bool);
+    callback toggle-serve-stale(bool);
+    callback toggle-skip-https(bool);
+    callback ecs-subnet-saved(string);
     callback toggle-autostart(bool);
     callback toggle-fastest-ip(bool);
     callback toggle-auto-updates(bool);
@@ -576,6 +591,9 @@ export component AppWindow inherits Window {
                         editing-group-idx: root.group-editing-idx;
                         new-name <=> root.host-new-group-name;
                         new-url <=> root.host-new-group-url;
+                        new-action-idx <=> root.host-new-group-action-idx;
+                        new-action-target <=> root.host-new-group-action-target;
+                        new-action-secondary <=> root.host-new-group-action-secondary;
                         add-preset(id) => { root.add-blocklist-preset(id); }
                         add-custom(n, u) => { root.add-rule-group(n, u); }
                         toggle-group(i, v) => { root.toggle-rule-group(i, v); }
@@ -595,6 +613,11 @@ export component AppWindow inherits Window {
                         lookup-result-text: root.lookup-result-text;
                         lookup-meta-text: root.lookup-meta-text;
                         lookup-busy: root.lookup-busy;
+                        diag-busy: root.diag-busy;
+                        diag-gw-text: root.diag-gw-text;
+                        diag-inet-text: root.diag-inet-text;
+                        diag-mtu-text: root.diag-mtu-text;
+                        diag-resolver-text: root.diag-resolver-text;
                         log-enabled: root.log-enabled;
                         log-paused: root.log-paused;
                         max-log-idx <=> root.max-log-idx;
@@ -602,6 +625,7 @@ export component AppWindow inherits Window {
                         log-filter <=> root.log-filter;
                         logs: root.live-logs;
                         run-lookup(d, q) => { root.run-lookup(d, q); }
+                        run-quality-diag => { root.run-quality-diag(); }
                         toggle-log-enabled(v) => { root.toggle-log-enabled(v); }
                         toggle-log-pause => { root.toggle-log-pause(); }
                         clear-logs => { root.clear-logs(); }
@@ -624,6 +648,9 @@ export component AppWindow inherits Window {
                         app-proxy <=> root.app-proxy;
                         allow-lan-dns <=> root.allow-lan-dns;
                         lan-dns-status: root.lan-dns-status;
+                        serve-stale-cache <=> root.serve-stale-cache;
+                        skip-https-svcb <=> root.skip-https-svcb;
+                        ecs-subnet <=> root.ecs-subnet;
                         service-status-label: root.service-status-label;
                         service-installed: root.service-installed;
                         service-running: root.service-running;
@@ -639,6 +666,9 @@ export component AppWindow inherits Window {
                         ui-scale-changed(s) => { root.ui-scale-changed(s); }
                         app-proxy-saved(p) => { root.app-proxy-saved(p); }
                         toggle-lan-dns(v) => { root.toggle-lan-dns(v); }
+                        toggle-serve-stale(v) => { root.toggle-serve-stale(v); }
+                        toggle-skip-https(v) => { root.toggle-skip-https(v); }
+                        ecs-subnet-saved(s) => { root.ecs-subnet-saved(s); }
                         toggle-autostart(v) => { root.toggle-autostart(v); }
                         toggle-fastest-ip(v) => { root.toggle-fastest-ip(v); }
                         toggle-auto-updates(v) => { root.toggle-auto-updates(v); }

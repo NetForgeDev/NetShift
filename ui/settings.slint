@@ -13,6 +13,9 @@ export component SettingsView inherits VerticalLayout {
     in-out property <string> app-proxy;
     in-out property <bool> allow-lan-dns;
     in property <string> lan-dns-status;
+    in-out property <bool> serve-stale-cache: true;
+    in-out property <bool> skip-https-svcb: false;
+    in-out property <string> ecs-subnet: "";
 
     in property <string> service-status-label;
     in property <bool> service-installed;
@@ -31,6 +34,9 @@ export component SettingsView inherits VerticalLayout {
     callback ui-scale-changed(float);
     callback app-proxy-saved(string);
     callback toggle-lan-dns(bool);
+    callback toggle-serve-stale(bool);
+    callback toggle-skip-https(bool);
+    callback ecs-subnet-saved(string);
     callback toggle-autostart(bool);
     callback toggle-fastest-ip(bool);
     callback toggle-auto-updates(bool);
@@ -175,10 +181,32 @@ export component SettingsView inherits VerticalLayout {
                             clicked => { root.open-service-log(); }
                         }
                     }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "EDNS Subnet:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
+                        NsInput {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            mono: true;
+                            text <=> root.ecs-subnet;
+                            placeholder: "Optional IPv4/CIDR (e.g. 185.10.20.0/24) for closer CDN IPs";
+                        }
+                        NsButton { label: "Save ECS"; compact: true; clicked => { root.ecs-subnet-saved(root.ecs-subnet); } }
+                    }
                     CheckBox {
-                        text: "Optimize Multi-IP Responses (Reorder fastest reachable IP first)";
+                        text: "Serve-Stale + Background Prefetch Cache (RFC 8767 — instant repeat loads)";
+                        checked <=> root.serve-stale-cache;
+                        toggled => { root.toggle-serve-stale(self.checked); }
+                    }
+                    CheckBox {
+                        text: "Optimize Multi-IP Responses (Zero-latency background TCP probe per /24)";
                         checked <=> root.optimize-fastest-ip;
                         toggled => { root.toggle-fastest-ip(self.checked); }
+                    }
+                    CheckBox {
+                        text: "Fast-Skip HTTPS/SVCB (QTYPE 65) Queries (cuts ~35% redundant proxy/DoH traffic)";
+                        checked <=> root.skip-https-svcb;
+                        toggled => { root.toggle-skip-https(self.checked); }
                     }
                     VerticalLayout {
                         spacing: 5px;

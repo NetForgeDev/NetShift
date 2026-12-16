@@ -1,5 +1,28 @@
+pub mod ipc_proto;
+
+#[cfg(unix)]
+pub mod unix_ipc;
+
 #[cfg(windows)]
 pub mod windows;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+#[cfg(windows)]
+pub use windows as os;
+#[cfg(target_os = "linux")]
+pub use linux as os;
+#[cfg(target_os = "macos")]
+pub use macos as os;
+
+#[cfg(windows)]
+pub use windows::WindowsBackend as CurrentBackend;
+#[cfg(target_os = "linux")]
+pub use linux::LinuxBackend as CurrentBackend;
+#[cfg(target_os = "macos")]
+pub use macos::MacOsBackend as CurrentBackend;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -8,13 +31,19 @@ use thiserror::Error;
 use crate::domain::matcher::AdapterState;
 use crate::domain::profile::{DnsPair, NetworkProfile};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServiceStatusInfo {
+    pub installed: bool,
+    pub running: bool,
+}
+
 #[derive(Debug, Error)]
 pub enum PlatformError {
-    #[error("Administrator privileges are required for this operation")]
+    #[error("Administrator / root privileges are required for this operation")]
     ElevationRequired,
     #[error("Network adapter not found: {0}")]
     AdapterNotFound(String),
-    #[error("Windows API '{context}' failed with error code {code}")]
+    #[error("OS API '{context}' failed with error code {code}")]
     Win32 { context: &'static str, code: u32 },
     #[error("Command '{command}' failed: {details}")]
     CommandFailed { command: String, details: String },

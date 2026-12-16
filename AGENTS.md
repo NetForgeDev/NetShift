@@ -1,6 +1,6 @@
 # NetShift — Agent Instructions
 
-Native, ultra-lightweight Windows network profile, encrypted DNS, Split-DNS, and routing manager written in Rust (`edition = "2024"`, MSRV `1.88`).
+Native, ultra-lightweight cross-platform (Windows, Linux, macOS) network profile, encrypted DNS, Split-DNS, and routing manager written in Rust (`edition = "2024"`, MSRV `1.88`).
 
 ## Build, Lint & Test Commands
 - Run all unit/integration tests: `cargo test`
@@ -14,10 +14,13 @@ Native, ultra-lightweight Windows network profile, encrypted DNS, Split-DNS, and
 - `src/storage.rs`: Windows-safe atomic JSON persistence (`MoveFileExW` replacement) at `%ProgramData%\NetShift\config.json` (or portable `netshift.json` via `.portable` marker), separate `blocklists/<id>.txt` compiled into `CompactBlocklist` (`Box<[u128]>`, ~5.4 MB per 355k domains), `stats.json` (`PersistedStats` for cumulative counters & profile usage), backward-compatible `migrate_legacy_json`, and `EmergencySnapshot` recovery persistence.
 - `src/dns_engine/`: Pure-async Tokio DNS server (`127.53.53.x:53` & `[::1]:53`) with zero `spawn_blocking` on hot paths:
   - `codec.rs`: Packet builder/parser, `TC` truncation detection, clean `reorder_a_records_in_place` (swaps best IP to index 0 without duplicating records), `Block` responder, IPv4/IPv6 CIDR poison filter.
-  - `cache.rs`: Bounded LRU TTL cache + `Singleflight` request coalescing (keyed with `skip_proxy` to prevent loop-guard deadlocks).
+  - `cache.rs`: Bounded LRU TTL cache with RFC 8767 Serve-Stale & background Prefetch + `Singleflight` request coalescing (keyed with `skip_proxy` to prevent loop-guard deadlocks).
   - `upstream.rs` & `proxy.rs`: Pure-async pooled DoH (HTTP/1.1 Keep-Alive over `tokio-rustls`), pooled DoT, persistent-connection DoQ (IPv4 & IPv6), async SOCKS5/HTTP CONNECT tunnel pool, and UDP with automatic TCP fallback.
-  - `server.rs`: Supports `Failover` (circuit breaker), `Parallel` (races top 2 healthy endpoints), `LoadBalance` (round-robin), `O(1)` `HashSet` blocklist matching (overridden by custom `Bypass`/Hosts rules), `on_network_change()` (flushes stale TLS/QUIC/SOCKS5 pools + circuit breakers on reconnect/sleep/adapter switch), and safe `Drop` (never drops a Tokio runtime inside an async context).
+  - `server.rs`: Supports `Failover` (circuit breaker), `Parallel` (races top 2 healthy endpoints), `LoadBalance` (round-robin), `Adaptive` (live EWMA latency ranking), `CompactBlocklist` (`Box<[u128]>`) Adblock & Split-DNS routing lists (`Block`/`Bypass`/`ForwardDns`/`ForwardProxy`), zero-latency background `/24` Multi-IP optimizer, optional RFC 7871 ECS injection & `HTTPS/SVCB` fast-skip, `on_network_change()` pool/health reset, and safe `Drop`.
 - `src/platform/windows/`: Win32 APIs (`iphlpapi`, `GetIpNetTable` ARP gateway MAC, `IpReleaseAddress`/`IpRenewAddress`, `NotifyIpInterfaceChange`, `RegNotifyChangeKeyValue`, `DnsFlushResolverCache`, `IcmpSendEcho`, WLAN, IPv4+IPv6 `pid_probe.rs`, `ipc.rs` Named Pipe `\\.\pipe\NetShift.Engine.v2` with `HandoffStop` & `ResetStats`, `tray.rs` with `with_menu_on_left_click(false)`, `WM_ENDSESSION` handling, and `wake_and_quit_tray()`, `extras.rs` with `apply_window_icon`, `center_window`, and `is_window_minimized`, `service.rs` `NetShiftDns`). Isolate every `unsafe` block inside small, safe wrappers.
+- `src/platform/ipc_proto.rs` & `src/platform/unix_ipc.rs`: Shared `IpcRequest`/`IpcResponse` protocol across Windows Named Pipes and Unix Domain Sockets (`/tmp/netshift-engine.sock`).
+- `src/platform/linux/`: Native Linux backend (`ip -j`, `/sys/class/net`, `nmcli`, `resolvectl`, `systemd` unit `netshift-dns.service`, `pkexec`, `zenity`, `.desktop` autostart).
+- `src/platform/macos/`: Native macOS backend (`networksetup`, `ifconfig lo0 alias` for `127.53.53.x`, `route`, `arp`, `dscacheutil`/`mDNSResponder`, `launchd` daemon, `osascript` elevation & Finder dialogs).
 - `src/engine_host.rs`: Shared headless daemon host used by both `--service` and `--tray-worker` (~4–6 MB RAM). Runs DNS server, 1-worker multi-thread IPC runtime (`spawn_blocking` for state mutations), background `NetworkMonitor` Auto-Switch & adapter migration cleanup, auto-exits `--tray-worker` cleanly whenever switching back to Plain/Native DoH or DHCP, and restores `EmergencySnapshot` on shutdown.
 - `src/diagnostics/dns_bench.rs`: Concurrent protocol-aware async benchmarker (tests real DoH/DoT/DoQ/Proxy/UDP/ICMP RTT) and direct DNS lookup helper.
 - `src/updater.rs`: GitHub Releases (`NetForgeDev/NetShift`) semver checker + **SHA-256 verification** against `SHA256SUMS.txt` + edition-aware install (`NetShift-Setup.exe /S` for installed, `tar.exe` extraction from `NetShift-Portable.zip` + atomic swap for portable).

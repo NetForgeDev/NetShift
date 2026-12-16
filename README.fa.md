@@ -6,13 +6,13 @@
 
 [English](README.md) | **فارسی**
 
-**مدیریت سریع، فوق‌العاده سبک و بومی پروفایل‌های شبکه، DNS رمزنگاری‌شده، Split-DNS و اولویت اینترنت در ویندوز.**  
-ساخته‌شده با **Rust**، **Slint (سبک Fluent Design 2)** و **Win32 API بومی** — بدون هیچ پیش‌نیاز خارجی و با مصرف ~۴ مگابایت رم در پس‌زمینه.
+**مدیریت سریع، فوق‌العاده سبک و بومی پروفایل‌های شبکه، DNS رمزنگاری‌شده، Split-DNS و اولویت اینترنت در ویندوز، لینوکس و مک.**  
+ساخته‌شده با **Rust**، **Slint (سبک Fluent Design 2)** و **APIهای بومی سیستم‌عامل** — بدون هیچ پیش‌نیاز خارجی و با مصرف ~۴ مگابایت رم در پس‌زمینه.
 
 [![Release](https://img.shields.io/github/v/release/NetForgeDev/NetShift?style=flat-square&color=3b82f6)](https://github.com/NetForgeDev/NetShift/releases)
 [![Downloads](https://img.shields.io/github/downloads/NetForgeDev/NetShift/total?style=flat-square&color=10b981)](https://github.com/NetForgeDev/NetShift/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%202004%2B%20%7C%2011%20(x64)-0078d4?style=flat-square)](#-نصب-و-اجرا)
+[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4?style=flat-square)](#-نصب-و-اجرا)
 
 <br />
 
@@ -54,9 +54,9 @@
 
 ## 📦 نصب و اجرا
 
-- **نسخه نصبی (پیشنهادی):** فایل `NetShift-Setup.exe` را از [بخش Releases](https://github.com/NetForgeDev/NetShift/releases/latest) دانلود و نصب کنید.
-- **نسخه پرتابل:** فایل `NetShift-Portable.zip` را استخراج و `NetShift.exe` را اجرا کنید.
-- **پیش‌نیاز سیستم:** ویندوز ۱۰ (بیلد 19041 به بالا، ۶۴ بیتی) یا ویندوز ۱۱ — بدون نیاز به هیچ نرم‌افزار جانبی.
+- **ویندوز (نصبی / پرتابل):** فایل `NetShift-Setup.exe` یا `NetShift-Portable.zip` را از [بخش Releases](https://github.com/NetForgeDev/NetShift/releases/latest) دریافت کنید (ویندوز ۱۰ بیلد 19041+ / ویندوز ۱۱، بدون پیش‌نیاز).
+- **لینوکس (`x86_64`):** فایل `NetShift-Linux-x86_64.tar.gz` را استخراج و اجرا کنید (سازگار با `NetworkManager`، `systemd-resolved` و `systemd`).
+- **مک (`Apple Silicon / Intel`):** فایل `NetShift-macOS-arm64.tar.gz` یا `NetShift-macOS-x86_64.tar.gz` را استخراج و اجرا کنید.
 
 <div dir="ltr">
 

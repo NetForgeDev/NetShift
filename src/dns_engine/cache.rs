@@ -5,12 +5,22 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 const MAX_CACHE_ENTRIES: usize = 2048;
+const STALE_GRACE_SECS: u64 = 600;
 
 #[derive(Clone)]
 struct CacheEntry {
     expires_at: Instant,
+    prefetch_at: Instant,
+    stale_until: Instant,
     last_used: Instant,
     packet: Vec<u8>,
+}
+
+pub enum CacheLookup {
+    Fresh(Vec<u8>),
+    /// Serve immediately (~0.1ms) while refreshing silently in background (RFC 8767 Serve-Stale / Prefetch)
+    ServeAndRefresh(Vec<u8>),
+    Miss,
 }
 
 #[derive(Default)]
@@ -19,16 +29,30 @@ pub struct DnsCache {
 }
 
 impl DnsCache {
-    pub fn get(&self, key: &(String, u16, u16)) -> Option<Vec<u8>> {
+    pub fn get_with_stale(&self, key: &(String, u16, u16), allow_stale: bool) -> CacheLookup {
         let now = Instant::now();
-        let mut guard = self.map.lock().ok()?;
-        let entry = guard.get_mut(key)?;
-        if entry.expires_at <= now {
-            guard.remove(key);
-            return None;
+        let Ok(mut guard) = self.map.lock() else {
+            return CacheLookup::Miss;
+        };
+        let Some(entry) = guard.get_mut(key) else {
+            return CacheLookup::Miss;
+        };
+        if entry.expires_at > now {
+            entry.last_used = now;
+            if allow_stale && now >= entry.prefetch_at {
+                // Push prefetch_at forward briefly so only one background refresh triggers
+                entry.prefetch_at = now + Duration::from_secs(10);
+                return CacheLookup::ServeAndRefresh(entry.packet.clone());
+            }
+            return CacheLookup::Fresh(entry.packet.clone());
         }
-        entry.last_used = now;
-        Some(entry.packet.clone())
+        if allow_stale && entry.stale_until > now {
+            entry.last_used = now;
+            entry.stale_until = now + Duration::from_secs(STALE_GRACE_SECS);
+            return CacheLookup::ServeAndRefresh(entry.packet.clone());
+        }
+        guard.remove(key);
+        CacheLookup::Miss
     }
 
     pub fn insert(&self, key: (String, u16, u16), ttl_secs: u64, packet: Vec<u8>) {
@@ -37,7 +61,7 @@ impl DnsCache {
             return;
         };
         if guard.len() >= MAX_CACHE_ENTRIES {
-            guard.retain(|_, v| v.expires_at > now);
+            guard.retain(|_, v| v.stale_until > now);
             if guard.len() >= MAX_CACHE_ENTRIES {
                 let mut by_age: Vec<_> = guard
                     .iter()
@@ -50,14 +74,26 @@ impl DnsCache {
                 }
             }
         }
+        let ttl = Duration::from_secs(ttl_secs);
+        let prefetch_after = Duration::from_secs(((ttl_secs * 85) / 100).max(10));
         guard.insert(
             key,
             CacheEntry {
-                expires_at: now + Duration::from_secs(ttl_secs),
+                expires_at: now + ttl,
+                prefetch_at: now + prefetch_after,
+                stale_until: now + ttl + Duration::from_secs(STALE_GRACE_SECS),
                 last_used: now,
                 packet,
             },
         );
+    }
+
+    pub fn update_packet_in_place(&self, key: &(String, u16, u16), packet: Vec<u8>) {
+        if let Ok(mut guard) = self.map.lock()
+            && let Some(entry) = guard.get_mut(key)
+        {
+            entry.packet = packet;
+        }
     }
 
     pub fn clear(&self) {

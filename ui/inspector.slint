@@ -9,6 +9,11 @@ export component InspectorView inherits VerticalLayout {
     in property <string> lookup-result-text;
     in property <string> lookup-meta-text;
     in property <bool> lookup-busy;
+    in property <bool> diag-busy: false;
+    in property <string> diag-gw-text: "";
+    in property <string> diag-inet-text: "";
+    in property <string> diag-mtu-text: "";
+    in property <string> diag-resolver-text: "";
 
     in property <bool> log-enabled;
     in property <bool> log-paused;
@@ -18,6 +23,7 @@ export component InspectorView inherits VerticalLayout {
     in property <[LogEntryItem]> logs;
 
     callback run-lookup(string, int);
+    callback run-quality-diag();
     callback toggle-log-enabled(bool);
     callback toggle-log-pause();
     callback clear-logs();
@@ -90,6 +96,21 @@ export component InspectorView inherits VerticalLayout {
                     enabled: !root.lookup-busy;
                     clicked => { root.run-lookup(root.lookup-domain, root.lookup-qtype-idx); }
                 }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                NsButton {
+                    icon-name: "speed";
+                    label: root.diag-busy ? "Testing Line..." : "Line Quality, MTU & DNS Check";
+                    compact: true;
+                    enabled: !root.diag-busy;
+                    clicked => { root.run-quality-diag(); }
+                }
+                if root.diag-gw-text != "": VerticalLayout { alignment: center; NsBadge { label: "Router: " + root.diag-gw-text; badge-color: Theme.text-muted; } }
+                if root.diag-inet-text != "": VerticalLayout { alignment: center; NsBadge { label: "Net: " + root.diag-inet-text; badge-color: Theme.accent; } }
+                if root.diag-mtu-text != "": VerticalLayout { alignment: center; NsBadge { label: "MTU: " + root.diag-mtu-text; badge-color: Theme.success; } }
+                if root.diag-resolver-text != "": VerticalLayout { alignment: center; NsBadge { label: "DNS IP: " + root.diag-resolver-text; badge-color: Theme.warning; } }
             }
             if root.lookup-result-text != "": HorizontalLayout {
                 spacing: 8px;

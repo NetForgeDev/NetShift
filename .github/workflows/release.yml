@@ -23,15 +23,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Lint & Test
+      - name: Lint & Test (Windows)
         run: |
           cargo clippy --all-targets -- -D warnings
           cargo test
 
-      - name: Build Release Binary
+      - name: Build Windows Release Binary
         run: cargo build --release
 
-      - name: Package Portable ZIP, NSIS Installer & Checksums
+      - name: Package Windows Installer & Portable ZIP
         shell: pwsh
         run: |
           if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
@@ -54,31 +54,127 @@ jobs:
           New-Item -ItemType File -Force -Path "portable_pkg\.portable" | Out-Null
           Compress-Archive -Path "portable_pkg\*" -DestinationPath "NetShift-Portable.zip" -Force
 
-          $msg = if ($isTag) {
-            (git for-each-ref --format="%(contents)" "refs/tags/$($env:GITHUB_REF_NAME)" | Out-String).Trim()
-          } else { "" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            NetShift-Setup.exe
+            NetShift-Portable.zip
 
-          $files = @("NetShift-Setup.exe", "NetShift-Portable.zip")
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux Display/Font Headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev \
+            libwayland-dev
+
+      - name: Lint & Test (Linux)
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build & Package Linux x86_64
+        run: |
+          cargo build --release
+          mkdir -p linux_pkg
+          cp target/release/NetShift linux_pkg/NetShift
+          chmod +x linux_pkg/NetShift
+          cp LICENSE README.md linux_pkg/
+          tar -czf NetShift-Linux-x86_64.tar.gz -C linux_pkg .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: NetShift-Linux-x86_64.tar.gz
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lint & Test (macOS)
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build & Package macOS (Apple Silicon & Intel)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          mkdir -p mac_arm64
+          cp target/aarch64-apple-darwin/release/NetShift mac_arm64/NetShift
+          chmod +x mac_arm64/NetShift
+          cp LICENSE README.md mac_arm64/
+          tar -czf NetShift-macOS-arm64.tar.gz -C mac_arm64 .
+
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p mac_x64
+          cp target/x86_64-apple-darwin/release/NetShift mac_x64/NetShift
+          chmod +x mac_x64/NetShift
+          cp LICENSE README.md mac_x64/
+          tar -czf NetShift-macOS-x86_64.tar.gz -C mac_x64 .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dist
+          path: |
+            NetShift-macOS-arm64.tar.gz
+            NetShift-macOS-x86_64.tar.gz
+
+  publish-release:
+    needs: [build-windows, build-linux, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS & Release Notes
+        shell: pwsh
+        run: |
+          $msg = (git for-each-ref --format="%(contents)" "refs/tags/$($env:GITHUB_REF_NAME)" | Out-String).Trim()
+          $files = Get-ChildItem release_assets -File | Sort-Object Name
           $sums = foreach ($f in $files) {
-            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
-            "$h  $([System.IO.Path]::GetFileName($f))"
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($f.Name)"
           }
-          $sums | Out-File -Encoding ascii "SHA256SUMS.txt"
+          $sums | Out-File -Encoding ascii "release_assets\SHA256SUMS.txt"
 
           $body = if ($msg) { "$msg`n`n" } else { "" }
           $body += "### Downloads`n"
-          $body += "- **\`NetShift-Setup.exe\`** — Windows Installer (installs/upgrades cleanly, stops running service/tray automatically)`n"
-          $body += "- **\`NetShift-Portable.zip\`** — Portable Edition (extract & run anywhere, self-contained config)`n`n"
+          $body += "- **Windows Installer:** ``NetShift-Setup.exe```n"
+          $body += "- **Windows Portable:** ``NetShift-Portable.zip```n"
+          $body += "- **Linux (x86_64):** ``NetShift-Linux-x86_64.tar.gz```n"
+          $body += "- **macOS (Apple Silicon / Intel):** ``NetShift-macOS-arm64.tar.gz`` / ``NetShift-macOS-x86_64.tar.gz```n`n"
           $body += "### Checksums (SHA-256)`n``````text`n$($sums -join "`n")`n``````"
           $body | Out-File -Encoding utf8 "release_notes.md"
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v2
         with:
           body_path: release_notes.md
           generate_release_notes: true
-          files: |
-            NetShift-Setup.exe
-            NetShift-Portable.zip
-            SHA256SUMS.txt
+          files: release_assets/*

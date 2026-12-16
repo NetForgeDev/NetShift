@@ -11,15 +11,10 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
+pub use crate::platform::ServiceStatusInfo;
 use crate::platform::PlatformError;
 
 pub const SERVICE_NAME: &str = "NetShiftDns";
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ServiceStatusInfo {
-    pub installed: bool,
-    pub running: bool,
-}
 
 fn svc_err(e: windows_service::Error) -> PlatformError {
     PlatformError::CommandFailed {

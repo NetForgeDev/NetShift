@@ -228,6 +228,98 @@ pub fn extract_answer_strings(pkt: &[u8]) -> Vec<String> {
     }
 }
 
+/// Extracts UTF-8 TXT answer strings (used by DNS resolver / leak diagnostics).
+pub fn extract_txt_strings(pkt: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(q) = parse_question(pkt) else {
+        return out;
+    };
+    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]);
+    let mut pos = q.end_offset;
+    for _ in 0..ancount {
+        let Some((_, next_pos)) = read_name(pkt, pos) else {
+            break;
+        };
+        if next_pos + 10 > pkt.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([pkt[next_pos], pkt[next_pos + 1]]);
+        let rdlen = u16::from_be_bytes([pkt[next_pos + 8], pkt[next_pos + 9]]) as usize;
+        let rdata_start = next_pos + 10;
+        if rdata_start + rdlen > pkt.len() {
+            break;
+        }
+        if rtype == 16 && rdlen >= 2 {
+            let mut cur = rdata_start;
+            let end = rdata_start + rdlen;
+            let mut combined = String::new();
+            while cur < end {
+                let slen = pkt[cur] as usize;
+                cur += 1;
+                if cur + slen > end {
+                    break;
+                }
+                combined.push_str(&String::from_utf8_lossy(&pkt[cur..cur + slen]));
+                cur += slen;
+            }
+            if !combined.is_empty() {
+                out.push(combined);
+            }
+        }
+        pos = rdata_start + rdlen;
+    }
+    out
+}
+
+/// Parses an IPv4 address or CIDR (e.g. "185.10.20.0/24" or "185.10.20.1") for RFC 7871 ECS.
+pub fn parse_ecs_v4(raw: &str) -> Option<(Ipv4Addr, u8)> {
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let (ip_str, pfx) = match clean.split_once('/') {
+        Some((i, p)) => (i.trim(), p.trim().parse::<u8>().ok()?.min(24)),
+        None => (clean, 24),
+    };
+    let ip: Ipv4Addr = ip_str.parse().ok()?;
+    let mask = if pfx == 0 { 0 } else { u32::MAX << (32 - pfx) };
+    Some((Ipv4Addr::from(u32::from(ip) & mask), pfx))
+}
+
+/// Appends an RFC 7871 EDNS0 Client Subnet (ECS) OPT pseudo-RR to a standard DNS query
+/// (only when ARCOUNT == 0 so existing OPT records are never duplicated).
+pub fn inject_edns_client_subnet(query: &[u8], ecs: (Ipv4Addr, u8)) -> Vec<u8> {
+    if query.len() < 12 {
+        return query.to_vec();
+    }
+    let arcount = u16::from_be_bytes([query[10], query[11]]);
+    if arcount != 0 {
+        return query.to_vec();
+    }
+    let (ip, pfx) = ecs;
+    let addr_bytes = (pfx as usize).div_ceil(8);
+    let opt_data_len = (4 + addr_bytes) as u16;
+    let rdlen = 4 + opt_data_len;
+
+    let mut out = Vec::with_capacity(query.len() + 11 + rdlen as usize);
+    out.extend_from_slice(query);
+    out[10..12].copy_from_slice(&1u16.to_be_bytes());
+    // Root name (0), Type OPT (41), UDP payload size (1232), ExtRCODE/Flags (0), RDLENGTH
+    out.push(0x00);
+    out.extend_from_slice(&41u16.to_be_bytes());
+    out.extend_from_slice(&1232u16.to_be_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&rdlen.to_be_bytes());
+    // Option code 8 (ECS), Option length, Family 1 (IPv4), Source Prefix, Scope Prefix (0), Address
+    out.extend_from_slice(&8u16.to_be_bytes());
+    out.extend_from_slice(&opt_data_len.to_be_bytes());
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.push(pfx);
+    out.push(0);
+    out.extend_from_slice(&ip.octets()[..addr_bytes]);
+    out
+}
+
 pub fn format_answer_summary(pkt: &[u8]) -> String {
     let ips = extract_answer_ips(pkt);
     if let Some(first) = ips.first() {
