@@ -54,7 +54,7 @@
 
 ## 📦 نصب و اجرا
 
-- **ویندوز (نصبی / پرتابل):** فایل `NetShift-Setup.exe` یا `NetShift-Portable.zip` را از [بخش Releases](https://github.com/NetForgeDev/NetShift/releases/latest) دریافت کنید (ویندوز ۱۰ بیلد 19041+ / ویندوز ۱۱، بدون پیش‌نیاز).
+- **ویندوز (نصبی / پرتابل):** فایل `NetShift-Windows-Setup.exe` یا `NetShift-Windows-Portable.zip` را از [بخش Releases](https://github.com/NetForgeDev/NetShift/releases/latest) دریافت کنید (ویندوز ۱۰ بیلد 19041+ / ویندوز ۱۱، بدون پیش‌نیاز).
 - **لینوکس (`x86_64`):** فایل `NetShift-Linux-x86_64.tar.gz` را استخراج و اجرا کنید (سازگار با `NetworkManager`، `systemd-resolved` و `systemd`).
 - **مک (`Apple Silicon / Intel`):** فایل `NetShift-macOS-arm64.tar.gz` یا `NetShift-macOS-x86_64.tar.gz` را استخراج و اجرا کنید.
 

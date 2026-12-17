@@ -22,11 +22,13 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 use windows::core::PWSTR;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetSystemMetrics, GetWindowThreadProcessId, ICON_BIG, ICON_SMALL,
-    IMAGE_ICON, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, LoadImageW, SM_CXSCREEN, SM_CYSCREEN,
-    SW_SHOWNORMAL, SendMessageW, WM_SETICON,
+    EnumWindows, FindWindowW, GCLP_HICON, GCLP_HICONSM, GetForegroundWindow, GetSystemMetrics,
+    GetWindowTextW, GetWindowThreadProcessId, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
+    IsWindowVisible, LR_DEFAULTCOLOR, LoadImageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL,
+    SendMessageW, SetClassLongPtrW, WM_SETICON,
 };
 use windows::core::BOOL;
 
@@ -35,8 +37,15 @@ unsafe extern "system" fn find_own_hwnd_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     if pid == target.0 && unsafe { IsWindowVisible(hwnd).as_bool() } {
-        target.1 = Some(hwnd);
-        return BOOL(0);
+        let mut buf = [0u16; 64];
+        let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            if title.starts_with("NetShift") {
+                target.1 = Some(hwnd);
+                return BOOL(0);
+            }
+        }
     }
     BOOL(1)
 }
@@ -225,6 +234,7 @@ pub fn apply_window_icon(window_title: &str) -> bool {
         unsafe { LoadImageW(Some(hinst.into()), res_id, IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR) }
     {
         unsafe {
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, h_small.0 as isize);
             SendMessageW(
                 hwnd,
                 WM_SETICON,
@@ -238,6 +248,7 @@ pub fn apply_window_icon(window_title: &str) -> bool {
         unsafe { LoadImageW(Some(hinst.into()), res_id, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR) }
     {
         unsafe {
+            SetClassLongPtrW(hwnd, GCLP_HICON, h_big.0 as isize);
             SendMessageW(
                 hwnd,
                 WM_SETICON,
@@ -248,6 +259,19 @@ pub fn apply_window_icon(window_title: &str) -> bool {
         applied = true;
     }
     applied
+}
+
+pub fn is_window_foreground(window_title: &str) -> bool {
+    let Some(hwnd) = find_own_window(window_title) else {
+        return false;
+    };
+    unsafe { GetForegroundWindow() == hwnd }
+}
+
+pub fn force_win32_repaint(window_title: &str) {
+    if let Some(hwnd) = find_own_window(window_title) {
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+    }
 }
 
 unsafe extern "system" {

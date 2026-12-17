@@ -21,7 +21,8 @@ export component AppWindow inherits Window {
     preferred-height: 730px;
     min-width: 960px;
     min-height: 620px;
-    background: root.repaint-toggle ? Theme.bg-root : (Theme.theme-index == 4 ? #010101 : Theme.bg-root.brighter(0.01));
+    // Guarantees >=3 RGB step across all dark themes so SoftwareRenderer marks 100% of root dirty on restore
+    background: root.repaint-toggle ? Theme.bg-root : Theme.bg-root.mix(#ffffff, 0.02);
 
     in-out property <int> active-tab: 0;
     in property <bool> is-elevated: false;

@@ -52,14 +52,14 @@ jobs:
           Copy-Item "LICENSE" "portable_pkg\LICENSE"
           Copy-Item "README.md" "portable_pkg\README.md"
           New-Item -ItemType File -Force -Path "portable_pkg\.portable" | Out-Null
-          Compress-Archive -Path "portable_pkg\*" -DestinationPath "NetShift-Portable.zip" -Force
+          Compress-Archive -Path "portable_pkg\*" -DestinationPath "NetShift-Windows-Portable.zip" -Force
 
       - uses: actions/upload-artifact@v7
         with:
           name: windows-dist
           path: |
-            NetShift-Setup.exe
-            NetShift-Portable.zip
+            NetShift-Windows-Setup.exe
+            NetShift-Windows-Portable.zip
 
   build-linux:
     runs-on: ubuntu-22.04
@@ -174,11 +174,22 @@ jobs:
           path: release_assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS & Release Notes
+      - name: Generate SHA256SUMS & Professional Release Notes
         shell: pwsh
         run: |
-          $rawMsg = (git for-each-ref --format="%(contents)" "refs/tags/$($env:GITHUB_REF_NAME)" | Out-String)
-          $msg = ($rawMsg -replace '(?s)-----BEGIN [A-Z]+ SIGNATURE-----.*?-----END [A-Z]+ SIGNATURE-----', '').Trim()
+          $tag = $env:GITHUB_REF_NAME
+          $ver = $tag.TrimStart('v')
+          $rawMsg = (git for-each-ref --format="%(contents)" "refs/tags/$tag" | Out-String)
+          $tagMsg = ($rawMsg -replace '(?s)-----BEGIN [A-Z]+ SIGNATURE-----.*?-----END [A-Z]+ SIGNATURE-----', '').Trim()
+
+          # Extract structured release notes for this version from CHANGELOG.md when present
+          $cl = Get-Content CHANGELOG.md -Raw
+          $escVer = [regex]::Escape($ver)
+          $clSection = ""
+          if ($cl -match "(?ms)^## \[$escVer\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)") {
+            $clSection = $matches[1].Trim()
+          }
+
           $files = Get-ChildItem release_assets -File | Sort-Object Name
           $sums = foreach ($f in $files) {
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
@@ -186,13 +197,24 @@ jobs:
           }
           $sums | Out-File -Encoding ascii "release_assets\SHA256SUMS.txt"
 
-          $body = if ($msg) { "$msg`n`n" } else { "" }
-          $body += "### Downloads`n"
-          $body += "- **Windows Installer:** ``NetShift-Setup.exe```n"
-          $body += "- **Windows Portable:** ``NetShift-Portable.zip```n"
-          $body += "- **Linux (x86_64):** ``NetShift-Linux-x86_64.tar.gz```n"
-          $body += "- **macOS (Apple Silicon / Intel):** ``NetShift-macOS-arm64.tar.gz`` / ``NetShift-macOS-x86_64.tar.gz```n`n"
-          $body += "### Checksums (SHA-256)`n``````text`n$($sums -join "`n")`n``````"
+          $nl = "`n"
+          $body = "## NetShift $tag$nl$nl"
+          if ($tagMsg) { $body += "$tagMsg$nl$nl" }
+          if ($clSection) { $body += "$clSection$nl$nl" }
+
+          $body += "<details>$nl<summary><strong>Downloads (Windows, Linux, macOS)</strong></summary>$nl$nl"
+          $body += "| Platform | Package | Notes |$nl"
+          $body += "| :--- | :--- | :--- |$nl"
+          $body += "| Windows (x64) | ``NetShift-Windows-Setup.exe`` | Installer with clean upgrade & service handling |$nl"
+          $body += "| Windows (x64) | ``NetShift-Windows-Portable.zip`` | Standalone portable archive |$nl"
+          $body += "| Linux (x86_64) | ``NetShift-Linux-x86_64.tar.gz`` | Static binary (NetworkManager / systemd) |$nl"
+          $body += "| macOS (Apple Silicon) | ``NetShift-macOS-arm64.tar.gz`` | Native M-series binary |$nl"
+          $body += "| macOS (Intel) | ``NetShift-macOS-x86_64.tar.gz`` | Native x86_64 binary |$nl$nl"
+          $body += "</details>$nl$nl"
+
+          $body += "<details>$nl<summary><strong>Checksums (SHA-256)</strong></summary>$nl$nl"
+          $body += "``````text$nl$($sums -join $nl)$nl``````$nl$nl"
+          $body += "</details>"
           $body | Out-File -Encoding utf8 "release_notes.md"
 
       - uses: softprops/action-gh-release@v3

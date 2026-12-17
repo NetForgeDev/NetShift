@@ -65,6 +65,12 @@ pub fn is_window_minimized(_window_title: &str) -> bool {
     false
 }
 
+pub fn is_window_foreground(_window_title: &str) -> bool {
+    true
+}
+
+pub fn force_win32_repaint(_window_title: &str) {}
+
 pub fn set_gui_autostart(enabled: bool) -> Result<(), PlatformError> {
     let Some(home) = std::env::var_os("HOME") else {
         return Ok(());

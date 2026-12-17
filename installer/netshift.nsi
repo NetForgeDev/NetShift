@@ -6,7 +6,7 @@
 !endif
 
 Name "NetShift ${VERSION}"
-OutFile "..\NetShift-Setup.exe"
+OutFile "..\NetShift-Windows-Setup.exe"
 InstallDir "$PROGRAMFILES64\NetShift"
 InstallDirRegKey HKLM "Software\NetShift" "InstallDir"
 RequestExecutionLevel admin

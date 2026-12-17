@@ -2,6 +2,17 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.5.2] - 2026-12-17
+
+### Fixed
+- **Minimize-to-Restore Black Paint Glitch:** Replaced the negligible `1%` brightness delta on dark backgrounds with a true `+2%` `#ffffff` mix (`mix(#ffffff, 0.02)`), combined with `InvalidateRect` and foreground/restore focus tracking so Slint's software renderer always repaints 100% of the window.
+- **100% Reliable Window Titlebar Icon:** Matched the process's own visible `NetShift` HWND via PID + title, applied the `.ico` to both the Win32 Window Class (`SetClassLongPtrW`) and instance (`WM_SETICON`), and retried smoothly up to 10s plus on restore.
+- **True ISP Detection for EDNS Subnet (ECS):** Fixed `Detect` querying Google DNS's own recursive egress (`172.253.x.x`) — now uses direct HTTPS IP trace (`1.1.1.1/cdn-cgi/trace` / `api.ipify.org`) to accurately detect your real local ISP `/24` prefix.
+- **Alias Loop Protection & DRY Refactors:** Added `skip_proxy` loop guarding to `ResolveAlias` rules and extracted shared `send_ipc_ok` helper.
+
+### Changed
+- **Consistent Release Asset Naming & Collapsible Release Notes:** Renamed Windows packages to `NetShift-Windows-Setup.exe` and `NetShift-Windows-Portable.zip`, and upgraded release automation to embed structured `CHANGELOG.md` notes with collapsible `<details>` Downloads and SHA-256 Checksums sections.
+
 ## [2.5.1] - 2026-12-16
 
 ### Added

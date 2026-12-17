@@ -95,10 +95,10 @@ flowchart LR
 ## 📦 Installation
 
 ### Option 1: Windows Installer (Recommended)
-Download **`NetShift-Setup.exe`** from the [Latest Release](https://github.com/NetForgeDev/NetShift/releases/latest) and run it.
+Download **`NetShift-Windows-Setup.exe`** from the [Latest Release](https://github.com/NetForgeDev/NetShift/releases/latest) and run it.
 
 ### Option 2: Windows Portable Edition
-Download **`NetShift-Portable.zip`**, extract it anywhere, and run `NetShift.exe`.  
+Download **`NetShift-Windows-Portable.zip`**, extract it anywhere, and run `NetShift.exe`.  
 *(Presence of `.portable` or `netshift.json` alongside `NetShift.exe` keeps all settings strictly portable.)*
 
 ### Option 3: Linux & macOS

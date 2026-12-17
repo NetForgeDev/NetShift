@@ -59,6 +59,14 @@ fn non_empty_proxy(raw: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+fn send_ipc_ok(req: IpcRequest, default_ok: &str) -> Result<String, String> {
+    match ipc::send_request(&req)? {
+        IpcResponse::Ok { message } => Ok(message),
+        IpcResponse::Error { message } => Err(message),
+        _ => Ok(default_ok.to_string()),
+    }
+}
+
 fn update_editor_suggestions(app: &AppWindow, st: &AppState, field_idx: i32, query: &str) {
     let Some(field) = SuggestField::from_index(field_idx) else {
         app.set_ed_suggest_field(0);
@@ -228,17 +236,17 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     app.window()
         .set_position(slint::PhysicalPosition::new(cx, cy));
 
-    // Retry applying native Win32 .ico via PID-matched HWND until window is created & visible
+    // Retry applying native Win32 .ico via PID + title matched HWND for up to 10s on slow cold boots
     let init_win_timer = Timer::default();
     {
         let attempts = std::sync::atomic::AtomicU8::new(0);
         let done = std::sync::atomic::AtomicBool::new(false);
-        init_win_timer.start(TimerMode::Repeated, Duration::from_millis(60), move || {
+        init_win_timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
             if done.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
             let n = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if extras::apply_window_icon("NetShift") || n >= 20 {
+            if extras::apply_window_icon("NetShift") || n >= 100 {
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         });
@@ -354,17 +362,35 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let tick_timer = Timer::default();
-    // Detect minimize -> restore transitions and force a full SoftwareRenderer surface repaint
+    // Detect minimize->restore or focus regain and force a 2-step full-surface SoftwareRenderer repaint
     let restore_timer = Timer::default();
     {
         let weak = app.as_weak();
         let was_min = std::sync::atomic::AtomicBool::new(false);
-        restore_timer.start(TimerMode::Repeated, Duration::from_millis(350), move || {
+        let was_fg = std::sync::atomic::AtomicBool::new(true);
+        restore_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             let is_min = extras::is_window_minimized("NetShift");
-            let prev = was_min.swap(is_min, std::sync::atomic::Ordering::Relaxed);
-            if prev && !is_min && let Some(app) = weak.upgrade() {
-                app.set_repaint_toggle(!app.get_repaint_toggle());
+            let prev_min = was_min.swap(is_min, std::sync::atomic::Ordering::Relaxed);
+            let is_fg = !is_min && extras::is_window_foreground("NetShift");
+            let prev_fg = was_fg.swap(is_fg, std::sync::atomic::Ordering::Relaxed);
+
+            if ((prev_min && !is_min) || (!prev_fg && is_fg))
+                && let Some(app) = weak.upgrade()
+            {
+                extras::apply_window_icon("NetShift");
+                extras::force_win32_repaint("NetShift");
+                app.set_repaint_toggle(false);
                 app.window().request_redraw();
+
+                let w2 = weak.clone();
+                let settle = Timer::default();
+                settle.start(TimerMode::SingleShot, Duration::from_millis(60), move || {
+                    if let Some(app) = w2.upgrade() {
+                        app.set_repaint_toggle(true);
+                        app.window().request_redraw();
+                    }
+                });
+                std::mem::forget(settle);
             }
         });
     }
@@ -678,12 +704,7 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                     let s2 = st_arc.clone();
                     std::thread::spawn(move || {
                         let res = if ipc::is_daemon_alive() {
-                            match ipc::send_request(&IpcRequest::FlushDns) {
-                                Ok(IpcResponse::Ok { message }) => Ok(message),
-                                Ok(IpcResponse::Error { message }) => Err(message),
-                                Err(e) => Err(e),
-                                _ => Ok("Flushed DNS caches".into()),
-                            }
+                            send_ipc_ok(IpcRequest::FlushDns, "Flushed DNS caches")
                         } else {
                             CurrentBackend
                                 .flush_dns_cache()
@@ -2981,12 +3002,7 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                 let s2 = st_arc.clone();
                 std::thread::spawn(move || {
                     let res = if ipc::is_daemon_alive() {
-                        match ipc::send_request(&IpcRequest::FlushDns) {
-                            Ok(IpcResponse::Ok { message }) => Ok(message),
-                            Ok(IpcResponse::Error { message }) => Err(message),
-                            Err(e) => Err(e),
-                            _ => Ok("Flushed DNS caches".into()),
-                        }
+                        send_ipc_ok(IpcRequest::FlushDns, "Flushed DNS caches")
                     } else {
                         CurrentBackend
                             .flush_dns_cache()

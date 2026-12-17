@@ -1,6 +1,6 @@
 [package]
 name = "netshift"
-version = "2.5.1"
+version = "2.5.2"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-only"
@@ -33,6 +33,7 @@ windows-service = "0.8"
 tray-icon = "0.21"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",

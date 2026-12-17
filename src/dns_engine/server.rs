@@ -258,6 +258,7 @@ async fn resolve_alias_targets_async(
     targets: &[String],
     orig_query: &[u8],
     q: &DnsQuestion,
+    skip_proxy: bool,
 ) -> Result<Vec<u8>, String> {
     if q.qtype != 1 && q.qtype != 28 {
         return Ok(build_static_response(orig_query, q, &[], &[]));
@@ -268,7 +269,12 @@ async fn resolve_alias_targets_async(
 
     let mut v4s = Vec::new();
     let mut v6s = Vec::new();
-    let candidates: Vec<DnsEndpoint> = cfg.endpoints.iter().filter(|e| e.enabled).cloned().collect();
+    let candidates: Vec<DnsEndpoint> = cfg
+        .endpoints
+        .iter()
+        .filter(|e| e.enabled && !(skip_proxy && e.kind == DnsEndpointKind::Proxy))
+        .cloned()
+        .collect();
     let mut last_err = None;
 
     for target_dom in targets {
@@ -680,10 +686,13 @@ async fn resolve_query_core(
                 "HOST-PROXY",
                 forward_via_proxy_async(proxy_url, upstream, query).await,
             ),
-            HostAction::ResolveAlias { targets } => (
-                "HOST-ALIAS",
-                resolve_alias_targets_async(&shared, &cfg, targets, query, &q).await,
-            ),
+            HostAction::ResolveAlias { targets } => {
+                let skip = is_proxy_sender(&shared, sender_pid, &cfg.endpoints);
+                (
+                    "HOST-ALIAS",
+                    resolve_alias_targets_async(&shared, &cfg, targets, query, &q, skip).await,
+                )
+            }
         };
         let elapsed = ms();
         return match res {
@@ -746,10 +755,13 @@ async fn resolve_query_core(
                 "LIST-PRX",
                 forward_via_proxy_async(proxy_url, upstream, query).await,
             ),
-            GroupAction::ResolveAlias { targets } => (
-                "LIST-ALIAS",
-                resolve_alias_targets_async(&shared, &cfg, targets, query, &q).await,
-            ),
+            GroupAction::ResolveAlias { targets } => {
+                let skip = is_proxy_sender(&shared, sender_pid, &cfg.endpoints);
+                (
+                    "LIST-ALIAS",
+                    resolve_alias_targets_async(&shared, &cfg, targets, query, &q, skip).await,
+                )
+            }
             GroupAction::Block => ("ADBLOCK", Ok(build_block_response(query, &q))),
         };
         let elapsed = ms();
