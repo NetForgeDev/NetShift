@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
 use crate::dns_engine::codec::{
-    build_query, extract_answer_strings, extract_txt_strings, rcode,
+    build_query, extract_answer_ips, extract_answer_strings, extract_txt_strings, rcode,
 };
 use crate::dns_engine::server::query_endpoint_async;
 use crate::domain::profile::{DnsEndpoint, NetworkProfile};
@@ -219,37 +219,81 @@ pub fn run_network_quality_test(
     }
 }
 
-/// Detects the user's true direct ISP public IPv4 (via direct HTTPS trace without proxy,
-/// avoiding DNS resolver egress IPs like Google's 172.253.x.x) and formats its /24 ECS prefix.
-pub fn detect_public_ecs_subnet() -> Result<String, String> {
+fn is_public_routable_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    !ip.is_private()
+        && !ip.is_loopback()
+        && !ip.is_link_local()
+        && !ip.is_unspecified()
+        && !(a == 100 && (64..=127).contains(&b))
+        && !(a == 198 && (18..=19).contains(&b))
+}
+
+fn try_trace_v4(agent: &ureq::Agent, url: &str) -> Option<Ipv4Addr> {
+    let mut res = agent.get(url).call().ok()?;
+    let body = res.body_mut().read_to_string().ok()?;
+    for line in body.lines() {
+        if let Some(ip_str) = line.strip_prefix("ip=")
+            && let Ok(v4) = ip_str.trim().parse::<Ipv4Addr>()
+            && is_public_routable_v4(v4)
+        {
+            return Some(v4);
+        }
+    }
+    None
+}
+
+fn try_plain_text_v4(agent: &ureq::Agent, url: &str) -> Option<Ipv4Addr> {
+    let mut res = agent.get(url).call().ok()?;
+    let body = res.body_mut().read_to_string().ok()?;
+    body.trim()
+        .parse::<Ipv4Addr>()
+        .ok()
+        .filter(|ip| is_public_routable_v4(*ip))
+}
+
+/// Multi-path direct public IPv4 detector for ECS /24 subnet detection:
+/// 1) Direct Cloudflare IPs (no DNS required)
+/// 2) Global HTTPS IP echo endpoints (ipify, AWS checkip)
+/// 3) Direct OpenDNS authoritative `myip.opendns.com` A lookup (UDP 53)
+/// 4) Local adapter IPv4 if directly publicly routable
+pub fn detect_public_ecs_subnet(adapter_ip: Option<Ipv4Addr>) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(6)))
+        .timeout_global(Some(Duration::from_secs(3)))
         .build()
         .into();
 
-    let mut detected_v4: Option<Ipv4Addr> = None;
-    if let Ok(mut res) = agent.get("https://1.1.1.1/cdn-cgi/trace").call()
-        && let Ok(body) = res.body_mut().read_to_string()
-    {
-        for line in body.lines() {
-            if let Some(ip_str) = line.strip_prefix("ip=")
-                && let Ok(v4) = ip_str.trim().parse::<Ipv4Addr>()
-            {
-                detected_v4 = Some(v4);
-                break;
-            }
-        }
-    }
+    let detected_v4 = try_trace_v4(&agent, "https://1.1.1.1/cdn-cgi/trace")
+        .or_else(|| try_trace_v4(&agent, "https://104.16.132.229/cdn-cgi/trace"))
+        .or_else(|| try_plain_text_v4(&agent, "https://api.ipify.org"))
+        .or_else(|| try_plain_text_v4(&agent, "https://checkip.amazonaws.com"))
+        .or_else(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            rt.block_on(async {
+                let q = build_query("myip.opendns.com", 1, 0x4E55);
+                let ep = DnsEndpoint::plain(IpAddr::V4(Ipv4Addr::new(208, 67, 222, 222)));
+                let resp = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    query_endpoint_async(&ep, &q),
+                )
+                .await
+                .ok()?
+                .ok()?;
+                extract_answer_ips(&resp).into_iter().find_map(|ip| match ip {
+                    IpAddr::V4(v4) if is_public_routable_v4(v4) => Some(v4),
+                    _ => None,
+                })
+            })
+        })
+        .or_else(|| adapter_ip.filter(|ip| is_public_routable_v4(*ip)));
 
-    if detected_v4.is_none()
-        && let Ok(mut res) = agent.get("https://api.ipify.org").call()
-        && let Ok(body) = res.body_mut().read_to_string()
-        && let Ok(v4) = body.trim().parse::<Ipv4Addr>()
-    {
-        detected_v4 = Some(v4);
-    }
-
-    let v4 = detected_v4.ok_or_else(|| "Could not detect public IPv4".to_string())?;
+    let v4 = detected_v4.ok_or_else(|| {
+        "International internet unreachable (or National Internet active) — enter your ISP /24 manually."
+            .to_string()
+    })?;
     let [a, b, c, _] = v4.octets();
     Ok(format!("{a}.{b}.{c}.0/24"))
 }

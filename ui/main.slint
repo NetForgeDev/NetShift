@@ -21,8 +21,9 @@ export component AppWindow inherits Window {
     preferred-height: 730px;
     min-width: 960px;
     min-height: 620px;
-    // Guarantees >=3 RGB step across all dark themes so SoftwareRenderer marks 100% of root dirty on restore
-    background: root.repaint-toggle ? Theme.bg-root : Theme.bg-root.mix(#ffffff, 0.02);
+    // Slint Color::mix(other, factor) weights `self` by `factor`, so 0.992 shifts by ~2/255 RGB (invisible, zero flash, forces full repaint)
+    background: root.repaint-toggle ? Theme.bg-root
+        : (Theme.theme-index == 1 ? Theme.bg-root.mix(#000000, 0.992) : Theme.bg-root.mix(#ffffff, 0.992));
 
     in-out property <int> active-tab: 0;
     in property <bool> is-elevated: false;

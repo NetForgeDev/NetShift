@@ -1,4 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -362,10 +363,12 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let tick_timer = Timer::default();
-    // Detect minimize->restore or focus regain and force a 2-step full-surface SoftwareRenderer repaint
+    // Detect minimize->restore or focus regain and force a subtle, zero-flash full-surface repaint
     let restore_timer = Timer::default();
+    let settle_timer = Rc::new(Timer::default());
     {
         let weak = app.as_weak();
+        let settle_ref = settle_timer.clone();
         let was_min = std::sync::atomic::AtomicBool::new(false);
         let was_fg = std::sync::atomic::AtomicBool::new(true);
         restore_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
@@ -383,14 +386,12 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 app.window().request_redraw();
 
                 let w2 = weak.clone();
-                let settle = Timer::default();
-                settle.start(TimerMode::SingleShot, Duration::from_millis(60), move || {
+                settle_ref.start(TimerMode::SingleShot, Duration::from_millis(55), move || {
                     if let Some(app) = w2.upgrade() {
                         app.set_repaint_toggle(true);
                         app.window().request_redraw();
                     }
                 });
-                std::mem::forget(settle);
             }
         });
     }
@@ -2448,7 +2449,10 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
             let s2 = st_arc.clone();
             show_toast(&weak, &st_arc, 0, "Detecting public IPv4 /24 subnet...");
             std::thread::spawn(move || {
-                let res = detect_public_ecs_subnet();
+                let local_pub = s2.lock().ok().and_then(|st| {
+                st.selected_adapter().and_then(|a| a.ipv4)
+            });
+            let res = detect_public_ecs_subnet(local_pub);
                 let _ = slint::invoke_from_event_loop(move || match res {
                     Ok(cidr) => {
                         if let Some(app) = w2.upgrade() {

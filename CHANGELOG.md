@@ -2,6 +2,12 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.5.3] - 2026-12-17
+
+### Fixed
+- **Zero White Flash on Alt+Tab & Window Restore:** Corrected Slint's `Color::mix` weight parameter (`0.992` instead of `0.02`, which had mixed 98% white) and replaced `std::mem::forget(timer)` with a reusable `Rc<Timer>` for clean, invisible full-surface redraws.
+- **More Resilient ECS `/24` Detection:** Added multi-path fallback across alternate Cloudflare IPs, AWS `checkip`, `api.ipify.org`, OpenDNS `myip.opendns.com`, and direct public adapter IPv4, with a clear message during National Internet blackouts.
+
 ## [2.5.2] - 2026-12-17
 
 ### Fixed
