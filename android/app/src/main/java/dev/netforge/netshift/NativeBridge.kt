@@ -33,4 +33,8 @@ object NativeBridge {
     external fun detectEcsSubnet(): String
     external fun runLineQualityDiag(): String
     external fun importBackupJson(rawJson: String): String
+    external fun exportHostRulesBulk(): String
+    external fun saveHostRulesBulk(rawText: String): String
+    external fun exportBackupJson(): String
+    external fun checkLatestRelease(abi: String): String
 }

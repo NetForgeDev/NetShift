@@ -5,14 +5,19 @@ import android.net.VpnService
 import android.os.ParcelFileDescriptor
 
 class NetShiftVpnService : VpnService() {
+    companion object {
+        @Volatile
+        var activeInstance: NetShiftVpnService? = null
+    }
+
     private var tunPfd: ParcelFileDescriptor? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ServiceHelper.ACTION_STOP) {
-            stopVpnEngine()
-            stopSelf()
+            forceStopNow()
             return START_NOT_STICKY
         }
+        activeInstance = this
 
         NativeBridge.init(filesDir.absolutePath)
         val profile = intent?.getStringExtra(ServiceHelper.EXTRA_PROFILE)
@@ -33,7 +38,7 @@ class NetShiftVpnService : VpnService() {
         )
         startForeground(ServiceHelper.NOTIF_ID, notif)
         ServiceHelper.requestTileRefresh(this)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun establishTun(hasIpv6: Boolean) {
@@ -78,25 +83,28 @@ class NetShiftVpnService : VpnService() {
         NativeBridge.attachTunFd(pfd.fd)
     }
 
-    private fun stopVpnEngine() {
+    fun forceStopNow() {
+        activeInstance = null
+        // 1. Detach & close Rust's duped TUN FD synchronously first
         NativeBridge.stopEngine()
+        // 2. Close Android's original ParcelFileDescriptor so kernel tears down tun0 immediately
         try {
             tunPfd?.close()
         } catch (_: Throwable) {
         }
         tunPfd = null
         stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
         ServiceHelper.requestTileRefresh(this)
     }
 
     override fun onRevoke() {
-        stopVpnEngine()
-        stopSelf()
+        forceStopNow()
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        stopVpnEngine()
+        forceStopNow()
         super.onDestroy()
     }
 }

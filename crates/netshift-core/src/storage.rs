@@ -2,7 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::time::Duration;
-use crate::domain::hosts::{CompactBlocklist, GroupAction, domain_hash128};
+use crate::dns_engine::log::local_hm;
+use crate::domain::hosts::{
+    CompactBlocklist, GroupAction, domain_hash128, normalize_blocklist_url,
+    parse_blocklist_domains,
+};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -605,6 +609,104 @@ pub fn import_profile_json(raw: &str) -> Result<NetworkProfile, String> {
     let normalized = parsed.normalized();
     normalized.validate().map_err(|e| e.to_string())?;
     Ok(normalized)
+}
+
+pub const fn current_os_tag() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+/// Serializes a clean, cross-OS portable backup JSON (stripping transient runtime bindings).
+pub fn export_backup_json(store: &ProfileStore) -> Result<String, StorageError> {
+    let mut clean = store.clone();
+    clean.active_local_profile = None;
+    clean.active_local_adapter = None;
+    clean.last_system_dns = None;
+    let mut val = serde_json::to_value(&clean)?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "backup_platform".into(),
+            serde_json::Value::String(current_os_tag().into()),
+        );
+    }
+    Ok(serde_json::to_string_pretty(&val)?)
+}
+
+/// Parses a NetShift backup JSON exported from any OS (Windows/Linux/macOS/Android, including v1.x),
+/// remapping incompatible adapter targets to `Auto` when moving between different operating systems.
+pub fn parse_portable_backup(
+    raw: &str,
+    available_adapters: &[String],
+) -> Result<ProfileStore, String> {
+    let mut val: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let source_os = val
+        .get("backup_platform")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    migrate_legacy_json(&mut val);
+    let mut store: ProfileStore = serde_json::from_value(val)
+        .map_err(|e| format!("Invalid NetShift backup format: {e}"))?;
+
+    store.active_local_profile = None;
+    store.active_local_adapter = None;
+    store.last_system_dns = None;
+    store.settings.last_blocklist_auto_update_epoch = 0;
+
+    let cross_os = source_os
+        .as_deref()
+        .is_some_and(|src| !src.eq_ignore_ascii_case(current_os_tag()));
+
+    for p in &mut store.profiles {
+        if let AdapterTarget::Named(name) = &p.target
+            && (cross_os
+                || (!available_adapters.is_empty()
+                    && !available_adapters
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(name))))
+        {
+            p.target = AdapterTarget::Auto;
+        }
+        p.dns_list.iter_mut().for_each(|ep| {
+            ep.target = ep.target.trim().to_string();
+            ep.secondary = ep.secondary.trim().to_string();
+        });
+    }
+    Ok(store)
+}
+
+/// Single shared blocklist downloader, parser, and disk cache writer across Desktop & Android.
+pub fn fetch_and_store_blocklist(
+    config_path: &Path,
+    group_id: &str,
+    source_url: &str,
+    proxy_url: Option<&str>,
+) -> Result<(String, usize, String), String> {
+    let effective_url = normalize_blocklist_url(source_url);
+    let raw = if effective_url.to_ascii_lowercase().starts_with("http") {
+        let agent = build_http_agent(proxy_url, 45)?;
+        agent
+            .get(effective_url)
+            .header("User-Agent", "NetShift/2.6")
+            .call()
+            .map_err(|e| e.to_string())?
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| e.to_string())?
+    } else {
+        fs::read_to_string(effective_url).map_err(|e| e.to_string())?
+    };
+    let domains = parse_blocklist_domains(&raw);
+    let count = domains.len();
+    save_blocklist_domains(config_path, group_id, &domains).map_err(|e| e.to_string())?;
+    Ok((effective_url.to_string(), count, local_hm()))
 }
 
 fn normalize_proxy_url(raw: &str) -> String {

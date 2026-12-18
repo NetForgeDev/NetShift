@@ -183,6 +183,7 @@ export component AppWindow inherits Window {
     callback reset-stats-clicked();
     callback open-adapter-settings();
     callback open-network-connections();
+    callback toggle-quick-power();
 
     callback profile-search-changed(string);
     callback profile-filter-changed(int);
@@ -373,8 +374,8 @@ export component AppWindow inherits Window {
                         height: 60px * Theme.scale;
                         highlighted: root.engine-running;
                         HorizontalLayout {
-                            padding-left: 11px; padding-right: 11px;
-                            spacing: 9px;
+                            padding-left: 11px; padding-right: 10px;
+                            spacing: 8px;
                             VerticalLayout {
                                 alignment: center;
                                 Rectangle {
@@ -383,7 +384,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             VerticalLayout {
-                                horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                horizontal-stretch: 1; preferred-width: 0px; alignment: center; spacing: 2px;
                                 Text {
                                     text: root.engine-pill-title;
                                     color: root.engine-running ? Theme.success : Theme.text-primary;
@@ -393,6 +394,16 @@ export component AppWindow inherits Window {
                                     text: root.engine-pill-sub;
                                     color: Theme.text-muted;
                                     font-size: Theme.fs-xs; font-family: Theme.font-mono; overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                NsButton {
+                                    icon-name: "power";
+                                    tone: root.engine-running ? 2 : 1;
+                                    compact: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.toggle-quick-power(); }
                                 }
                             }
                         }

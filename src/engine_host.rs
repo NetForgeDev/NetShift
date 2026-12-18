@@ -5,15 +5,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::dns_engine::log::{ServiceFileLogger, local_hm, service_log_path};
+use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer, ProxyPidGuard};
 #[cfg(windows)]
 use std::net::SocketAddr;
 #[cfg(windows)]
 use std::time::Instant;
-use crate::domain::hosts::{
-    CompactBlocklist, collect_effective_rules, normalize_blocklist_url, parse_blocklist_domains,
-};
+use crate::domain::hosts::{CompactBlocklist, collect_effective_rules};
 use crate::domain::matcher::{
     AdapterKind, AdapterState, classify_adapter, find_auto_triggered_profile, is_local_engine_dns,
     is_virtual_or_tun_ip, matches_profile, plan_profile_reset, resolve_target_adapter,
@@ -27,13 +25,12 @@ use crate::platform::os::ipc::run_ipc_server;
 use crate::platform::os::monitor::NetworkMonitor;
 use crate::platform::os::{apply, extras, inspect, tray};
 use crate::platform::{CurrentBackend, NetworkBackend};
+pub use crate::storage::fetch_and_store_blocklist;
 use crate::storage::{
     EmergencySnapshot, ProfileStore, clear_emergency_snapshot, default_config_path,
     load_all_enabled_blocked_domains, load_enabled_routing_groups, load_stats, load_store,
-    record_profile_usage, sanitize_group_id, save_blocklist_domains, save_emergency_snapshot,
-    save_stats, save_store,
+    record_profile_usage, sanitize_group_id, save_emergency_snapshot, save_stats, save_store,
 };
-use crate::updater::build_http_agent;
 
 #[cfg(windows)]
 struct WinProxyPidGuard {
@@ -108,32 +105,6 @@ fn now_epoch_secs() -> u64 {
 }
 
 
-/// Single DRY blocklist downloader/parser/cache writer shared by GUI manual updates and background scheduler.
-pub fn fetch_and_store_blocklist(
-    config_path: &Path,
-    group_id: &str,
-    source_url: &str,
-    proxy_url: Option<&str>,
-) -> Result<(String, usize, String), String> {
-    let effective_url = normalize_blocklist_url(source_url);
-    let raw = if effective_url.to_ascii_lowercase().starts_with("http") {
-        let agent = build_http_agent(proxy_url, 45)?;
-        agent
-            .get(effective_url)
-            .header("User-Agent", "NetShift/2.1")
-            .call()
-            .map_err(|e| e.to_string())?
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| e.to_string())?
-    } else {
-        std::fs::read_to_string(effective_url).map_err(|e| e.to_string())?
-    };
-    let domains = parse_blocklist_domains(&raw);
-    let count = domains.len();
-    save_blocklist_domains(config_path, group_id, &domains).map_err(|e| e.to_string())?;
-    Ok((effective_url.to_string(), count, local_hm()))
-}
 
 pub fn run_due_blocklist_updates(config_path: &Path) -> bool {
     let Ok(mut store) = load_store(config_path) else {

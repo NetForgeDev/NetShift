@@ -116,4 +116,10 @@ export component NsIcon inherits Rectangle {
         stroke: root.icon-color; stroke-width: 1.8px; fill: transparent;
         commands: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM4.93 4.93l14.14 14.14";
     }
+    if root.name == "power": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        stroke: root.icon-color; stroke-width: 2.1px; fill: transparent;
+        commands: "M12 2v10M18.36 6.64a9 9 0 1 1-12.73 0";
+    }
 }

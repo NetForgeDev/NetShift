@@ -13,18 +13,17 @@ use netshift_core::diagnostics::dns_bench::{
     benchmark_profiles_sync, detect_public_ecs_subnet, direct_lookup_sync,
     run_network_quality_test, target_for_profile,
 };
-use netshift_core::dns_engine::log::local_hm;
 use netshift_core::dns_engine::server::{EngineConfig, LocalDnsServer};
 use netshift_core::domain::hosts::{
     CompactBlocklist, GroupAction, HostAction, RuleGroup, collect_effective_rules,
-    find_matching_rule, normalize_blocklist_url, parse_blocklist_domains,
+    export_host_rules, find_matching_rule, parse_host_rules_bulk,
 };
 use netshift_core::domain::profile::{DnsEndpoint, NetworkProfile};
 use netshift_core::storage::{
-    PersistedStats, ProfileStore, build_http_agent, delete_blocklist_file, import_global_presets,
-    load_all_enabled_blocked_domains, load_enabled_routing_groups, load_stats, load_store,
-    migrate_legacy_json, record_profile_usage, sanitize_group_id, save_blocklist_domains,
-    save_stats, save_store,
+    PersistedStats, ProfileStore, build_http_agent, delete_blocklist_file, export_backup_json,
+    fetch_and_store_blocklist, import_global_presets, load_all_enabled_blocked_domains,
+    load_enabled_routing_groups, load_stats, load_store, migrate_legacy_json,
+    parse_portable_backup, record_profile_usage, sanitize_group_id, save_stats, save_store,
 };
 
 use crate::tun_loop::TunWorker;
@@ -167,6 +166,20 @@ fn persist_stats_from_server(st: &AndroidBridgeState) {
         ps.cache_hits = c;
         ps.blocked_hits = b;
         let _ = save_stats(&st.config_path, &ps);
+    }
+}
+
+fn sync_live_engine(st: &AndroidBridgeState) {
+    if let Some(srv) = &st.server {
+        let active_name = st
+            .active_profile
+            .clone()
+            .or_else(|| st.store.active_local_profile.clone());
+        let prof = active_name
+            .as_deref()
+            .and_then(|n| st.store.profiles.iter().find(|p| p.name == n));
+        let cfg = build_android_engine_cfg(&st.config_path, &st.store, prof, st.has_ipv6);
+        srv.update_config(cfg);
     }
 }
 
@@ -350,17 +363,7 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_reloadConfig(
     if let Ok(fresh) = load_store(&st.config_path) {
         st.store = fresh;
     }
-    if let Some(srv) = &st.server {
-        let active_name = st
-            .active_profile
-            .clone()
-            .or_else(|| st.store.active_local_profile.clone());
-        let prof = active_name
-            .as_deref()
-            .and_then(|n| st.store.profiles.iter().find(|p| p.name == n));
-        let cfg = build_android_engine_cfg(&st.config_path, &st.store, prof, st.has_ipv6);
-        srv.update_config(cfg);
-    }
+    sync_live_engine(&st);
     to_jstring(&mut env, &ok_json("Engine configuration reloaded"))
 }
 
@@ -523,17 +526,7 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_saveStoreJson(
         return to_jstring(&mut env, &err_json(&e.to_string()));
     }
     st.store = store;
-    if let Some(srv) = &st.server {
-        let active_name = st
-            .active_profile
-            .clone()
-            .or_else(|| st.store.active_local_profile.clone());
-        let prof = active_name
-            .as_deref()
-            .and_then(|n| st.store.profiles.iter().find(|p| p.name == n));
-        let cfg = build_android_engine_cfg(&st.config_path, &st.store, prof, st.has_ipv6);
-        srv.update_config(cfg);
-    }
+    sync_live_engine(&st);
     to_jstring(&mut env, &ok_json("Saved"))
 }
 
@@ -576,34 +569,16 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_fetchBlocklist(
     } else {
         serde_json::from_str(&act_raw).unwrap_or(GroupAction::Block)
     };
-    let effective_url = normalize_blocklist_url(&raw_url).to_string();
-
     let (cfg_path, app_proxy) = match state_lock() {
         Ok(st) => (st.config_path.clone(), st.store.settings.app_proxy.clone()),
         Err(e) => return to_jstring(&mut env, &err_json(&e)),
     };
-
     let proxy = (!app_proxy.trim().is_empty()).then_some(app_proxy.as_str());
-    let raw = match build_http_agent(proxy, 45).and_then(|agent| {
-        agent
-            .get(&effective_url)
-            .header("User-Agent", "NetShift-Android/2.6")
-            .call()
-            .map_err(|e| e.to_string())?
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| e.to_string())
-    }) {
-        Ok(body) => body,
-        Err(e) => return to_jstring(&mut env, &err_json(&format!("Fetch failed: {e}"))),
-    };
-
-    let domains = parse_blocklist_domains(&raw);
-    let count = domains.len();
-    if let Err(e) = save_blocklist_domains(&cfg_path, &gid, &domains) {
-        return to_jstring(&mut env, &err_json(&e.to_string()));
-    }
-    let stamp = local_hm();
+    let (effective_url, count, stamp) =
+        match fetch_and_store_blocklist(&cfg_path, &gid, &raw_url, proxy) {
+            Ok(res) => res,
+            Err(e) => return to_jstring(&mut env, &err_json(&format!("Fetch failed: {e}"))),
+        };
 
     if let Ok(mut st) = state_lock() {
         if let Some(existing) = st.store.rule_groups.iter_mut().find(|g| g.id == gid) {
@@ -626,14 +601,7 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_fetchBlocklist(
             });
         }
         let _ = save_store(&st.config_path, &st.store);
-        if let Some(srv) = &st.server {
-            let prof = st
-                .active_profile
-                .as_deref()
-                .and_then(|n| st.store.profiles.iter().find(|p| p.name == n));
-            let cfg = build_android_engine_cfg(&st.config_path, &st.store, prof, st.has_ipv6);
-            srv.update_config(cfg);
-        }
+        sync_live_engine(&st);
     }
 
     let msg = serde_json::json!({
@@ -782,20 +750,64 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_runLineQualityDia
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_exportHostRulesBulk(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    let text = match state_lock() {
+        Ok(st) => export_host_rules(&st.store.host_rules),
+        Err(_) => String::new(),
+    };
+    to_jstring(&mut env, &text)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_saveHostRulesBulk(
+    mut env: JNIEnv,
+    _cls: JClass,
+    raw_text: JString,
+) -> jstring {
+    let raw = jstr_to_string(&mut env, &raw_text);
+    let rules = match parse_host_rules_bulk(&raw) {
+        Ok(r) => r,
+        Err(e) => return to_jstring(&mut env, &err_json(&e)),
+    };
+    let count = rules.len();
+    let mut st = match state_lock() {
+        Ok(g) => g,
+        Err(e) => return to_jstring(&mut env, &err_json(&e)),
+    };
+    st.store.host_rules = rules;
+    if let Err(e) = save_store(&st.config_path, &st.store) {
+        return to_jstring(&mut env, &err_json(&e.to_string()));
+    }
+    sync_live_engine(&st);
+    let msg = serde_json::json!({ "ok": true, "count": count }).to_string();
+    to_jstring(&mut env, &msg)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_exportBackupJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    let json = match state_lock() {
+        Ok(st) => export_backup_json(&st.store).unwrap_or_else(|e| err_json(&e.to_string())),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_importBackupJson(
     mut env: JNIEnv,
     _cls: JClass,
     raw_json: JString,
 ) -> jstring {
     let raw = jstr_to_string(&mut env, &raw_json);
-    let mut val: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(e) => return to_jstring(&mut env, &err_json(&format!("Invalid JSON: {e}"))),
-    };
-    migrate_legacy_json(&mut val);
-    let restored: ProfileStore = match serde_json::from_value(val) {
+    let restored = match parse_portable_backup(&raw, &[]) {
         Ok(s) => s,
-        Err(e) => return to_jstring(&mut env, &err_json(&format!("Invalid backup format: {e}"))),
+        Err(e) => return to_jstring(&mut env, &err_json(&e)),
     };
     let mut st = match state_lock() {
         Ok(g) => g,
@@ -808,19 +820,99 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_importBackupJson(
         .is_some_and(|n| st.store.profiles.iter().any(|p| p.name == n))
     {
         st.store.active_local_profile = active_p;
-    } else {
-        st.store.active_local_profile = None;
     }
     if let Err(e) = save_store(&st.config_path, &st.store) {
         return to_jstring(&mut env, &err_json(&e.to_string()));
     }
-    if let Some(srv) = &st.server {
-        let prof = st
-            .active_profile
-            .as_deref()
-            .and_then(|n| st.store.profiles.iter().find(|p| p.name == n));
-        let cfg = build_android_engine_cfg(&st.config_path, &st.store, prof, st.has_ipv6);
-        srv.update_config(cfg);
+    sync_live_engine(&st);
+    to_jstring(&mut env, &ok_json("Portable backup restored"))
+}
+
+fn parse_semver(raw: &str) -> (u64, u64, u64) {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean
+        .split('.')
+        .filter_map(|p| p.split('-').next()?.parse::<u64>().ok());
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_checkLatestRelease(
+    mut env: JNIEnv,
+    _cls: JClass,
+    abi: JString,
+) -> jstring {
+    let target_abi = jstr_to_string(&mut env, &abi);
+    let app_proxy = state_lock()
+        .map(|s| s.store.settings.app_proxy.clone())
+        .unwrap_or_default();
+    let proxy = (!app_proxy.trim().is_empty()).then_some(app_proxy.as_str());
+
+    let agent = match build_http_agent(proxy, 15) {
+        Ok(a) => a,
+        Err(e) => return to_jstring(&mut env, &err_json(&e)),
+    };
+
+    let mut res = match agent
+        .get("https://api.github.com/repos/NetForgeDev/NetShift/releases/latest")
+        .header("User-Agent", "NetShift-Android")
+        .header("Accept", "application/vnd.github+json")
+        .call()
+    {
+        Ok(r) => r,
+        Err(e) => return to_jstring(&mut env, &err_json(&format!("Update check failed: {e}"))),
+    };
+
+    let body: serde_json::Value = match res.body_mut().read_json() {
+        Ok(v) => v,
+        Err(e) => return to_jstring(&mut env, &err_json(&format!("Invalid release JSON: {e}"))),
+    };
+    let tag = body.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+    let html_url = body
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/NetForgeDev/NetShift/releases");
+    let current = env!("CARGO_PKG_VERSION");
+
+    if parse_semver(tag) <= parse_semver(current) {
+        let out = serde_json::json!({
+            "ok": true,
+            "available": false,
+            "current": current,
+            "html_url": html_url
+        });
+        return to_jstring(&mut env, &out.to_string());
     }
-    to_jstring(&mut env, &ok_json("Backup restored"))
+
+    let assets = body
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let find_apk = |needle: &str| {
+        assets.iter().find_map(|a| {
+            let name = a.get("name")?.as_str()?;
+            let url = a.get("browser_download_url")?.as_str()?;
+            (name.to_ascii_lowercase().ends_with(".apk")
+                && name.to_ascii_lowercase().contains(&needle.to_ascii_lowercase()))
+            .then(|| url.to_string())
+        })
+    };
+    let download_url = find_apk(&target_abi)
+        .or_else(|| find_apk("universal"))
+        .unwrap_or_else(|| html_url.to_string());
+
+    let out = serde_json::json!({
+        "ok": true,
+        "available": true,
+        "version": tag.trim_start_matches(['v', 'V']),
+        "current": current,
+        "download_url": download_url,
+        "html_url": html_url
+    });
+    to_jstring(&mut env, &out.to_string())
 }

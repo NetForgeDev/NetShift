@@ -3,6 +3,8 @@ use std::fs::File;
 #[cfg(unix)]
 use std::io::Write;
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
@@ -38,6 +40,8 @@ pub struct TunWorker {
     stop: Arc<AtomicBool>,
     #[cfg(unix)]
     wake_write_fd: i32,
+    #[cfg(unix)]
+    tun_writer: Arc<Mutex<Option<File>>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -59,9 +63,11 @@ impl TunWorker {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = stop.clone();
 
+        // SAFETY: duped_tun is owned solely by `tun_writer` and closed deterministically on Drop.
+        let tun_writer = Arc::new(Mutex::new(Some(unsafe { File::from_raw_fd(duped_tun) })));
+        let writer_bg = tun_writer.clone();
+
         let handle = std::thread::spawn(move || {
-            // SAFETY: duped_tun is owned solely by this worker thread/File handle.
-            let tun_writer = Arc::new(unsafe { File::from_raw_fd(duped_tun) });
             let mut buf = vec![0u8; 4096];
             let mut pfds = [
                 posix::PollFd {
@@ -109,12 +115,14 @@ impl TunWorker {
                 };
 
                 let srv = server.clone();
-                let writer = tun_writer.clone();
+                let writer = writer_bg.clone();
                 server.spawn_on_runtime(async move {
                     let dns_resp = srv.resolve_packet_async(dns_query).await;
-                    if let Some(reply_ip) = build_udp_dns_reply(&pkt, &dns_resp) {
-                        let mut f_ref: &File = &writer;
-                        let _ = f_ref.write_all(&reply_ip);
+                    if let Some(reply_ip) = build_udp_dns_reply(&pkt, &dns_resp)
+                        && let Ok(mut guard) = writer.lock()
+                        && let Some(file) = guard.as_mut()
+                    {
+                        let _ = file.write_all(&reply_ip);
                     }
                 });
             }
@@ -127,6 +135,7 @@ impl TunWorker {
         Ok(Self {
             stop,
             wake_write_fd,
+            tun_writer,
             handle: Some(handle),
         })
     }
@@ -151,6 +160,11 @@ impl Drop for TunWorker {
         }
         if let Some(h) = self.handle.take() {
             let _ = h.join();
+        }
+        #[cfg(unix)]
+        if let Ok(mut guard) = self.tun_writer.lock() {
+            // Deterministically closes duped TUN FD immediately so Android drops VPN icon at once
+            *guard = None;
         }
     }
 }

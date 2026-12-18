@@ -252,19 +252,16 @@ fun HomeScreen(
     }
 
     if (showResetStatsConfirm) {
-        AlertDialog(
-            onDismissRequest = { showResetStatsConfirm = false },
-            title = { Text("Reset Engine Statistics?") },
-            text = { Text("Clear cumulative query, cache, Split-DNS, and blocked counters?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showResetStatsConfirm = false
-                    vm.resetStats()
-                }) { Text("Reset", color = p.danger) }
+        NsConfirmDialog(
+            title = "Reset Engine Statistics?",
+            body = "Clear cumulative query, cache, Split-DNS, and blocked counters?",
+            confirmLabel = "Reset",
+            confirmColor = p.danger,
+            onConfirm = {
+                showResetStatsConfirm = false
+                vm.resetStats()
             },
-            dismissButton = {
-                TextButton(onClick = { showResetStatsConfirm = false }) { Text("Cancel") }
-            }
+            onDismiss = { showResetStatsConfirm = false }
         )
     }
 }

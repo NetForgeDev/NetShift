@@ -35,6 +35,8 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
     var editingGroup by remember { mutableStateOf<RuleGroupDto?>(null) }
     var deleteGroupIdx by remember { mutableStateOf<Int?>(null) }
     var testDomain by remember { mutableStateOf("") }
+    var showBulkEditor by remember { mutableStateOf(false) }
+    var bulkText by remember { mutableStateOf("") }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -74,10 +76,20 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                                 value = testDomain,
                                 onValueChange = { testDomain = it },
                                 modifier = Modifier.weight(1f),
-                                placeholder = { Text("Test domain match...") },
+                                placeholder = { Text("Test domain...", fontSize = 12.5.sp) },
                                 singleLine = true
                             )
-                            FilledTonalButton(onClick = { vm.testHostMatch(testDomain) }) { Text("Test") }
+                            FilledTonalButton(
+                                onClick = { vm.testHostMatch(testDomain) },
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) { Text("Test", fontSize = 12.sp) }
+                            FilledTonalButton(
+                                onClick = {
+                                    bulkText = vm.exportHostRulesBulk()
+                                    showBulkEditor = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) { Text("Bulk", fontSize = 12.sp) }
                         }
                         if (vm.testMatchResult.isNotEmpty()) {
                             Text(vm.testMatchResult, color = p.accent, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
@@ -285,23 +297,72 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
         )
     }
 
+    if (showBulkEditor) {
+        ModalBottomSheet(
+            onDismissRequest = { showBulkEditor = false },
+            containerColor = p.bgSurface,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Bulk Split-DNS & Hosts Editor", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = p.textPrimary)
+                Text(
+                    "Syntax: IP1,IP2 dom | block dom | bypass dom | dns://srv dom | proxy://url|up dom | alias://t1,t2 dom | #! = disabled",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = p.textMuted
+                )
+                OutlinedTextField(
+                    value = bulkText,
+                    onValueChange = { bulkText = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 380.dp),
+                    textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(onClick = { showBulkEditor = false }, modifier = Modifier.weight(1f)) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = { vm.saveHostRulesBulk(bulkText) { showBulkEditor = false } },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Save All Rules")
+                    }
+                }
+            }
+        }
+    }
+
     deleteRuleIdx?.let { idx ->
-        AlertDialog(
-            onDismissRequest = { deleteRuleIdx = null },
-            title = { Text("Delete Split-DNS Rule") },
-            text = { Text("Remove rule for '${vm.hostRules.getOrNull(idx)?.pattern}'?") },
-            confirmButton = { TextButton(onClick = { vm.deleteHostRule(idx); deleteRuleIdx = null }) { Text("Delete", color = p.danger) } },
-            dismissButton = { TextButton(onClick = { deleteRuleIdx = null }) { Text("Cancel") } }
+        NsConfirmDialog(
+            title = "Delete Split-DNS Rule",
+            body = "Remove rule for '${vm.hostRules.getOrNull(idx)?.pattern}'?",
+            confirmLabel = "Delete",
+            confirmColor = p.danger,
+            onConfirm = {
+                vm.deleteHostRule(idx)
+                deleteRuleIdx = null
+            },
+            onDismiss = { deleteRuleIdx = null }
         )
     }
 
     deleteGroupIdx?.let { idx ->
-        AlertDialog(
-            onDismissRequest = { deleteGroupIdx = null },
-            title = { Text("Remove List") },
-            text = { Text("Delete '${vm.ruleGroups.getOrNull(idx)?.name}' and its cached domain file?") },
-            confirmButton = { TextButton(onClick = { vm.deleteGroup(idx); deleteGroupIdx = null }) { Text("Remove", color = p.danger) } },
-            dismissButton = { TextButton(onClick = { deleteGroupIdx = null }) { Text("Cancel") } }
+        NsConfirmDialog(
+            title = "Remove List",
+            body = "Delete '${vm.ruleGroups.getOrNull(idx)?.name}' and its cached domain file?",
+            confirmLabel = "Remove",
+            confirmColor = p.danger,
+            onConfirm = {
+                vm.deleteGroup(idx)
+                deleteGroupIdx = null
+            },
+            onDismiss = { deleteGroupIdx = null }
         )
     }
 }

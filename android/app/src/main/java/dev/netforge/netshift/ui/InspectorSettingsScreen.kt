@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -170,21 +171,7 @@ private fun InspectorTab(vm: NetShiftViewModel, p: NsPalette) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Surface(
-                            color = routeColor.copy(alpha = 0.16f),
-                            border = BorderStroke(0.8.dp, routeColor.copy(alpha = 0.45f)),
-                            shape = RoundedCornerShape(5.dp)
-                        ) {
-                            Text(
-                                row.route,
-                                color = routeColor,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
+                        NsPillBadge(label = row.route, color = routeColor, mono = true)
                         Text(
                             "${row.elapsedMs}ms",
                             color = when {
@@ -233,21 +220,16 @@ private fun InspectorTab(vm: NetShiftViewModel, p: NsPalette) {
 
     pendingQuickRule?.let { (domain, kind) ->
         val actionLabel = if (kind == "block") "Block" else "Bypass"
-        AlertDialog(
-            onDismissRequest = { pendingQuickRule = null },
-            title = { Text("$actionLabel Domain?") },
-            text = { Text("Add a Split-DNS $actionLabel rule for '$domain'?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.quickRuleFromLog(domain, kind)
-                    pendingQuickRule = null
-                }) {
-                    Text(actionLabel, color = if (kind == "block") p.danger else p.primary)
-                }
+        NsConfirmDialog(
+            title = "$actionLabel Domain?",
+            body = "Add a Split-DNS $actionLabel rule for '$domain'?",
+            confirmLabel = actionLabel,
+            confirmColor = if (kind == "block") p.danger else p.primary,
+            onConfirm = {
+                vm.quickRuleFromLog(domain, kind)
+                pendingQuickRule = null
             },
-            dismissButton = {
-                TextButton(onClick = { pendingQuickRule = null }) { Text("Cancel") }
-            }
+            onDismiss = { pendingQuickRule = null }
         )
     }
 }
@@ -265,6 +247,7 @@ private fun SettingsTab(
     var proxyText by remember(vm.settings.appProxy) { mutableStateOf(vm.settings.appProxy) }
     var poisonText by remember(vm.settings.poisonIps) { mutableStateOf(vm.settings.poisonIps.joinToString("\n")) }
     var showBypassAppsSheet by remember { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -394,6 +377,41 @@ private fun SettingsTab(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onExportBackup, modifier = Modifier.weight(1f)) { Text("Export JSON") }
                         OutlinedButton(onClick = onImportBackup, modifier = Modifier.weight(1f)) { Text("Restore JSON") }
+                    }
+                }
+            }
+        }
+
+        // Updates & About
+        item {
+            NsCard(p = p) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Updates & About", fontWeight = FontWeight.Bold, color = p.textPrimary)
+                    Text(vm.updateInfoText, color = p.textMuted, fontSize = 12.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { vm.checkForUpdates() },
+                            enabled = !vm.busy,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Check Updates") }
+                        val dlUrl = vm.updateDownloadUrl
+                        if (!dlUrl.isNullOrBlank()) {
+                            Button(
+                                onClick = { uriHandler.openUri(dlUrl) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Download v${vm.updateVersion ?: ""}") }
+                        }
+                    }
+                    HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+                    Text("NetShift Android v2.6.2 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Shared Pure-Async Rust Core + Jetpack Compose Material 3", color = p.textMuted, fontSize = 11.5.sp)
+                    OutlinedButton(
+                        onClick = { uriHandler.openUri("https://github.com/NetForgeDev/NetShift") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open GitHub Repository")
                     }
                 }
             }

@@ -2,6 +2,8 @@ pub mod ipc_proto;
 
 #[cfg(unix)]
 pub mod unix_ipc;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod unix_monitor;
 
 #[cfg(windows)]
 pub mod windows;

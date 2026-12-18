@@ -2,6 +2,18 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.6.2] - 2026-12-18
+
+### Added
+- **Cross-OS Portable Backups (`backup_platform`):** Exported `.json` backups now transfer cleanly across Windows, Linux, macOS, and Android—automatically remapping incompatible OS-specific adapter targets to `Auto` and auto-syncing enabled Adblock/Split-DNS lists upon restore.
+- **Desktop Quick Power Toggle:** Added a sleek, minimal one-click Power button directly inside the sidebar's Engine Status card to toggle your active profile/engine from any tab.
+- **Android Bulk Split-DNS Editor:** Edit all Split-DNS & Hosts rules in bulk on Android using the exact same syntax as Desktop (`IP`, `block`, `bypass`, `dns://`, `proxy://`, `alias://`).
+- **Android Updates & About Section:** Check GitHub Releases (respecting your optional Download Proxy) and download matching ABI APKs directly, plus a quick link to the GitHub repository.
+
+### Fixed & Refactored
+- **Instant Android VPN Disconnect:** Closing `NetShiftVpnService` now deterministically closes Rust's duplicated TUN FD (`Arc<Mutex<Option<File>>>`) and Android's `ParcelFileDescriptor` immediately so the system `VPN` icon disappears without delay when tapping Stop.
+- **Android Compose Build Fix & DRY Cleanup:** Fixed Kotlin K2 generic type inference on `DraggableEndpoint`, extracted `fetch_and_store_blocklist` & `parse_portable_backup` into `netshift-core`, extracted shared `PollingMonitor` for Linux/macOS, and shared `NsCard` / `NsPillBadge` / `NsConfirmDialog` Compose components.
+
 ## [2.6.1] - 2026-12-18
 
 ### Added (Android)

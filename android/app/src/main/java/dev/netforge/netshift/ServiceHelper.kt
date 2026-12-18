@@ -108,6 +108,7 @@ object ServiceHelper {
     }
 
     fun stopAll(ctx: Context) {
+        NetShiftVpnService.activeInstance?.forceStopNow()
         ctx.stopService(Intent(ctx, NetShiftVpnService::class.java))
         ctx.stopService(Intent(ctx, LocalDnsForegroundService::class.java))
         NativeBridge.stopEngine()

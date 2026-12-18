@@ -58,6 +58,12 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var testMatchResult by mutableStateOf("")
         private set
+    var updateInfoText by mutableStateOf("Check GitHub for new Android releases.")
+        private set
+    var updateDownloadUrl by mutableStateOf<String?>(null)
+        private set
+    var updateVersion by mutableStateOf<String?>(null)
+        private set
     var toastMessage by mutableStateOf<String?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -248,8 +254,9 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopEngine() {
         ServiceHelper.stopAll(ctx)
+        status = status.copy(running = false, vpnAttached = false, boundAddr = "")
         viewModelScope.launch {
-            delay(200)
+            delay(250)
             refreshAll()
         }
     }
@@ -472,12 +479,25 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun exportBackup(): String {
-        val copy = JSONObject(rawStoreObj.toString())
-        copy.remove("active_local_profile")
-        copy.remove("active_local_adapter")
-        return copy.toString(2)
+    fun exportHostRulesBulk(): String = NativeBridge.exportHostRulesBulk()
+
+    fun saveHostRulesBulk(rawText: String, onSuccess: () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = JSONObject(NativeBridge.saveHostRulesBulk(rawText))
+            val fresh = NativeBridge.getStoreJson()
+            withContext(Dispatchers.Main) {
+                if (res.optBoolean("ok", false)) {
+                    parseStore(fresh)
+                    onSuccess()
+                    showToast("Saved ${res.optInt("count")} Split-DNS rules")
+                } else {
+                    showToast(res.optString("error", "Invalid rule syntax"))
+                }
+            }
+        }
     }
+
+    fun exportBackup(): String = NativeBridge.exportBackupJson()
 
     fun importBackup(raw: String) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -486,9 +506,41 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 if (res.optBoolean("ok", false)) {
                     parseStore(fresh)
-                    showToast("Backup restored")
+                    val enabledGroups = ruleGroups.filter { it.enabled && it.sourceUrl.isNotBlank() }
+                    if (enabledGroups.isEmpty()) {
+                        showToast("Portable backup restored")
+                    } else {
+                        showToast("Backup restored · syncing ${enabledGroups.size} list(s)...")
+                        enabledGroups.forEach { g ->
+                            fetchOrUpdateGroup(g.id, g.name, g.sourceUrl, g.actionJson())
+                        }
+                    }
                 } else {
                     showToast(res.optString("error", "Restore failed"))
+                }
+            }
+        }
+    }
+
+    fun checkForUpdates() {
+        busy = true
+        updateInfoText = "Checking GitHub Releases..."
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = JSONObject(NativeBridge.checkLatestRelease(abi))
+            withContext(Dispatchers.Main) {
+                busy = false
+                if (!res.optBoolean("ok", false)) {
+                    updateInfoText = res.optString("error", "Update check failed")
+                } else if (res.optBoolean("available", false)) {
+                    val ver = res.optString("version")
+                    updateVersion = ver
+                    updateDownloadUrl = res.optString("download_url")
+                    updateInfoText = "New release v$ver is available!"
+                } else {
+                    updateVersion = null
+                    updateDownloadUrl = null
+                    updateInfoText = "You are on the latest version (v${res.optString("current", "2.6.2")})."
                 }
             }
         }

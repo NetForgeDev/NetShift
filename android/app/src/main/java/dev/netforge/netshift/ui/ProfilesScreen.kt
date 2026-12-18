@@ -203,19 +203,16 @@ fun ProfilesScreen(
     }
 
     deleteConfirmName?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteConfirmName = null },
-            title = { Text("Delete Profile") },
-            text = { Text("Permanently delete '$target'?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.deleteProfile(target)
-                    deleteConfirmName = null
-                }) { Text("Delete", color = p.danger) }
+        NsConfirmDialog(
+            title = "Delete Profile",
+            body = "Permanently delete '$target'?",
+            confirmLabel = "Delete",
+            confirmColor = p.danger,
+            onConfirm = {
+                vm.deleteProfile(target)
+                deleteConfirmName = null
             },
-            dismissButton = {
-                TextButton(onClick = { deleteConfirmName = null }) { Text("Cancel") }
-            }
+            onDismiss = { deleteConfirmName = null }
         )
     }
 }
@@ -234,11 +231,10 @@ private fun ProfileEditorSheet(
     var strategy by remember { mutableStateOf(initial?.strategy ?: "failover") }
     var pinned by remember { mutableStateOf(initial?.pinned ?: false) }
     var nextId by remember { mutableLongStateOf((initial?.dnsList?.size ?: 0).toLong() + 1L) }
-    var dnsList by remember {
-        mutableStateOf(
-            initial?.dnsList?.mapIndexed { idx, ep -> DraggableEndpoint(idx.toLong(), ep) } ?: emptyList()
-        )
+    val seedList: List<DraggableEndpoint> = remember(initial) {
+        initial?.dnsList?.mapIndexed { idx, ep -> DraggableEndpoint(idx.toLong(), ep) }.orEmpty()
     }
+    var dnsList by remember { mutableStateOf<List<DraggableEndpoint>>(seedList) }
     var draggingId by remember { mutableStateOf<Long?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 

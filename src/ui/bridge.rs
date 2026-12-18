@@ -37,9 +37,9 @@ use crate::platform::os::monitor::NetworkMonitor;
 use crate::platform::os::{apply, extras, inspect, ipc, service};
 use crate::platform::{CurrentBackend, NetworkBackend};
 use crate::storage::{
-    BackgroundMode, ProfileStore, ThemePreset, default_config_path, delete_blocklist_file,
-    export_profile_json, import_global_presets, load_stats, load_store, migrate_legacy_json,
-    sanitize_group_id, save_stats, save_store,
+    BackgroundMode, ThemePreset, blocklist_file_path, default_config_path,
+    delete_blocklist_file, export_backup_json, export_profile_json, import_global_presets,
+    load_stats, load_store, parse_portable_backup, sanitize_group_id, save_stats, save_store,
 };
 use crate::updater::{
     CURRENT_VERSION, REPO_URL, check_latest_release, download_and_apply_update,
@@ -510,6 +510,81 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
     {
         let weak = app.as_weak();
         let st_arc = state.clone();
+        app.on_toggle_quick_power(move || {
+            let (is_running, active_name, fallback_name) = st_arc
+                .lock()
+                .ok()
+                .map(|st| {
+                    let running = st.engine_status.running;
+                    let act = st
+                        .engine_status
+                        .active_profile
+                        .clone()
+                        .or_else(|| {
+                            st.selected_adapter()
+                                .and_then(|a| st.active_names_for(&a.name).into_iter().next())
+                        });
+                    let fb = st
+                        .store
+                        .active_local_profile
+                        .clone()
+                        .or_else(|| st.store.profiles.iter().find(|p| p.pinned).map(|p| p.name.clone()))
+                        .or_else(|| st.store.profiles.first().map(|p| p.name.clone()));
+                    (running, act, fb)
+                })
+                .unwrap_or((false, None, None));
+
+            if is_running || active_name.is_some() {
+                let Some(adp) = st_arc
+                    .lock()
+                    .ok()
+                    .and_then(|st| st.selected_adapter().map(|a| a.name.clone()))
+                else {
+                    return;
+                };
+                if let Some(app) = weak.upgrade() {
+                    app.set_busy(true);
+                }
+                let w2 = weak.clone();
+                let s2 = st_arc.clone();
+                std::thread::spawn(move || {
+                    let res = if let Some(pname) = active_name {
+                        let cfg_path = s2
+                            .lock()
+                            .map(|s| s.config_path.clone())
+                            .unwrap_or_else(|_| default_config_path());
+                        if ipc::is_daemon_alive() {
+                            let _ = ipc::send_request(&IpcRequest::HandoffStop);
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                        reset_profile_direct(&cfg_path, &pname)
+                    } else {
+                        CurrentBackend
+                            .reset_adapter(&adp, false, true)
+                            .map(|()| format!("Disconnected DNS on '{adp}'"))
+                            .map_err(|e| e.to_string())
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = w2.upgrade() {
+                            app.set_busy(false);
+                        }
+                        match res {
+                            Ok(m) => show_toast(&w2, &s2, 1, m),
+                            Err(e) => show_toast(&w2, &s2, 3, e),
+                        }
+                        refresh_snapshot_async(w2, s2);
+                    });
+                });
+            } else if let Some(target_prof) = fallback_name {
+                trigger_apply_profile(weak.clone(), st_arc.clone(), target_prof);
+            } else {
+                show_toast(&weak, &st_arc, 2, "Create or import a DNS profile first");
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
         app.on_relaunch_admin(move || match extras::relaunch_as_admin() {
             Ok(()) => std::process::exit(0),
             Err(e) => show_toast(&weak, &st_arc, 3, e.to_string()),
@@ -860,8 +935,7 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                     });
                 }
                 PendingConfirm::RestoreBackup(restored) => {
-                    if let Ok(mut st) = st_arc.lock() {
-                        // Preserve currently running local adapter/profile binding safely
+                    let missing_jobs: Vec<(usize, String, String)> = if let Ok(mut st) = st_arc.lock() {
                         let active_p = st.store.active_local_profile.clone();
                         let active_a = st.store.active_local_adapter.clone();
                         st.store = *restored;
@@ -871,23 +945,79 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                         {
                             st.store.active_local_profile = active_p;
                             st.store.active_local_adapter = active_a;
-                        } else {
-                            st.store.active_local_profile = None;
-                            st.store.active_local_adapter = None;
                         }
                         let _ = st.save();
                         if let Some(app) = weak.upgrade() {
                             app.set_poison_ips_text(st.store.settings.poison_ips.join("\n").into());
                             sync_all_ui(&app, &st);
                         }
-                    }
+                        st.store
+                            .rule_groups
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, g)| {
+                                g.enabled
+                                    && !g.source_url.trim().is_empty()
+                                    && !blocklist_file_path(&st.config_path, &g.id).exists()
+                            })
+                            .map(|(i, g)| {
+                                let gid = if g.id.is_empty() {
+                                    sanitize_group_id(&g.name)
+                                } else {
+                                    g.id.clone()
+                                };
+                                (i, gid, g.source_url.clone())
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     notify_engine_reload();
-                    show_toast(
-                        &weak,
-                        &st_arc,
-                        1,
-                        "Backup restored (run 'Update All' in Adblock if lists need download)",
-                    );
+                    if missing_jobs.is_empty() {
+                        show_toast(&weak, &st_arc, 1, "Portable backup restored");
+                    } else {
+                        show_toast(
+                            &weak,
+                            &st_arc,
+                            0,
+                            format!("Backup restored · syncing {} missing list(s)...", missing_jobs.len()),
+                        );
+                        let w2 = weak.clone();
+                        let s2 = st_arc.clone();
+                        let (cfg_path, app_proxy) = st_arc
+                            .lock()
+                            .map(|st| (st.config_path.clone(), st.store.settings.app_proxy.clone()))
+                            .unwrap_or_else(|_| (default_config_path(), String::new()));
+                        std::thread::spawn(move || {
+                            let proxy = non_empty_proxy(&app_proxy);
+                            let mut synced = Vec::new();
+                            for (i, gid, url) in missing_jobs {
+                                if let Ok((u, c, stamp)) =
+                                    fetch_and_store_blocklist(&cfg_path, &gid, &url, proxy)
+                                {
+                                    synced.push((i, gid, u, c, stamp));
+                                }
+                            }
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Ok(mut st) = s2.lock() {
+                                    for (i, gid, u, c, stamp) in synced {
+                                        if let Some(g) = st.store.rule_groups.get_mut(i) {
+                                            g.id = gid;
+                                            g.source_url = u;
+                                            g.rule_count = c;
+                                            g.last_updated = stamp;
+                                        }
+                                    }
+                                    let _ = st.save();
+                                    if let Some(app) = w2.upgrade() {
+                                        sync_all_ui(&app, &st);
+                                    }
+                                }
+                                notify_engine_reload();
+                                show_toast(&w2, &s2, 1, "Backup & blocklists synced");
+                            });
+                        });
+                    }
                 }
                 PendingConfirm::InstallUpdate => {
                     let (rel, app_proxy) = st_arc
@@ -2880,11 +3010,7 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                 return;
             };
             let res = st_arc.lock().map_err(|_| "State lock error".to_string()).and_then(|st| {
-                let mut export = st.store.clone();
-                // Keep backup clean of transient runtime state
-                export.active_local_profile = None;
-                export.active_local_adapter = None;
-                let json = serde_json::to_string_pretty(&export).map_err(|e| e.to_string())?;
+                let json = export_backup_json(&st.store).map_err(|e| e.to_string())?;
                 std::fs::write(&dest, json).map_err(|e| e.to_string())
             });
             match res {
@@ -2905,15 +3031,13 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
             let Some(src) = extras::pick_open_json_file() else {
                 return;
             };
+            let adapter_names: Vec<String> = st_arc
+                .lock()
+                .map(|st| st.adapters.iter().map(|a| a.name.clone()).collect())
+                .unwrap_or_default();
             let parsed = std::fs::read_to_string(&src)
                 .map_err(|e| e.to_string())
-                .and_then(|raw| {
-                    let mut val: serde_json::Value =
-                        serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {e}"))?;
-                    migrate_legacy_json(&mut val);
-                    serde_json::from_value::<ProfileStore>(val)
-                        .map_err(|e| format!("Invalid NetShift backup format: {e}"))
-                });
+                .and_then(|raw| parse_portable_backup(&raw, &adapter_names));
             match parsed {
                 Ok(store) => {
                     let p_cnt = store.profiles.len();
