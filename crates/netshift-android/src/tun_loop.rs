@@ -1,10 +1,13 @@
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use netshift_core::dns_engine::server::LocalDnsServer;
+#[cfg(unix)]
 use netshift_core::tun_dns::{build_udp_dns_reply, extract_udp_dns_packet};
 
 #[cfg(unix)]

@@ -57,7 +57,7 @@ object ServiceHelper {
             .setSmallIcon(R.drawable.ic_tile_netshift)
             .setOngoing(true)
             .setContentIntent(openIntent)
-            .addAction(Notification.Action.Builder(null, "Stop", stopPending).build())
+            .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Stop", stopPending).build())
             .build()
     }
 

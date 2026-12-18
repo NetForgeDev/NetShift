@@ -7,7 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dns_engine::log::{ServiceFileLogger, local_hm, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer, ProxyPidGuard};
+#[cfg(windows)]
 use std::net::SocketAddr;
+#[cfg(windows)]
 use std::time::Instant;
 use crate::domain::hosts::{
     CompactBlocklist, collect_effective_rules, normalize_blocklist_url, parse_blocklist_domains,

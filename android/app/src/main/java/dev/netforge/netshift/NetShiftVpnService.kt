@@ -66,7 +66,7 @@ class NetShiftVpnService : VpnService() {
             builder.addDisallowedApplication(packageName)
         } catch (_: Throwable) {
         }
-        for pkg in EnginePreferences.getBypassApps(this) {
+        for (pkg in EnginePreferences.getBypassApps(this)) {
             try {
                 builder.addDisallowedApplication(pkg)
             } catch (_: Throwable) {
