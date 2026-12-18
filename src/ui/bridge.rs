@@ -68,6 +68,19 @@ fn send_ipc_ok(req: IpcRequest, default_ok: &str) -> Result<String, String> {
     }
 }
 
+fn update_setting_and_reload<F>(state: &Arc<Mutex<AppState>>, reload_engine: bool, f: F)
+where
+    F: FnOnce(&mut crate::storage::AppSettings),
+{
+    if let Ok(mut st) = state.lock() {
+        f(&mut st.store.settings);
+        let _ = st.save();
+    }
+    if reload_engine {
+        notify_engine_reload();
+    }
+}
+
 fn update_editor_suggestions(app: &AppWindow, st: &AppState, field_idx: i32, query: &str) {
     let Some(field) = SuggestField::from_index(field_idx) else {
         app.set_ed_suggest_field(0);
@@ -2743,31 +2756,19 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
     {
         let st_arc = state.clone();
         app.on_toggle_fastest_ip(move |v| {
-            if let Ok(mut st) = st_arc.lock() {
-                st.store.settings.optimize_fastest_ip = v;
-                let _ = st.save();
-            }
-            notify_engine_reload();
+            update_setting_and_reload(&st_arc, true, |s| s.optimize_fastest_ip = v);
         });
     }
     {
         let st_arc = state.clone();
         app.on_toggle_serve_stale(move |v| {
-            if let Ok(mut st) = st_arc.lock() {
-                st.store.settings.serve_stale_cache = v;
-                let _ = st.save();
-            }
-            notify_engine_reload();
+            update_setting_and_reload(&st_arc, true, |s| s.serve_stale_cache = v);
         });
     }
     {
         let st_arc = state.clone();
         app.on_toggle_skip_https(move |v| {
-            if let Ok(mut st) = st_arc.lock() {
-                st.store.settings.skip_https_svcb = v;
-                let _ = st.save();
-            }
-            notify_engine_reload();
+            update_setting_and_reload(&st_arc, true, |s| s.skip_https_svcb = v);
         });
     }
     {
@@ -2832,10 +2833,7 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
     {
         let st_arc = state.clone();
         app.on_toggle_auto_updates(move |v| {
-            if let Ok(mut st) = st_arc.lock() {
-                st.store.settings.auto_check_updates = v;
-                let _ = st.save();
-            }
+            update_setting_and_reload(&st_arc, false, |s| s.auto_check_updates = v);
         });
     }
     {

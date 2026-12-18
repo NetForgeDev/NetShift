@@ -80,15 +80,16 @@ private fun InspectorTab(vm: NetShiftViewModel, p: NsPalette) {
             Card(colors = CardDefaults.cardColors(containerColor = p.bgSurface), border = BorderStroke(1.dp, p.border)) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
+                        NsTextInput(
                             value = lookupDomain,
                             onValueChange = { lookupDomain = it },
+                            p = p,
+                            mono = true,
                             modifier = Modifier.weight(1f),
-                            placeholder = { Text("Lookup domain...") },
-                            singleLine = true
+                            placeholder = "Lookup domain..."
                         )
-                        Button(onClick = { vm.runLookup(lookupDomain, 1) }, enabled = !vm.busy) { Text("A") }
-                        FilledTonalButton(onClick = { vm.runLineQuality() }, enabled = !vm.busy) { Text("Line") }
+                        Button(onClick = { vm.runLookup(lookupDomain, 1) }, enabled = !vm.busy, modifier = Modifier.height(42.dp)) { Text("A") }
+                        FilledTonalButton(onClick = { vm.runLineQuality() }, enabled = !vm.busy, modifier = Modifier.height(42.dp)) { Text("Line") }
                     }
                     if (vm.lookupResult.isNotEmpty()) {
                         Text(vm.lookupResult, color = p.accent, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
@@ -129,12 +130,13 @@ private fun InspectorTab(vm: NetShiftViewModel, p: NsPalette) {
                     }
                 }
             }
-            OutlinedTextField(
+            NsTextInput(
                 value = logSearch,
                 onValueChange = { logSearch = it },
+                p = p,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Filter live queries...") },
-                singleLine = true
+                placeholder = "Filter live queries...",
+                leadingSearch = true
             )
             Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(0 to "All", 1 to "Blocked", 2 to "Errors", 3 to "Rules").forEach { (id, lbl) ->
@@ -283,23 +285,25 @@ private fun SettingsTab(
 
         // Engine & Per-App Bypass
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = p.bgSurface), border = BorderStroke(1.dp, p.border)) {
+            NsCard(p = p) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Android Engine & VPN Bypass", fontWeight = FontWeight.Bold, color = p.textPrimary)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                        NsTextInput(
                             value = portText,
-                            onValueChange = { portText = it.filter { c -> c.isDigit() } },
-                            label = { Text("Local Port (1024-65535)") },
-                            singleLine = true,
+                            onValueChange = { portText = it },
+                            p = p,
+                            mono = true,
+                            digitsOnly = true,
+                            label = "Local Port (1024-65535)",
                             modifier = Modifier.weight(1f)
                         )
-                        FilledTonalButton(onClick = { vm.updateLocalPort(portText.toIntOrNull() ?: 1053) }) { Text("Save") }
+                        FilledTonalButton(
+                            onClick = { vm.updateLocalPort(portText.toIntOrNull() ?: 1053) },
+                            modifier = Modifier.height(42.dp)
+                        ) { Text("Save") }
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Start Automatically on Boot", color = p.textPrimary, fontSize = 13.5.sp)
-                        Switch(checked = vm.autoStartOnBoot, onCheckedChange = { vm.toggleBootAutostart(it) })
-                    }
+                    NsToggleRow("Start Automatically on Boot", vm.autoStartOnBoot, { vm.toggleBootAutostart(it) }, p)
                     OutlinedButton(
                         onClick = {
                             vm.loadInstalledApps()
@@ -317,48 +321,46 @@ private fun SettingsTab(
 
         // Speed, ECS & Proxy
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = p.bgSurface), border = BorderStroke(1.dp, p.border)) {
+            NsCard(p = p) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Speed, ECS & Privacy", fontWeight = FontWeight.Bold, color = p.textPrimary)
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Serve-Stale + Prefetch Cache", color = p.textPrimary, fontSize = 13.5.sp)
-                        Switch(checked = vm.settings.serveStaleCache, onCheckedChange = { vm.updateSettings(vm.settings.copy(serveStaleCache = it)) })
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Zero-Latency Multi-IP Optimizer", color = p.textPrimary, fontSize = 13.5.sp)
-                        Switch(checked = vm.settings.optimizeFastestIp, onCheckedChange = { vm.updateSettings(vm.settings.copy(optimizeFastestIp = it)) })
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Fast-Skip HTTPS/SVCB (QTYPE 65)", color = p.textPrimary, fontSize = 13.5.sp)
-                        Switch(checked = vm.settings.skipHttpsSvcb, onCheckedChange = { vm.updateSettings(vm.settings.copy(skipHttpsSvcb = it)) })
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
+                    NsToggleRow("Serve-Stale + Prefetch Cache", vm.settings.serveStaleCache, { vm.updateSettings(vm.settings.copy(serveStaleCache = it)) }, p)
+                    NsToggleRow("Zero-Latency Multi-IP Optimizer", vm.settings.optimizeFastestIp, { vm.updateSettings(vm.settings.copy(optimizeFastestIp = it)) }, p)
+                    NsToggleRow("Fast-Skip HTTPS/SVCB (QTYPE 65)", vm.settings.skipHttpsSvcb, { vm.updateSettings(vm.settings.copy(skipHttpsSvcb = it)) }, p)
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                        NsTextInput(
                             value = ecsText,
                             onValueChange = { ecsText = it },
-                            label = { Text("EDNS Subnet (ISP IPv4/24)") },
-                            singleLine = true,
+                            p = p,
+                            mono = true,
+                            label = "EDNS Subnet (ISP IPv4/24)",
+                            placeholder = "e.g., 5.237.213.0/24",
                             modifier = Modifier.weight(1f)
                         )
-                        FilledTonalButton(onClick = { vm.detectEcsSubnet() }) { Text("Detect") }
-                        FilledTonalButton(onClick = { vm.updateSettings(vm.settings.copy(ecsSubnet = ecsText.trim()), "ECS saved") }) { Text("Save") }
+                        FilledTonalButton(onClick = { vm.detectEcsSubnet() }, modifier = Modifier.height(42.dp)) { Text("Detect") }
+                        FilledTonalButton(onClick = { vm.updateSettings(vm.settings.copy(ecsSubnet = ecsText.trim()), "ECS saved") }, modifier = Modifier.height(42.dp)) { Text("Save") }
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                        NsTextInput(
                             value = proxyText,
                             onValueChange = { proxyText = it },
-                            label = { Text("Blocklist Download Proxy") },
-                            singleLine = true,
+                            p = p,
+                            mono = true,
+                            label = "Blocklist & Update Proxy",
+                            placeholder = "socks5://127.0.0.1:10808",
                             modifier = Modifier.weight(1f)
                         )
-                        FilledTonalButton(onClick = { vm.updateSettings(vm.settings.copy(appProxy = proxyText.trim()), "Proxy saved") }) { Text("Save") }
+                        FilledTonalButton(onClick = { vm.updateSettings(vm.settings.copy(appProxy = proxyText.trim()), "Proxy saved") }, modifier = Modifier.height(42.dp)) { Text("Save") }
                     }
-                    OutlinedTextField(
+                    NsTextInput(
                         value = poisonText,
                         onValueChange = { poisonText = it },
-                        label = { Text("Poisoned / Filter IPs (one per line)") },
-                        minLines = 2,
+                        p = p,
+                        mono = true,
                         maxLines = 4,
+                        label = "Poisoned / Filter IPs (one per line)",
+                        placeholder = "10.10.34.35",
                         modifier = Modifier.fillMaxWidth()
                     )
                     FilledTonalButton(onClick = {
@@ -403,7 +405,7 @@ private fun SettingsTab(
                         }
                     }
                     HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-                    Text("NetShift Android v2.6.3 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("NetShift Android v2.6.4 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     Text("Shared Pure-Async Rust Core + Jetpack Compose Material 3", color = p.textMuted, fontSize = 11.5.sp)
                     OutlinedButton(
                         onClick = { uriHandler.openUri("https://github.com/NetForgeDev/NetShift") },
@@ -431,7 +433,7 @@ private fun SettingsTab(
             Column(modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Per-App VPN Bypass", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = p.textPrimary)
                 Text("Selected apps skip NetShift's VpnService and use the system DNS directly.", fontSize = 12.sp, color = p.textMuted)
-                OutlinedTextField(value = appQuery, onValueChange = { appQuery = it }, placeholder = { Text("Search apps...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                NsTextInput(value = appQuery, onValueChange = { appQuery = it }, p = p, placeholder = "Search apps...", leadingSearch = true, modifier = Modifier.fillMaxWidth())
                 LazyColumn(modifier = Modifier.weight(1f)) {
                     items(apps, key = { it.packageName }) { app ->
                         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

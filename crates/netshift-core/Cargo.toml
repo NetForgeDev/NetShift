@@ -1,6 +1,6 @@
 [package]
 name = "netshift-core"
-version = "2.6.3"
+version = "2.6.4"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-only"

@@ -7,7 +7,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -17,10 +16,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,38 +65,14 @@ fun ProfilesScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    modifier = Modifier.weight(1f).height(42.dp),
-                    color = p.bgSurface,
-                    border = BorderStroke(1.dp, p.border),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp), tint = p.textMuted)
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (search.isEmpty()) {
-                                Text("Search profiles...", color = p.textMuted, fontSize = 13.sp, maxLines = 1)
-                            }
-                            BasicTextField(
-                                value = search,
-                                onValueChange = { search = it },
-                                singleLine = true,
-                                cursorBrush = SolidColor(p.primary),
-                                textStyle = TextStyle(color = p.textPrimary, fontSize = 13.sp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (search.isNotEmpty()) {
-                            IconButton(modifier = Modifier.size(24.dp), onClick = { search = "" }) {
-                                Icon(Icons.Rounded.Close, "Clear", modifier = Modifier.size(16.dp), tint = p.textMuted)
-                            }
-                        }
-                    }
-                }
+                NsTextInput(
+                    value = search,
+                    onValueChange = { search = it },
+                    p = p,
+                    modifier = Modifier.weight(1f),
+                    placeholder = "Search profiles...",
+                    leadingSearch = true
+                )
                 Surface(
                     onClick = { if (!vm.benching && vm.profiles.isNotEmpty()) vm.runBenchmark() },
                     modifier = Modifier.height(42.dp),
@@ -316,11 +289,12 @@ private fun ProfileEditorSheet(
                 fontSize = 18.sp,
                 color = p.textPrimary
             )
-            OutlinedTextField(
+            NsTextInput(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Profile Name") },
-                singleLine = true,
+                p = p,
+                label = "Profile Name",
+                placeholder = "e.g., Cloudflare DoH",
                 modifier = Modifier.fillMaxWidth()
             )
             Text("Upstream Strategy", color = p.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -456,29 +430,32 @@ private fun ProfileEditorSheet(
                 }
             }
 
-            OutlinedTextField(
+            NsTextInput(
                 value = newTarget,
                 onValueChange = { newTarget = it },
-                label = {
-                    Text(
-                        when (newKind) {
-                            "do_h" -> "DoH URL (https://...)"
-                            "proxy" -> "Proxy URL (socks5://127.0.0.1:10808)"
-                            "do_t", "do_q" -> "Host:Port (e.g. one.one.one.one:853)"
-                            else -> "IPv4/IPv6 DNS (e.g. 1.1.1.1)"
-                        }
-                    )
+                p = p,
+                mono = true,
+                label = when (newKind) {
+                    "do_h" -> "DoH URL (https://...)"
+                    "proxy" -> "Proxy URL (socks5://127.0.0.1:10808)"
+                    "do_t", "do_q" -> "Host:Port"
+                    else -> "IPv4 / IPv6 DNS"
                 },
-                singleLine = true,
+                placeholder = when (newKind) {
+                    "do_h" -> "https://cloudflare-dns.com/dns-query"
+                    "proxy" -> "socks5://127.0.0.1:10808"
+                    "do_t", "do_q" -> "one.one.one.one:853"
+                    else -> "1.1.1.1"
+                },
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
+            NsTextInput(
                 value = newSecondary,
                 onValueChange = { newSecondary = it },
-                label = {
-                    Text(if (newKind == "proxy") "Upstream DNS (e.g. https://1.1.1.1/dns-query)" else "Alt IP / Bootstrap IP (Optional)")
-                },
-                singleLine = true,
+                p = p,
+                mono = true,
+                label = if (newKind == "proxy") "Upstream DNS" else "Alt IP / Bootstrap IP (Optional)",
+                placeholder = if (newKind == "proxy") "https://1.1.1.1/dns-query" else "Optional",
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedButton(

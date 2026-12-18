@@ -73,7 +73,7 @@ type LatencyMap = Mutex<HashMap<String, f32>>;
 type FastestIpCache = Mutex<HashMap<String, (Ipv4Addr, Instant)>>;
 
 struct SharedEngine {
-    cfg: RwLock<EngineConfig>,
+    cfg: RwLock<Arc<EngineConfig>>,
     cache: DnsCache,
     flight: Arc<Singleflight>,
     fastest_cache: FastestIpCache,
@@ -112,6 +112,36 @@ fn check_proxy_sender(cfg: &EngineConfig, peer: Option<SocketAddr>, is_tcp: bool
         return false;
     };
     guard.is_proxy_sender(addr, is_tcp, &cfg.endpoints)
+}
+
+fn compute_skip_proxy(
+    shared: &SharedEngine,
+    cfg: &EngineConfig,
+    peer: Option<SocketAddr>,
+    is_tcp: bool,
+    qname: &str,
+) -> bool {
+    check_proxy_sender(cfg, peer, is_tcp)
+        || is_transport_host(cfg, qname)
+        || shared
+            .bypass_domains
+            .lock()
+            .ok()
+            .and_then(|m| m.get(qname).copied())
+            .is_some_and(|e| e > Instant::now())
+}
+
+fn prepare_upstream_query<'a>(
+    cfg: &EngineConfig,
+    query: &'a [u8],
+    ecs_buf: &'a mut Vec<u8>,
+) -> &'a [u8] {
+    if let Some(ecs) = parse_ecs_v4(&cfg.ecs_subnet) {
+        *ecs_buf = inject_edns_client_subnet(query, ecs);
+        ecs_buf.as_slice()
+    } else {
+        query
+    }
 }
 
 fn url_host(raw: &str) -> Option<String> {
@@ -545,14 +575,7 @@ async fn refresh_cache_background(
         .read()
         .map(|g| g.clone())
         .unwrap_or_else(|e| e.into_inner().clone());
-    let skip_proxy = skip_proxy_flag
-        || is_transport_host(&cfg, &q.qname)
-        || shared
-            .bypass_domains
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&q.qname).copied())
-            .is_some_and(|e| e > Instant::now());
+    let skip_proxy = skip_proxy_flag || compute_skip_proxy(&shared, &cfg, None, false, &q.qname);
     let FlightAcquire::Leader(leader) = shared
         .flight
         .acquire((q.qname.clone(), q.qtype, skip_proxy))
@@ -565,13 +588,8 @@ async fn refresh_cache_background(
         .filter(|e| e.enabled && !(skip_proxy && e.kind == DnsEndpointKind::Proxy))
         .cloned()
         .collect();
-    let upstream_pkt_owned;
-    let upstream_query: &[u8] = if let Some(ecs) = parse_ecs_v4(&cfg.ecs_subnet) {
-        upstream_pkt_owned = inject_edns_client_subnet(&query, ecs);
-        &upstream_pkt_owned
-    } else {
-        &query
-    };
+    let mut ecs_buf = Vec::new();
+    let upstream_query = prepare_upstream_query(&cfg, &query, &mut ecs_buf);
     let mut outcome = query_candidates_async(&shared, &cfg, candidates, upstream_query).await;
     if outcome.is_err()
         && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled))
@@ -824,14 +842,7 @@ async fn resolve_query_core(
     }
 
     // 4. Proxy Loop Protection + Singleflight Request Coalescing
-    let skip_proxy = check_proxy_sender(&cfg, peer, is_tcp)
-        || is_transport_host(&cfg, &q.qname)
-        || shared
-            .bypass_domains
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&q.qname).copied())
-            .is_some_and(|e| e > Instant::now());
+    let skip_proxy = compute_skip_proxy(&shared, &cfg, peer, is_tcp, &q.qname);
 
     let leader = if !bypass_cache {
         match shared
@@ -878,13 +889,8 @@ async fn resolve_query_core(
         .cloned()
         .collect();
 
-    let upstream_pkt_owned;
-    let upstream_query: &[u8] = if let Some(ecs) = parse_ecs_v4(&cfg.ecs_subnet) {
-        upstream_pkt_owned = inject_edns_client_subnet(query, ecs);
-        &upstream_pkt_owned
-    } else {
-        query
-    };
+    let mut ecs_buf = Vec::new();
+    let upstream_query = prepare_upstream_query(&cfg, query, &mut ecs_buf);
     let mut outcome = query_candidates_async(&shared, &cfg, candidates, upstream_query).await;
     if outcome.is_err() && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled)) {
         match resolve_direct_bypass_async(&cfg, query).await {
@@ -1107,7 +1113,7 @@ impl LocalDnsServer {
         let ring_log = RingLog::default();
         ring_log.set_max_entries(max_logs);
         let shared = Arc::new(SharedEngine {
-            cfg: RwLock::new(cfg),
+            cfg: RwLock::new(Arc::new(cfg)),
             cache: DnsCache::default(),
             flight: Arc::new(Singleflight::default()),
             fastest_cache: Mutex::new(HashMap::new()),
@@ -1175,7 +1181,7 @@ impl LocalDnsServer {
     pub fn update_config(&self, cfg: EngineConfig) {
         self.shared.ring_log.set_max_entries(cfg.max_log_entries);
         if let Ok(mut w) = self.shared.cfg.write() {
-            *w = cfg;
+            *w = Arc::new(cfg);
         }
         self.shared.cache.clear();
         self.shared.flight.clear();

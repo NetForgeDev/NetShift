@@ -2,6 +2,13 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.6.4] - 2026-12-18
+
+### Added & Improved
+- **Smooth Horizontally-Scrollable Inputs Across Android (`NsTextInput`):** Upgraded every single-line and multi-line text field on Android to `TextFieldState` + `ScrollState` so long DoH/Proxy/Blocklist URLs and rules pan smoothly under touch drag and cursor movement, with quick Clear `×` buttons.
+- **Zero-Allocation DNS Engine Config (`Arc<EngineConfig>`):** Switched `SharedEngine::cfg` to `RwLock<Arc<EngineConfig>>`, eliminating per-query cloning of endpoint, host-rule, and filter-IP vectors on every DNS request.
+- **DRY Cleanup:** Consolidated `compute_skip_proxy` & `prepare_upstream_query` in `server.rs`, `update_setting_and_reload` in `bridge.rs`, and `NsToggleRow` + `NsTextInput` across Android screens.
+
 ## [2.6.3] - 2026-12-18
 
 ### Fixed (Android)

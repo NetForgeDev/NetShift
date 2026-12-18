@@ -1,13 +1,24 @@
 package dev.netforge.netshift.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -79,4 +90,141 @@ fun NsConfirmDialog(
             }
         }
     )
+}
+
+@Composable
+fun NsToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    p: NsPalette,
+    subtitle: String = ""
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, color = p.textMuted, fontSize = 11.sp)
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/**
+ * Scrollable single-line or multi-line input powered by `TextFieldState` so long URLs,
+ * domains, and rules pan smoothly with touch drag & cursor dragging on mobile screens.
+ */
+@Composable
+fun NsTextInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    p: NsPalette,
+    modifier: Modifier = Modifier,
+    label: String = "",
+    placeholder: String = "",
+    mono: Boolean = false,
+    digitsOnly: Boolean = false,
+    leadingSearch: Boolean = false,
+    maxLines: Int = 1
+) {
+    val state = rememberTextFieldState(initialText = value)
+    val scrollState = rememberScrollState()
+    var focused by remember { mutableStateOf(false) }
+    var lastEmitted by remember { mutableStateOf(value) }
+    val latestOnChange by rememberUpdatedState(onValueChange)
+
+    LaunchedEffect(value) {
+        if (value != lastEmitted && state.text.toString() != value) {
+            lastEmitted = value
+            state.setTextAndPlaceCursorAtEnd(value)
+        }
+    }
+
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collect { raw ->
+            val clean = if (digitsOnly) raw.filter { it.isDigit() } else raw
+            if (clean != raw) {
+                state.setTextAndPlaceCursorAtEnd(clean)
+            }
+            if (clean != lastEmitted) {
+                lastEmitted = clean
+                latestOnChange(clean)
+            }
+        }
+    }
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (label.isNotEmpty()) {
+            Text(label, color = p.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        }
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (maxLines == 1) Modifier.height(42.dp) else Modifier.heightIn(min = 84.dp, max = 340.dp)),
+            color = p.bgSurface,
+            border = BorderStroke(1.dp, if (focused) p.primary else p.border),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = if (maxLines == 1) 0.dp else 10.dp),
+                verticalAlignment = if (maxLines == 1) Alignment.CenterVertically else Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (leadingSearch) {
+                    Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp), tint = p.textMuted)
+                }
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = if (maxLines == 1) Alignment.CenterStart else Alignment.TopStart
+                ) {
+                    if (state.text.isEmpty() && placeholder.isNotEmpty()) {
+                        Text(
+                            text = placeholder,
+                            color = p.textMuted,
+                            fontSize = 12.5.sp,
+                            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+                            maxLines = if (maxLines == 1) 1 else 2
+                        )
+                    }
+                    BasicTextField(
+                        state = state,
+                        lineLimits = if (maxLines == 1) {
+                            TextFieldLineLimits.SingleLine
+                        } else {
+                            TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = maxLines)
+                        },
+                        scrollState = scrollState,
+                        cursorBrush = SolidColor(p.primary),
+                        textStyle = TextStyle(
+                            color = p.textPrimary,
+                            fontSize = 13.sp,
+                            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focused = it.isFocused }
+                    )
+                }
+                if (maxLines == 1 && state.text.isNotEmpty()) {
+                    IconButton(
+                        modifier = Modifier.size(24.dp),
+                        onClick = {
+                            lastEmitted = ""
+                            state.setTextAndPlaceCursorAtEnd("")
+                            latestOnChange("")
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Close, "Clear", modifier = Modifier.size(15.dp), tint = p.textMuted)
+                    }
+                }
+            }
+        }
+    }
 }

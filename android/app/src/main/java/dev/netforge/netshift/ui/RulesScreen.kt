@@ -72,15 +72,17 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                             )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
+                            NsTextInput(
                                 value = testDomain,
                                 onValueChange = { testDomain = it },
+                                p = p,
+                                mono = true,
                                 modifier = Modifier.weight(1f),
-                                placeholder = { Text("Test domain...", fontSize = 12.5.sp) },
-                                singleLine = true
+                                placeholder = "Test domain..."
                             )
                             FilledTonalButton(
                                 onClick = { vm.testHostMatch(testDomain) },
+                                modifier = Modifier.height(42.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp)
                             ) { Text("Test", fontSize = 12.sp) }
                             FilledTonalButton(
@@ -88,6 +90,7 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                                     bulkText = vm.exportHostRulesBulk()
                                     showBulkEditor = true
                                 },
+                                modifier = Modifier.height(42.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp)
                             ) { Text("Bulk", fontSize = 12.sp) }
                         }
@@ -278,6 +281,7 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
         val existing = editingRuleIdx?.let { vm.hostRules.getOrNull(it) }
         HostRuleEditorDialog(
             initial = existing,
+            p = p,
             onDismiss = { showRuleEditor = false },
             onSave = { rule ->
                 vm.saveHostRule(editingRuleIdx, rule)
@@ -289,6 +293,7 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
     if (showGroupEditor) {
         RuleGroupDialog(
             initial = editingGroup,
+            p = p,
             onDismiss = { showGroupEditor = false },
             onSave = { id, name, url, actionJson ->
                 vm.fetchOrUpdateGroup(id, name, url, actionJson)
@@ -314,11 +319,14 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                     fontFamily = FontFamily.Monospace,
                     color = p.textMuted
                 )
-                OutlinedTextField(
+                NsTextInput(
                     value = bulkText,
                     onValueChange = { bulkText = it },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 380.dp),
-                    textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    p = p,
+                    mono = true,
+                    maxLines = 14,
+                    placeholder = "IP1,IP2 example.com",
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -370,6 +378,7 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
 @Composable
 private fun HostRuleEditorDialog(
     initial: HostRuleDto?,
+    p: NsPalette,
     onDismiss: () -> Unit,
     onSave: (HostRuleDto) -> Unit
 ) {
@@ -384,7 +393,7 @@ private fun HostRuleEditorDialog(
         title = { Text(if (initial == null) "Add Split-DNS Rule" else "Edit Rule") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = pattern, onValueChange = { pattern = it }, label = { Text("Pattern (*.sub, **.all, ~kw)") }, singleLine = true)
+                NsTextInput(value = pattern, onValueChange = { pattern = it }, p = p, mono = true, label = "Pattern (*.sub, **.all, ~kw)", placeholder = "**.example.com")
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("block" to "Block", "bypass" to "Bypass", "resolve_alias" to "Alias").forEach { (k, l) ->
                         FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(l, fontSize = 11.sp) })
@@ -396,26 +405,23 @@ private fun HostRuleEditorDialog(
                     }
                 }
                 if (kind !in listOf("block", "bypass")) {
-                    OutlinedTextField(
+                    NsTextInput(
                         value = target,
                         onValueChange = { target = it },
-                        label = {
-                            Text(
-                                when (kind) {
-                                    "resolve_alias" -> "Target CDN domain(s)"
-                                    "forward_dns" -> "Custom DNS IP / DoH URL"
-                                    "forward_proxy" -> "Proxy URL (socks5://...)"
-                                    else -> "IP(s) comma-separated"
-                                }
-                            )
-                        },
-                        singleLine = true
+                        p = p,
+                        mono = true,
+                        label = when (kind) {
+                            "resolve_alias" -> "Target CDN domain(s)"
+                            "forward_dns" -> "Custom DNS IP / DoH URL"
+                            "forward_proxy" -> "Proxy URL (socks5://...)"
+                            else -> "IP(s) comma-separated"
+                        }
                     )
                 }
                 if (kind == "forward_proxy") {
-                    OutlinedTextField(value = secondary, onValueChange = { secondary = it }, label = { Text("Upstream DNS") }, singleLine = true)
+                    NsTextInput(value = secondary, onValueChange = { secondary = it }, p = p, mono = true, label = "Upstream DNS")
                 }
-                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Note (optional)") }, singleLine = true)
+                NsTextInput(value = note, onValueChange = { note = it }, p = p, label = "Note (optional)")
             }
         },
         confirmButton = {
@@ -431,6 +437,7 @@ private fun HostRuleEditorDialog(
 @Composable
 private fun RuleGroupDialog(
     initial: RuleGroupDto?,
+    p: NsPalette,
     onDismiss: () -> Unit,
     onSave: (String, String, String, JSONObject) -> Unit
 ) {
@@ -445,8 +452,8 @@ private fun RuleGroupDialog(
         title = { Text(if (initial == null) "Subscribe List" else "Edit List") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("List Name") }, singleLine = true)
-                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("HTTPS URL") }, singleLine = true)
+                NsTextInput(value = name, onValueChange = { name = it }, p = p, label = "List Name")
+                NsTextInput(value = url, onValueChange = { url = it }, p = p, mono = true, label = "HTTPS URL")
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("block" to "Block", "bypass" to "Bypass", "resolve_alias" to "Alias").forEach { (k, l) ->
                         FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(l, fontSize = 11.sp) })
@@ -458,10 +465,10 @@ private fun RuleGroupDialog(
                     }
                 }
                 if (kind !in listOf("block", "bypass")) {
-                    OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("Target / Proxy / Alias") }, singleLine = true)
+                    NsTextInput(value = target, onValueChange = { target = it }, p = p, mono = true, label = "Target / Proxy / Alias")
                 }
                 if (kind == "forward_proxy") {
-                    OutlinedTextField(value = secondary, onValueChange = { secondary = it }, label = { Text("Upstream DNS") }, singleLine = true)
+                    NsTextInput(value = secondary, onValueChange = { secondary = it }, p = p, mono = true, label = "Upstream DNS")
                 }
             }
         },
