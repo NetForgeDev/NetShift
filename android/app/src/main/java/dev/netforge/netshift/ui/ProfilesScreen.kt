@@ -296,6 +296,7 @@ private fun ProfileEditorSheet(
     val spacingPx = with(LocalDensity.current) { 6.dp.toPx() }
     val initRowStepPx = with(LocalDensity.current) { 64.dp.toPx() }
     var rowStepPx by remember { mutableFloatStateOf(initRowStepPx) }
+    val editorScroll = rememberScrollState()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -305,7 +306,7 @@ private fun ProfileEditorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(editorScroll, enabled = draggingId == null)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -352,28 +353,29 @@ private fun ProfileEditorSheet(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 dnsList.forEachIndexed { idx, item ->
-                    val isDragging = draggingId == item.id
-                    val currentIdx by rememberUpdatedState(idx)
-                    val currentList by rememberUpdatedState(dnsList)
+                    key(item.id) {
+                        val isDragging = draggingId == item.id
+                        val currentIdx by rememberUpdatedState(idx)
+                        val currentList by rememberUpdatedState(dnsList)
 
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .zIndex(if (isDragging) 1f else 0f)
-                            .graphicsLayer {
-                                translationY = if (isDragging) dragOffsetY.coerceIn(-rowStepPx, rowStepPx) else 0f
-                            }
-                            .onGloballyPositioned { coords ->
-                                if (coords.size.height > 0) {
-                                    rowStepPx = coords.size.height.toFloat() + spacingPx
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zIndex(if (isDragging) 2f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDragging) dragOffsetY.coerceIn(-rowStepPx, rowStepPx) else 0f
                                 }
-                            },
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isDragging) p.bgActive else p.bgElevated
-                        ),
-                        border = BorderStroke(if (isDragging) 1.5.dp else 1.dp, if (isDragging) p.primary else p.border),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
+                                .onGloballyPositioned { coords ->
+                                    if (coords.size.height > 0) {
+                                        rowStepPx = coords.size.height.toFloat() + spacingPx
+                                    }
+                                },
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isDragging) p.bgActive else p.bgElevated
+                            ),
+                            border = BorderStroke(if (isDragging) 1.5.dp else 1.dp, if (isDragging) p.primary else p.border),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -434,6 +436,7 @@ private fun ProfileEditorSheet(
                             IconButton(modifier = Modifier.size(32.dp), onClick = { dnsList = dnsList.filterNot { it.id == item.id } }) {
                                 Icon(Icons.Rounded.Close, null, tint = p.danger, modifier = Modifier.size(18.dp))
                             }
+                        }
                         }
                     }
                 }

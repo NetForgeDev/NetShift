@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import dev.netforge.netshift.NetShiftViewModel
 import dev.netforge.netshift.ProfileDto
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     vm: NetShiftViewModel,
@@ -153,24 +154,39 @@ fun HomeScreen(
 
                     if (!vm.useVpnService || status.boundAddr.isNotEmpty()) {
                         val addr = status.boundAddr.ifBlank { "127.0.0.1:${vm.localPort}" }
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             AssistChip(
                                 onClick = {
                                     clipboard.setText(AnnotatedString(addr))
                                     vm.showToast("Copied $addr")
                                 },
-                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp)) },
-                                label = { Text("Local DNS: $addr", fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, Modifier.size(15.dp)) },
+                                label = {
+                                    Text(
+                                        "Local: $addr",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             )
                             if (status.running) {
                                 AssistChip(
                                     onClick = { vm.flushCaches() },
-                                    leadingIcon = { Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp)) },
-                                    label = { Text("Flush Cache", fontSize = 12.sp) }
+                                    leadingIcon = { Icon(Icons.Rounded.Refresh, null, Modifier.size(15.dp)) },
+                                    label = {
+                                        Text(
+                                            "Flush Cache",
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 )
                             }
                         }

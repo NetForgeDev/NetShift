@@ -2,6 +2,12 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.6.3] - 2026-12-18
+
+### Fixed (Android)
+- **Smooth Touch Drag-and-Drop DNS Reordering:** Keyed each draggable DNS row by stable `item.id` (`key(item.id)`) and temporarily locked parent sheet scrolling while dragging, preventing Compose from cancelling mid-drag gestures and leaving rows stuck overlapping.
+- **Single-Line `Flush Cache` Chip:** Wrapped Home's Local DNS & Flush Cache chips in a `FlowRow` with `softWrap = false` so `Flush Cache` never splits onto two lines.
+
 ## [2.6.2] - 2026-12-18
 
 ### Added
