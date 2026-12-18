@@ -294,7 +294,8 @@ private fun ProfileEditorSheet(
     var errText by remember { mutableStateOf<String?>(null) }
 
     val spacingPx = with(LocalDensity.current) { 6.dp.toPx() }
-    var rowStepPx by remember { mutableFloatStateOf(with(LocalDensity.current) { 64.dp.toPx() }) }
+    val initRowStepPx = with(LocalDensity.current) { 64.dp.toPx() }
+    var rowStepPx by remember { mutableFloatStateOf(initRowStepPx) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
