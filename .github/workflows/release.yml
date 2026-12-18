@@ -215,11 +215,24 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -o pipefail
-          gradle -p android assembleRelease --console=plain --no-daemon 2>&1 | tee /tmp/gradle.log || {
+          ok=0
+          for attempt in 1 2; do
+            if gradle -p android assembleRelease --console=plain 2>&1 | tee /tmp/gradle.log; then
+              ok=1
+              break
+            fi
+            if grep -q "could not resolve plugin artifact" /tmp/gradle.log && [ "$attempt" -eq 1 ]; then
+              echo "Transient Gradle Plugin Portal error — retrying in 5s..."
+              sleep 5
+              continue
+            fi
+            break
+          done
+          if [ "$ok" -ne 1 ]; then
             echo "=== KOTLIN / GRADLE ERRORS ==="
-            grep -E "^e: |^> |error:|FAILURE" /tmp/gradle.log | tail -n 60 || true
+            grep -E "^e: |error:|FAILURE" -A 4 /tmp/gradle.log | tail -n 60 || true
             exit 1
-          }
+          fi
           mkdir -p android_dist
           APK_DIR="android/app/build/outputs/apk/release"
           cp "$APK_DIR"/app-arm64-v8a-release.apk android_dist/NetShift-Android-arm64-v8a.apk
