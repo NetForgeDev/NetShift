@@ -127,12 +127,13 @@ private fun NetShiftRoot(vm: NetShiftViewModel, activity: Activity) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("NetShift", fontWeight = FontWeight.Bold, color = p.textPrimary)
-                            Text("v2.6.0", color = p.textMuted, style = MaterialTheme.typography.labelMedium)
+                            Text("v2.6.1", color = p.textMuted, style = MaterialTheme.typography.labelMedium)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = p.bgSurface),
                     actions = {
                         Surface(
+                            modifier = Modifier.padding(end = 14.dp),
                             color = (if (vm.status.running) p.success else p.textMuted).copy(alpha = 0.16f),
                             shape = MaterialTheme.shapes.small
                         ) {

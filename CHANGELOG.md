@@ -2,6 +2,17 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.6.1] - 2026-12-18
+
+### Added (Android)
+- **Touch Drag-and-Drop DNS Reordering:** Drag the `≡` handle directly in the Profile Editor Bottom Sheet to reorder DNS endpoints smoothly.
+- **Sort Profiles by Ping:** Added a `Sort` / `Ping ↑` toggle chip next to `Ping` on the Profiles screen.
+- **Colored `ROUTE` Badges & Compact Inspector Rows:** Added Desktop-matched colored route pills (`ADBLOCK`, `CACHE`, `PREFETCH`, `DoH`, `PROXY`, `BYPASS`), configurable live log capacity (`Keep: 100..2000`), and confirmation dialogs before 1-tap `Block` / `Bypass` rule creation.
+
+### Fixed (Android)
+- **Removed Extra Top Gap in Profiles & Rules:** Eliminated nested `Scaffold` double top-insets and added breathing room on the TopAppBar status badge (`IDLE` / `VPN ON`).
+- **Fixed Vertical Number Wrapping in Adblock & Lists:** Gave blocklist names and domain count pills full-width top placement (`softWrap = false`) and tightened card heights across the entire app.
+
 ## [2.6.0] - 2026-12-18
 
 ### Added

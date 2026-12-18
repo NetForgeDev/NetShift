@@ -1,6 +1,7 @@
 package dev.netforge.netshift.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,16 +14,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import dev.netforge.netshift.DnsEndpointDto
 import dev.netforge.netshift.NetShiftViewModel
 import dev.netforge.netshift.ProfileDto
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfilesScreen(
     vm: NetShiftViewModel,
@@ -30,62 +34,64 @@ fun ProfilesScreen(
     onRequestConnect: (String) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
+    var sortByPing by remember { mutableStateOf(false) }
     var editingOriginal by remember { mutableStateOf<String?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var deleteConfirmName by remember { mutableStateOf<String?>(null) }
 
-    val filtered = remember(vm.profiles, search) {
+    val filtered = remember(vm.profiles, search, sortByPing, vm.latencies) {
         val q = search.trim().lowercase()
-        vm.profiles.filter {
+        val list = vm.profiles.filter {
             q.isEmpty() || it.name.lowercase().contains(q) || it.summary().lowercase().contains(q)
         }
+        if (sortByPing) {
+            list.sortedBy { prof ->
+                when (val ms = vm.latencies[prof.name]) {
+                    null -> if (vm.latencies.containsKey(prof.name)) Int.MAX_VALUE - 1 else Int.MAX_VALUE
+                    else -> ms
+                }
+            }
+        } else list
     }
 
-    Scaffold(
-        containerColor = p.bgRoot,
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    editingOriginal = null
-                    showEditor = true
-                },
-                containerColor = p.primary
-            ) {
-                Icon(Icons.Rounded.Add, "New Profile", tint = androidx.compose.ui.graphics.Color.White)
-            }
-        }
-    ) { pad ->
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(pad).padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Search profiles...") },
+                    placeholder = { Text("Search profiles...", fontSize = 13.sp) },
                     singleLine = true,
-                    leadingIcon = { Icon(Icons.Rounded.Search, null) }
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(18.dp)) }
                 )
                 FilledTonalButton(
                     onClick = { vm.runBenchmark() },
-                    enabled = !vm.benching && vm.profiles.isNotEmpty()
+                    enabled = !vm.benching && vm.profiles.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Icon(Icons.Rounded.Speed, null, Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Speed, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (vm.benching) "..." else "Ping", fontSize = 12.5.sp)
+                    Text(if (vm.benching) "..." else "Ping", fontSize = 12.sp)
                 }
+                FilterChip(
+                    selected = sortByPing,
+                    onClick = { sortByPing = !sortByPing },
+                    label = { Text(if (sortByPing) "Ping ↑" else "Sort", fontSize = 11.5.sp) }
+                )
             }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 80.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = 84.dp)
             ) {
                 items(filtered, key = { it.name }) { prof ->
                     val isAct = vm.status.running && vm.status.activeProfile == prof.name
@@ -95,7 +101,7 @@ fun ProfilesScreen(
                         border = BorderStroke(1.dp, if (isAct) p.success.copy(alpha = 0.55f) else p.border),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -105,22 +111,13 @@ fun ProfilesScreen(
                                     text = prof.name,
                                     color = if (isAct) p.success else p.textPrimary,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
+                                    fontSize = 14.sp,
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Surface(
-                                    color = p.primary.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        prof.strategyLabel(),
-                                        color = p.accent,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
+                                Surface(color = p.primary.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
+                                    Text(prof.strategyLabel(), color = p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                 }
                                 if (vm.latencies.containsKey(prof.name)) {
                                     val txt = if (pingMs != null) "${pingMs}ms" else "Timeout"
@@ -131,16 +128,16 @@ fun ProfilesScreen(
                                         else -> p.danger
                                     }
                                     Surface(color = col.copy(alpha = 0.15f), shape = RoundedCornerShape(6.dp)) {
-                                        Text(txt, color = col, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                        Text(txt, color = col, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                     }
                                 }
                             }
                             Text(
                                 text = prof.summary(),
                                 color = p.textMuted,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 fontFamily = FontFamily.Monospace,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Row(
@@ -148,38 +145,47 @@ fun ProfilesScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row {
-                                    IconButton(onClick = { vm.togglePin(prof.name) }) {
-                                        Icon(
-                                            Icons.Rounded.PushPin,
-                                            "Pin",
-                                            tint = if (prof.pinned) p.primary else p.textMuted
-                                        )
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    IconButton(modifier = Modifier.size(34.dp), onClick = { vm.togglePin(prof.name) }) {
+                                        Icon(Icons.Rounded.PushPin, "Pin", modifier = Modifier.size(18.dp), tint = if (prof.pinned) p.primary else p.textMuted)
                                     }
-                                    IconButton(onClick = {
+                                    IconButton(modifier = Modifier.size(34.dp), onClick = {
                                         editingOriginal = prof.name
                                         showEditor = true
                                     }) {
-                                        Icon(Icons.Rounded.Edit, "Edit", tint = p.textMuted)
+                                        Icon(Icons.Rounded.Edit, "Edit", modifier = Modifier.size(18.dp), tint = p.textMuted)
                                     }
-                                    IconButton(onClick = { deleteConfirmName = prof.name }) {
-                                        Icon(Icons.Rounded.Delete, "Delete", tint = p.danger.copy(alpha = 0.8f))
+                                    IconButton(modifier = Modifier.size(34.dp), onClick = { deleteConfirmName = prof.name }) {
+                                        Icon(Icons.Rounded.Delete, "Delete", modifier = Modifier.size(18.dp), tint = p.danger.copy(alpha = 0.85f))
                                     }
                                 }
                                 Button(
                                     onClick = { if (isAct) vm.stopEngine() else onRequestConnect(prof.name) },
+                                    modifier = Modifier.height(32.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = if (isAct) p.danger.copy(alpha = 0.18f) else p.success.copy(alpha = 0.18f),
                                         contentColor = if (isAct) p.danger else p.success
                                     )
                                 ) {
-                                    Text(if (isAct) "Stop" else "Apply", fontWeight = FontWeight.Bold)
+                                    Text(if (isAct) "Stop" else "Apply", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+
+        FloatingActionButton(
+            onClick = {
+                editingOriginal = null
+                showEditor = true
+            },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            containerColor = p.primary
+        ) {
+            Icon(Icons.Rounded.Add, "New Profile", tint = androidx.compose.ui.graphics.Color.White)
         }
     }
 
@@ -214,6 +220,8 @@ fun ProfilesScreen(
     }
 }
 
+private data class DraggableEndpoint(val id: Long, val ep: DnsEndpointDto)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileEditorSheet(
@@ -225,11 +233,21 @@ private fun ProfileEditorSheet(
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var strategy by remember { mutableStateOf(initial?.strategy ?: "failover") }
     var pinned by remember { mutableStateOf(initial?.pinned ?: false) }
-    var dnsList by remember { mutableStateOf(initial?.dnsList ?: emptyList()) }
+    var nextId by remember { mutableLongStateOf((initial?.dnsList?.size ?: 0).toLong() + 1L) }
+    var dnsList by remember {
+        mutableStateOf(
+            initial?.dnsList?.mapIndexed { idx, ep -> DraggableEndpoint(idx.toLong(), ep) } ?: emptyList()
+        )
+    }
+    var draggingId by remember { mutableStateOf<Long?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
     var newKind by remember { mutableStateOf("plain") }
     var newTarget by remember { mutableStateOf("") }
     var newSecondary by remember { mutableStateOf("") }
     var errText by remember { mutableStateOf<String?>(null) }
+
+    val rowStepPx = with(LocalDensity.current) { 52.dp.toPx() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -282,43 +300,85 @@ private fun ProfileEditorSheet(
             }
 
             HorizontalDivider(color = p.border)
-            Text("DNS Chain (${dnsList.size})", fontWeight = FontWeight.SemiBold, color = p.textPrimary)
+            Text("DNS Chain (${dnsList.size}) · Drag ≡ to reorder", fontWeight = FontWeight.SemiBold, color = p.textPrimary, fontSize = 13.sp)
 
-            dnsList.forEachIndexed { idx, ep ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = p.bgElevated),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                dnsList.forEachIndexed { idx, item ->
+                    val isDragging = draggingId == item.id
+                    val currentIdx by rememberUpdatedState(idx)
+                    val currentList by rememberUpdatedState(dnsList)
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer { translationY = if (isDragging) dragOffsetY else 0f },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isDragging) p.primary.copy(alpha = 0.22f) else p.bgElevated
+                        ),
+                        border = if (isDragging) BorderStroke(1.dp, p.primary) else null,
+                        shape = RoundedCornerShape(8.dp)
                     ) {
-                        Checkbox(
-                            checked = ep.enabled,
-                            onCheckedChange = { v ->
-                                dnsList = dnsList.mapIndexed { i, item -> if (i == idx) item.copy(enabled = v) else item }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.DragHandle,
+                                contentDescription = "Reorder",
+                                tint = if (isDragging) p.primary else p.textMuted,
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                                    .size(20.dp)
+                                    .pointerInput(item.id) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                draggingId = item.id
+                                                dragOffsetY = 0f
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetY += dragAmount.y
+                                                val list = currentList.toMutableList()
+                                                val cur = currentIdx
+                                                if (dragOffsetY > rowStepPx * 0.55f && cur + 1 < list.size) {
+                                                    val moved = list.removeAt(cur)
+                                                    list.add(cur + 1, moved)
+                                                    dnsList = list
+                                                    dragOffsetY -= rowStepPx
+                                                } else if (dragOffsetY < -rowStepPx * 0.55f && cur > 0) {
+                                                    val moved = list.removeAt(cur)
+                                                    list.add(cur - 1, moved)
+                                                    dnsList = list
+                                                    dragOffsetY += rowStepPx
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                draggingId = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onDragCancel = {
+                                                draggingId = null
+                                                dragOffsetY = 0f
+                                            }
+                                        )
+                                    }
+                            )
+                            Checkbox(
+                                checked = item.ep.enabled,
+                                onCheckedChange = { v ->
+                                    dnsList = dnsList.map { d -> if (d.id == item.id) d.copy(ep = d.ep.copy(enabled = v)) else d }
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${item.ep.kindTag()} · ${item.ep.target}", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (item.ep.secondary.isNotEmpty()) {
+                                    Text(item.ep.secondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${ep.kindTag()} · ${ep.target}", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (ep.secondary.isNotEmpty()) {
-                                Text(ep.secondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            IconButton(modifier = Modifier.size(32.dp), onClick = { dnsList = dnsList.filterNot { it.id == item.id } }) {
+                                Icon(Icons.Rounded.Close, null, tint = p.danger, modifier = Modifier.size(18.dp))
                             }
-                        }
-                        IconButton(enabled = idx > 0, onClick = {
-                            val m = dnsList.toMutableList()
-                            val item = m.removeAt(idx)
-                            m.add(idx - 1, item)
-                            dnsList = m
-                        }) { Icon(Icons.Rounded.ArrowUpward, null, Modifier.size(18.dp)) }
-                        IconButton(enabled = idx + 1 < dnsList.size, onClick = {
-                            val m = dnsList.toMutableList()
-                            val item = m.removeAt(idx)
-                            m.add(idx + 1, item)
-                            dnsList = m
-                        }) { Icon(Icons.Rounded.ArrowDownward, null, Modifier.size(18.dp)) }
-                        IconButton(onClick = { dnsList = dnsList.filterIndexed { i, _ -> i != idx } }) {
-                            Icon(Icons.Rounded.Close, null, tint = p.danger, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -368,7 +428,9 @@ private fun ProfileEditorSheet(
                     if (newTarget.isBlank() && newSecondary.isBlank()) {
                         errText = "Enter a DNS endpoint target first"
                     } else {
-                        dnsList = dnsList + DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim())
+                        val id = nextId
+                        nextId += 1L
+                        dnsList = dnsList + DraggableEndpoint(id, DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim()))
                         newTarget = ""
                         newSecondary = ""
                         errText = null
@@ -388,9 +450,10 @@ private fun ProfileEditorSheet(
                 Button(
                     onClick = {
                         val finalName = name.trim()
+                        val rawEndpoints = dnsList.map { it.ep }
                         val finalList = if (newTarget.isNotBlank()) {
-                            dnsList + DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim())
-                        } else dnsList
+                            rawEndpoints + DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim())
+                        } else rawEndpoints
                         if (finalName.isEmpty()) {
                             errText = "Profile name cannot be empty"
                         } else {

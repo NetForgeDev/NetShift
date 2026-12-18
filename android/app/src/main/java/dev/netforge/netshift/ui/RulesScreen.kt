@@ -36,28 +36,10 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
     var deleteGroupIdx by remember { mutableStateOf<Int?>(null) }
     var testDomain by remember { mutableStateOf("") }
 
-    Scaffold(
-        containerColor = p.bgRoot,
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    if (subTab == 0) {
-                        editingRuleIdx = null
-                        showRuleEditor = true
-                    } else {
-                        editingGroup = null
-                        showGroupEditor = true
-                    }
-                },
-                containerColor = p.primary
-            ) {
-                Icon(Icons.Rounded.Add, "Add", tint = androidx.compose.ui.graphics.Color.White)
-            }
-        }
-    ) { pad ->
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(pad).padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
@@ -115,25 +97,25 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Checkbox(checked = rule.enabled, onCheckedChange = { vm.toggleHostRule(idx, it) })
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(rule.pattern, color = p.textPrimary, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                        Text(rule.pattern, color = p.textPrimary, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                         Surface(color = p.accent.copy(alpha = 0.16f), shape = RoundedCornerShape(5.dp)) {
-                                            Text(rule.kindTag(), color = p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                            Text(rule.kindTag(), color = p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                                         }
                                     }
-                                    Text(rule.summary(), color = p.textMuted, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(rule.summary(), color = p.textMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                IconButton(onClick = {
+                                IconButton(modifier = Modifier.size(34.dp), onClick = {
                                     editingRuleIdx = idx
                                     showRuleEditor = true
-                                }) { Icon(Icons.Rounded.Edit, null, tint = p.textMuted) }
-                                IconButton(onClick = { deleteRuleIdx = idx }) {
-                                    Icon(Icons.Rounded.Delete, null, tint = p.danger)
+                                }) { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(18.dp), tint = p.textMuted) }
+                                IconButton(modifier = Modifier.size(34.dp), onClick = { deleteRuleIdx = idx }) {
+                                    Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(18.dp), tint = p.danger)
                                 }
                             }
                         }
@@ -191,28 +173,69 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                             border = BorderStroke(1.dp, p.border),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = grp.enabled, onCheckedChange = { vm.toggleGroup(idx, it) })
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(grp.name, color = p.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            Surface(color = p.accent.copy(alpha = 0.16f), shape = RoundedCornerShape(5.dp)) {
-                                                Text(grp.actionTag(), color = p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
-                                            }
-                                            Text("${grp.ruleCount}", color = p.success, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
-                                        }
-                                        Text(grp.sourceUrl, color = p.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Checkbox(checked = grp.enabled, onCheckedChange = { vm.toggleGroup(idx, it) }, modifier = Modifier.size(32.dp))
+                                    Text(
+                                        grp.name,
+                                        color = p.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(color = p.accent.copy(alpha = 0.16f), shape = RoundedCornerShape(5.dp)) {
+                                        Text(
+                                            grp.actionTag(),
+                                            color = p.accent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
                                     }
-                                    IconButton(enabled = !vm.busy, onClick = {
+                                    Surface(color = p.success.copy(alpha = 0.14f), shape = RoundedCornerShape(5.dp)) {
+                                        Text(
+                                            "${grp.ruleCount}",
+                                            color = p.success,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        grp.sourceUrl,
+                                        color = p.textMuted,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(modifier = Modifier.size(32.dp), enabled = !vm.busy, onClick = {
                                         vm.fetchOrUpdateGroup(grp.id, grp.name, grp.sourceUrl, grp.actionJson())
-                                    }) { Icon(Icons.Rounded.Refresh, null, tint = p.primary) }
-                                    IconButton(onClick = {
+                                    }) { Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp), tint = p.primary) }
+                                    IconButton(modifier = Modifier.size(32.dp), onClick = {
                                         editingGroup = grp
                                         showGroupEditor = true
-                                    }) { Icon(Icons.Rounded.Edit, null, tint = p.textMuted) }
-                                    IconButton(onClick = { deleteGroupIdx = idx }) {
-                                        Icon(Icons.Rounded.Delete, null, tint = p.danger)
+                                    }) { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(18.dp), tint = p.textMuted) }
+                                    IconButton(modifier = Modifier.size(32.dp), onClick = { deleteGroupIdx = idx }) {
+                                        Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(18.dp), tint = p.danger)
                                     }
                                 }
                             }
@@ -220,6 +243,22 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                     }
                 }
             }
+        }
+
+        FloatingActionButton(
+            onClick = {
+                if (subTab == 0) {
+                    editingRuleIdx = null
+                    showRuleEditor = true
+                } else {
+                    editingGroup = null
+                    showGroupEditor = true
+                }
+            },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            containerColor = p.primary
+        ) {
+            Icon(Icons.Rounded.Add, "Add", tint = androidx.compose.ui.graphics.Color.White)
         }
     }
 

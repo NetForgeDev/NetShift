@@ -54,6 +54,8 @@ private fun InspectorTab(vm: NetShiftViewModel, p: NsPalette) {
     var lookupDomain by remember { mutableStateOf("") }
     var logSearch by remember { mutableStateOf("") }
     var logFilter by remember { mutableStateOf(0) } // 0=All, 1=Blocked, 2=Errors, 3=Hosts
+    var showLogSizeMenu by remember { mutableStateOf(false) }
+    var pendingQuickRule by remember { mutableStateOf<Pair<String, String>?>(null) } // domain to kind
 
     val filteredLogs = remember(vm.logs, logSearch, logFilter) {
         val q = logSearch.trim().lowercase()
@@ -99,11 +101,32 @@ private fun InspectorTab(vm: NetShiftViewModel, p: NsPalette) {
 
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Switch(checked = vm.status.logEnabled, onCheckedChange = { vm.toggleCaptureLogs(it) })
-                    Text("Capture Live Queries", color = p.textPrimary, fontSize = 13.5.sp)
+                    Text("Live Log", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
-                TextButton(onClick = { vm.clearLogs() }) { Text("Clear") }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box {
+                        AssistChip(
+                            onClick = { showLogSizeMenu = true },
+                            label = { Text("Keep: ${vm.settings.maxLogEntries}", fontSize = 11.5.sp) }
+                        )
+                        DropdownMenu(expanded = showLogSizeMenu, onDismissRequest = { showLogSizeMenu = false }) {
+                            listOf(100, 250, 500, 1000, 2000).forEach { cap ->
+                                DropdownMenuItem(
+                                    text = { Text("Keep $cap queries") },
+                                    onClick = {
+                                        showLogSizeMenu = false
+                                        vm.updateSettings(vm.settings.copy(maxLogEntries = cap), "Log capacity set to $cap")
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    TextButton(onClick = { vm.clearLogs() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text("Clear", fontSize = 12.sp)
+                    }
+                }
             }
             OutlinedTextField(
                 value = logSearch,
@@ -120,27 +143,112 @@ private fun InspectorTab(vm: NetShiftViewModel, p: NsPalette) {
         }
 
         items(filteredLogs) { row ->
-            Card(colors = CardDefaults.cardColors(containerColor = p.bgSurface), border = BorderStroke(1.dp, p.border)) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(row.domain, color = p.textPrimary, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${row.elapsedMs}ms", color = if (row.elapsedMs <= 40) p.success else p.warning, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("${row.time} · ${row.qtype} · ${row.route}", color = p.accent, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                        Text(row.answer, color = p.textMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { vm.quickRuleFromLog(row.domain, "block") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                            Text("Block", color = p.danger, fontSize = 11.5.sp)
+            val routeColor = when {
+                row.status in listOf("BLK", "FAIL", "ERR") || row.route in listOf("ADBLOCK", "BLOCK") -> p.danger
+                row.route in listOf("CACHE", "PREFETCH", "HOSTS", "HOST-ALIAS", "LIST-ALIAS") -> p.success
+                row.route in listOf("BYPASS", "LIST-BYP") -> p.warning
+                else -> p.accent
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = p.bgSurface),
+                border = BorderStroke(1.dp, p.border),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            row.domain,
+                            color = p.textPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            color = routeColor.copy(alpha = 0.16f),
+                            border = BorderStroke(0.8.dp, routeColor.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(5.dp)
+                        ) {
+                            Text(
+                                row.route,
+                                color = routeColor,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
                         }
-                        TextButton(onClick = { vm.quickRuleFromLog(row.domain, "bypass") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                            Text("Bypass", color = p.accent, fontSize = 11.5.sp)
+                        Text(
+                            "${row.elapsedMs}ms",
+                            color = when {
+                                row.elapsedMs <= 30 -> p.success
+                                row.elapsedMs <= 120 -> p.warning
+                                else -> p.danger
+                            },
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            softWrap = false
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            "${row.time} · ${row.qtype} · ${row.answer}",
+                            color = p.textMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            onClick = { pendingQuickRule = row.domain to "block" },
+                            color = p.danger.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(5.dp)
+                        ) {
+                            Text("Block", color = p.danger, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                        }
+                        Surface(
+                            onClick = { pendingQuickRule = row.domain to "bypass" },
+                            color = p.accent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(5.dp)
+                        ) {
+                            Text("Bypass", color = p.accent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingQuickRule?.let { (domain, kind) ->
+        val actionLabel = if (kind == "block") "Block" else "Bypass"
+        AlertDialog(
+            onDismissRequest = { pendingQuickRule = null },
+            title = { Text("$actionLabel Domain?") },
+            text = { Text("Add a Split-DNS $actionLabel rule for '$domain'?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.quickRuleFromLog(domain, kind)
+                    pendingQuickRule = null
+                }) {
+                    Text(actionLabel, color = if (kind == "block") p.danger else p.primary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingQuickRule = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 
