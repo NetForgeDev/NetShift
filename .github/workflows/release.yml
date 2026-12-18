@@ -217,12 +217,14 @@ jobs:
           set -o pipefail
           ok=0
           for attempt in 1 2; do
-            if gradle -p android assembleRelease --console=plain 2>&1 | tee /tmp/gradle.log; then
+            extra=""
+            if [ "$attempt" -eq 2 ]; then extra="--refresh-dependencies"; fi
+            if gradle -p android assembleRelease --console=plain $extra 2>&1 | tee /tmp/gradle.log; then
               ok=1
               break
             fi
-            if grep -q "could not resolve plugin artifact" /tmp/gradle.log && [ "$attempt" -eq 1 ]; then
-              echo "Transient Gradle Plugin Portal error — retrying in 5s..."
+            if grep -q "could not resolve" /tmp/gradle.log && [ "$attempt" -eq 1 ]; then
+              echo "Transient repository error — retrying with --refresh-dependencies in 5s..."
               sleep 5
               continue
             fi
