@@ -214,7 +214,12 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle -p android assembleRelease --console=plain
+          set -o pipefail
+          gradle -p android assembleRelease --console=plain --no-daemon 2>&1 | tee /tmp/gradle.log || {
+            echo "=== KOTLIN / GRADLE ERRORS ==="
+            grep -E "^e: |^> |error:|FAILURE" /tmp/gradle.log | tail -n 60 || true
+            exit 1
+          }
           mkdir -p android_dist
           APK_DIR="android/app/build/outputs/apk/release"
           cp "$APK_DIR"/app-arm64-v8a-release.apk android_dist/NetShift-Android-arm64-v8a.apk
