@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
+use std::time::Duration;
 use crate::domain::hosts::{CompactBlocklist, GroupAction, domain_hash128};
 
 use serde::{Deserialize, Serialize};
@@ -604,6 +605,28 @@ pub fn import_profile_json(raw: &str) -> Result<NetworkProfile, String> {
     let normalized = parsed.normalized();
     normalized.validate().map_err(|e| e.to_string())?;
     Ok(normalized)
+}
+
+fn normalize_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim().replace("://localhost:", "://127.0.0.1:");
+    if let Some(rest) = trimmed.strip_prefix("socks5://") {
+        format!("socks5h://{rest}")
+    } else {
+        trimmed
+    }
+}
+
+pub fn build_http_agent(proxy_url: Option<&str>, timeout_secs: u64) -> Result<ureq::Agent, String> {
+    let mut cfg =
+        ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(timeout_secs)));
+    if let Some(raw) = proxy_url
+        && !raw.trim().is_empty()
+    {
+        let norm = normalize_proxy_url(raw);
+        let proxy = ureq::Proxy::new(&norm).map_err(|e| format!("Invalid proxy URL: {e}"))?;
+        cfg = cfg.proxy(Some(proxy));
+    }
+    Ok(cfg.build().into())
 }
 
 pub fn blocklists_dir(config_path: &Path) -> PathBuf {

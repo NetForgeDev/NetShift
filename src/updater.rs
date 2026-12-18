@@ -5,6 +5,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use netshift_core::ureq;
+
+pub use crate::storage::build_http_agent;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = "https://github.com/NetForgeDev/NetShift";
@@ -66,26 +69,6 @@ fn find_expected_sha256(sums_text: &str, asset_name: &str) -> Option<String> {
     None
 }
 
-fn normalize_proxy_url(raw: &str) -> String {
-    let trimmed = raw.trim().replace("://localhost:", "://127.0.0.1:");
-    if let Some(rest) = trimmed.strip_prefix("socks5://") {
-        format!("socks5h://{rest}")
-    } else {
-        trimmed
-    }
-}
-
-pub fn build_http_agent(proxy_url: Option<&str>, timeout_secs: u64) -> Result<ureq::Agent, String> {
-    let mut cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(timeout_secs)));
-    if let Some(raw) = proxy_url
-        && !raw.trim().is_empty()
-    {
-        let norm = normalize_proxy_url(raw);
-        let proxy = ureq::Proxy::new(&norm).map_err(|e| format!("Invalid proxy URL: {e}"))?;
-        cfg = cfg.proxy(Some(proxy));
-    }
-    Ok(cfg.build().into())
-}
 
 pub fn check_latest_release(proxy_url: Option<&str>) -> Result<Option<ReleaseInfo>, String> {
     let agent = build_http_agent(proxy_url, 15)?;

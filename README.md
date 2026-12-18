@@ -4,13 +4,13 @@
 
 **English** | [فارسی](README.fa.md)
 
-**A fast, ultra-lightweight, native network profile, encrypted DNS, Split-DNS, and routing manager for Windows, Linux, and macOS.**  
-Built with **Rust**, **Slint (Fluent Design 2)**, and **Native OS APIs** — zero external runtimes, ~4 MB background RAM.
+**A fast, ultra-lightweight, native network profile, encrypted DNS, Split-DNS, and routing manager for Windows, Linux, macOS, and Android.**  
+Powered by a shared **Pure-Async Rust Core** with **Slint (Fluent Design 2)** on Desktop and **Jetpack Compose (Material 3)** on Android.
 
 [![Release](https://img.shields.io/github/v/release/NetForgeDev/NetShift?style=flat-square&color=3b82f6)](https://github.com/NetForgeDev/NetShift/releases)
 [![Downloads](https://img.shields.io/github/downloads/NetForgeDev/NetShift/total?style=flat-square&color=10b981)](https://github.com/NetForgeDev/NetShift/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
-[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4?style=flat-square)](#-installation)
+[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-0078d4?style=flat-square)](#-installation)
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024-orange?style=flat-square)](Cargo.toml)
 
 <br />
@@ -101,7 +101,11 @@ Download **`NetShift-Windows-Setup.exe`** from the [Latest Release](https://gith
 Download **`NetShift-Windows-Portable.zip`**, extract it anywhere, and run `NetShift.exe`.  
 *(Presence of `.portable` or `netshift.json` alongside `NetShift.exe` keeps all settings strictly portable.)*
 
-### Option 3: Linux & macOS
+### Option 3: Android (APK)
+- **Android 8.0+:** Download **`NetShift-Android-arm64-v8a.apk`** (for modern phones), `NetShift-Android-armeabi-v7a.apk` (32-bit), `NetShift-Android-x86_64.apk`, or `NetShift-Android-universal.apk`.
+- Supports **two modes**: **DNS-only `VpnService`** (with Per-App VPN Bypass & Quick Settings Tile) or **Local Listener Only (`127.0.0.1:1053`)** with `VpnService` turned OFF so you can use NetShift's DNS/Adblock engine alongside any external TUN VPN app (`v2rayNG`, `NekoBox`, `WireGuard`).
+
+### Option 4: Linux & macOS
 - **Linux (`x86_64`):** Download `NetShift-Linux-x86_64.tar.gz`, extract, and run `./NetShift` (uses `NetworkManager` / `systemd-resolved` / `systemd`).
 - **macOS (`arm64` / `x86_64`):** Download `NetShift-macOS-arm64.tar.gz` or `NetShift-macOS-x86_64.tar.gz`, extract, and run `./NetShift` (uses `networksetup` / `launchd` and automatically binds the `lo0` loopback alias).
 

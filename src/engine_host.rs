@@ -6,7 +6,9 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dns_engine::log::{ServiceFileLogger, local_hm, service_log_path};
-use crate::dns_engine::server::{EngineConfig, LocalDnsServer};
+use crate::dns_engine::server::{EngineConfig, LocalDnsServer, ProxyPidGuard};
+use std::net::SocketAddr;
+use std::time::Instant;
 use crate::domain::hosts::{
     CompactBlocklist, collect_effective_rules, normalize_blocklist_url, parse_blocklist_domains,
 };
@@ -30,6 +32,72 @@ use crate::storage::{
     save_stats, save_store,
 };
 use crate::updater::build_http_agent;
+
+#[cfg(windows)]
+struct WinProxyPidGuard {
+    cache: Mutex<(Instant, Vec<u32>)>,
+}
+
+#[cfg(windows)]
+impl Default for WinProxyPidGuard {
+    fn default() -> Self {
+        Self {
+            cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl ProxyPidGuard for WinProxyPidGuard {
+    fn is_proxy_sender(
+        &self,
+        peer: SocketAddr,
+        is_tcp: bool,
+        endpoints: &[crate::domain::profile::DnsEndpoint],
+    ) -> bool {
+        let Some(pid) = crate::platform::windows::pid_probe::sender_pid_for_peer(peer, is_tcp)
+        else {
+            return false;
+        };
+        let cached_ports = if let Ok(mut g) = self.cache.lock() {
+            if g.0.elapsed() > Duration::from_secs(3) {
+                let mut pids = Vec::new();
+                for ep in endpoints
+                    .iter()
+                    .filter(|e| e.enabled && e.kind == DnsEndpointKind::Proxy)
+                {
+                    if let Some(port) = ep
+                        .target
+                        .trim()
+                        .rsplit(':')
+                        .next()
+                        .and_then(|s| s.trim_end_matches('/').parse::<u16>().ok())
+                    {
+                        pids.extend(
+                            crate::platform::windows::pid_probe::find_tcp_listener_pids(port),
+                        );
+                    }
+                }
+                *g = (Instant::now(), pids);
+            }
+            g.1.clone()
+        } else {
+            Vec::new()
+        };
+        crate::platform::windows::pid_probe::is_vpn_or_proxy_pid(pid, &cached_ports)
+    }
+}
+
+fn platform_pid_guard() -> Option<Arc<dyn ProxyPidGuard>> {
+    #[cfg(windows)]
+    {
+        Some(Arc::new(WinProxyPidGuard::default()))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 
 fn now_epoch_secs() -> u64 {
     SystemTime::now()
@@ -189,6 +257,7 @@ pub fn build_engine_cfg(
             lan_bind_ips,
             initial_stats,
             max_log_entries: store.settings.max_log_entries,
+            pid_guard: platform_pid_guard(),
         }
     } else {
         EngineConfig {
@@ -208,6 +277,7 @@ pub fn build_engine_cfg(
             lan_bind_ips,
             initial_stats,
             max_log_entries: store.settings.max_log_entries,
+            pid_guard: platform_pid_guard(),
         }
     }
 }

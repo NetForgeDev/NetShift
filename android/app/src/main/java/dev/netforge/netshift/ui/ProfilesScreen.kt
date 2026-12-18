@@ -1,0 +1,415 @@
+package dev.netforge.netshift.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.netforge.netshift.DnsEndpointDto
+import dev.netforge.netshift.NetShiftViewModel
+import dev.netforge.netshift.ProfileDto
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfilesScreen(
+    vm: NetShiftViewModel,
+    p: NsPalette,
+    onRequestConnect: (String) -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    var editingOriginal by remember { mutableStateOf<String?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    var deleteConfirmName by remember { mutableStateOf<String?>(null) }
+
+    val filtered = remember(vm.profiles, search) {
+        val q = search.trim().lowercase()
+        vm.profiles.filter {
+            q.isEmpty() || it.name.lowercase().contains(q) || it.summary().lowercase().contains(q)
+        }
+    }
+
+    Scaffold(
+        containerColor = p.bgRoot,
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    editingOriginal = null
+                    showEditor = true
+                },
+                containerColor = p.primary
+            ) {
+                Icon(Icons.Rounded.Add, "New Profile", tint = androidx.compose.ui.graphics.Color.White)
+            }
+        }
+    ) { pad ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(pad).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Search profiles...") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Rounded.Search, null) }
+                )
+                FilledTonalButton(
+                    onClick = { vm.runBenchmark() },
+                    enabled = !vm.benching && vm.profiles.isNotEmpty()
+                ) {
+                    Icon(Icons.Rounded.Speed, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (vm.benching) "..." else "Ping", fontSize = 12.5.sp)
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 80.dp)
+            ) {
+                items(filtered, key = { it.name }) { prof ->
+                    val isAct = vm.status.running && vm.status.activeProfile == prof.name
+                    val pingMs = vm.latencies[prof.name]
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = if (isAct) p.bgActive else p.bgSurface),
+                        border = BorderStroke(1.dp, if (isAct) p.success.copy(alpha = 0.55f) else p.border),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = prof.name,
+                                    color = if (isAct) p.success else p.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    color = p.primary.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        prof.strategyLabel(),
+                                        color = p.accent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                if (vm.latencies.containsKey(prof.name)) {
+                                    val txt = if (pingMs != null) "${pingMs}ms" else "Timeout"
+                                    val col = when {
+                                        pingMs == null -> p.danger
+                                        pingMs <= 70 -> p.success
+                                        pingMs <= 140 -> p.warning
+                                        else -> p.danger
+                                    }
+                                    Surface(color = col.copy(alpha = 0.15f), shape = RoundedCornerShape(6.dp)) {
+                                        Text(txt, color = col, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    }
+                                }
+                            }
+                            Text(
+                                text = prof.summary(),
+                                color = p.textMuted,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row {
+                                    IconButton(onClick = { vm.togglePin(prof.name) }) {
+                                        Icon(
+                                            Icons.Rounded.PushPin,
+                                            "Pin",
+                                            tint = if (prof.pinned) p.primary else p.textMuted
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        editingOriginal = prof.name
+                                        showEditor = true
+                                    }) {
+                                        Icon(Icons.Rounded.Edit, "Edit", tint = p.textMuted)
+                                    }
+                                    IconButton(onClick = { deleteConfirmName = prof.name }) {
+                                        Icon(Icons.Rounded.Delete, "Delete", tint = p.danger.copy(alpha = 0.8f))
+                                    }
+                                }
+                                Button(
+                                    onClick = { if (isAct) vm.stopEngine() else onRequestConnect(prof.name) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isAct) p.danger.copy(alpha = 0.18f) else p.success.copy(alpha = 0.18f),
+                                        contentColor = if (isAct) p.danger else p.success
+                                    )
+                                ) {
+                                    Text(if (isAct) "Stop" else "Apply", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditor) {
+        val initial = editingOriginal?.let { n -> vm.profiles.find { it.name == n } }
+        ProfileEditorSheet(
+            initial = initial,
+            p = p,
+            onDismiss = { showEditor = false },
+            onSave = { saved ->
+                vm.saveProfile(editingOriginal, saved)
+                showEditor = false
+            }
+        )
+    }
+
+    deleteConfirmName?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmName = null },
+            title = { Text("Delete Profile") },
+            text = { Text("Permanently delete '$target'?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteProfile(target)
+                    deleteConfirmName = null
+                }) { Text("Delete", color = p.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmName = null }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun ProfileEditorSheet(
+    initial: ProfileDto?,
+    p: NsPalette,
+    onDismiss: () -> Unit,
+    onSave: (ProfileDto) -> Unit
+) {
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var strategy by remember { mutableStateOf(initial?.strategy ?: "failover") }
+    var pinned by remember { mutableStateOf(initial?.pinned ?: false) }
+    var dnsList by remember { mutableStateOf(initial?.dnsList ?: emptyList()) }
+    var newKind by remember { mutableStateOf("plain") }
+    var newTarget by remember { mutableStateOf("") }
+    var newSecondary by remember { mutableStateOf("") }
+    var errText by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = p.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                if (initial == null) "New Profile" else "Edit: ${initial.name}",
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = p.textPrimary
+            )
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Profile Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text("Upstream Strategy", color = p.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(
+                    "failover" to "Failover",
+                    "parallel" to "Parallel",
+                    "load_balance" to "Round-Robin",
+                    "adaptive" to "Adaptive"
+                ).forEach { (id, lbl) ->
+                    FilterChip(
+                        selected = strategy == id,
+                        onClick = { strategy = id },
+                        label = { Text(lbl, fontSize = 11.5.sp) }
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text("Pin to Home Quick Switch", color = p.textPrimary, fontSize = 14.sp)
+                Switch(checked = pinned, onCheckedChange = { pinned = it })
+            }
+
+            HorizontalDivider(color = p.border)
+            Text("DNS Chain (${dnsList.size})", fontWeight = FontWeight.SemiBold, color = p.textPrimary)
+
+            dnsList.forEachIndexed { idx, ep ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = p.bgElevated),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = ep.enabled,
+                            onCheckedChange = { v ->
+                                dnsList = dnsList.mapIndexed { i, item -> if (i == idx) item.copy(enabled = v) else item }
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${ep.kindTag()} · ${ep.target}", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (ep.secondary.isNotEmpty()) {
+                                Text(ep.secondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        IconButton(enabled = idx > 0, onClick = {
+                            val m = dnsList.toMutableList()
+                            val item = m.removeAt(idx)
+                            m.add(idx - 1, item)
+                            dnsList = m
+                        }) { Icon(Icons.Rounded.ArrowUpward, null, Modifier.size(18.dp)) }
+                        IconButton(enabled = idx + 1 < dnsList.size, onClick = {
+                            val m = dnsList.toMutableList()
+                            val item = m.removeAt(idx)
+                            m.add(idx + 1, item)
+                            dnsList = m
+                        }) { Icon(Icons.Rounded.ArrowDownward, null, Modifier.size(18.dp)) }
+                        IconButton(onClick = { dnsList = dnsList.filterIndexed { i, _ -> i != idx } }) {
+                            Icon(Icons.Rounded.Close, null, tint = p.danger, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf("plain" to "IP", "do_h" to "DoH", "do_t" to "DoT", "do_q" to "DoQ", "proxy" to "Proxy").forEach { (k, lbl) ->
+                    FilterChip(
+                        selected = newKind == k,
+                        onClick = { newKind = k },
+                        label = { Text(lbl, fontSize = 11.5.sp) }
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = newTarget,
+                onValueChange = { newTarget = it },
+                label = {
+                    Text(
+                        when (newKind) {
+                            "do_h" -> "DoH URL (https://...)"
+                            "proxy" -> "Proxy URL (socks5://127.0.0.1:10808)"
+                            "do_t", "do_q" -> "Host:Port (e.g. one.one.one.one:853)"
+                            else -> "IPv4/IPv6 DNS (e.g. 1.1.1.1)"
+                        }
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = newSecondary,
+                onValueChange = { newSecondary = it },
+                label = {
+                    Text(if (newKind == "proxy") "Upstream DNS (e.g. https://1.1.1.1/dns-query)" else "Alt IP / Bootstrap IP (Optional)")
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = {
+                    if (newTarget.isBlank() && newSecondary.isBlank()) {
+                        errText = "Enter a DNS endpoint target first"
+                    } else {
+                        dnsList = dnsList + DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim())
+                        newTarget = ""
+                        newSecondary = ""
+                        errText = null
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Add, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Add DNS Endpoint to Chain")
+            }
+
+            errText?.let { Text(it, color = p.danger, fontSize = 12.sp) }
+
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cancel") }
+                Button(
+                    onClick = {
+                        val finalName = name.trim()
+                        val finalList = if (newTarget.isNotBlank()) {
+                            dnsList + DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim())
+                        } else dnsList
+                        if (finalName.isEmpty()) {
+                            errText = "Profile name cannot be empty"
+                        } else {
+                            onSave(
+                                ProfileDto(
+                                    name = finalName,
+                                    strategy = strategy,
+                                    useLocalEngine = true,
+                                    pinned = pinned,
+                                    dnsList = finalList,
+                                    rawObj = initial?.rawObj
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Save Profile") }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}

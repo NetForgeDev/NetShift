@@ -14,10 +14,10 @@ use crate::domain::hosts::{
 use crate::domain::profile::{DnsEndpoint, DnsEndpointKind, UpstreamStrategy};
 use super::cache::{CacheLookup, DnsCache, FlightAcquire, Singleflight};
 use super::codec::{
-    build_block_response, build_query, build_servfail, build_static_response, extract_answer_ips,
-    extract_answer_strings, extract_min_ttl, format_answer_summary, inject_edns_client_subnet,
-    is_poisoned_ip, parse_ecs_v4, parse_question, rcode, reorder_a_records_in_place, rewrite_tx_id,
-    DnsQuestion,
+    DnsQuestion, build_block_response, build_query, build_servfail, build_static_response,
+    extract_answer_ips, extract_answer_strings, extract_min_ttl, format_answer_summary,
+    inject_edns_client_subnet, is_poisoned_ip, parse_ecs_v4, parse_question, rcode,
+    reorder_a_records_in_place, rewrite_tx_id,
 };
 use super::log::{DnsLogEntry, RingLog, ServiceFileLogger, qtype_label};
 use super::proxy::{forward_via_proxy_async, parse_host_port};
@@ -26,7 +26,11 @@ use super::upstream::{
     forward_udp_async, resolve_socket_addr_async,
 };
 
-#[derive(Debug, Clone)]
+pub trait ProxyPidGuard: Send + Sync {
+    fn is_proxy_sender(&self, peer: SocketAddr, is_tcp: bool, endpoints: &[DnsEndpoint]) -> bool;
+}
+
+#[derive(Clone, Default)]
 pub struct EngineConfig {
     pub profile_name: String,
     pub endpoints: Vec<DnsEndpoint>,
@@ -44,6 +48,16 @@ pub struct EngineConfig {
     pub lan_bind_ips: Vec<Ipv4Addr>,
     pub initial_stats: (u64, u64, u64, u64),
     pub max_log_entries: usize,
+    pub pid_guard: Option<Arc<dyn ProxyPidGuard>>,
+}
+
+impl std::fmt::Debug for EngineConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineConfig")
+            .field("profile_name", &self.profile_name)
+            .field("strategy", &self.strategy)
+            .finish()
+    }
 }
 
 #[derive(Default)]
@@ -67,8 +81,6 @@ struct SharedEngine {
     health: HealthMap,
     ewma_ms: LatencyMap,
     rr_cursor: AtomicUsize,
-    #[cfg(windows)]
-    proxy_pids_cache: Mutex<(Instant, Vec<u32>)>,
     ring_log: RingLog,
     file_logger: Option<ServiceFileLogger>,
     stats: EngineStats,
@@ -95,50 +107,11 @@ pub struct LookupOutcome {
     pub answers: Vec<String>,
 }
 
-#[cfg(windows)]
-fn probe_sender(peer: SocketAddr, is_tcp: bool) -> Option<u32> {
-    crate::platform::windows::pid_probe::sender_pid_for_peer(peer, is_tcp)
-}
-#[cfg(not(windows))]
-fn probe_sender(_peer: SocketAddr, _is_tcp: bool) -> Option<u32> {
-    None
-}
-
-#[cfg(windows)]
-fn is_proxy_sender(shared: &SharedEngine, pid: Option<u32>, endpoints: &[DnsEndpoint]) -> bool {
-    let Some(p) = pid else {
+fn check_proxy_sender(cfg: &EngineConfig, peer: Option<SocketAddr>, is_tcp: bool) -> bool {
+    let (Some(guard), Some(addr)) = (&cfg.pid_guard, peer) else {
         return false;
     };
-    let cached_ports = if let Ok(mut g) = shared.proxy_pids_cache.lock() {
-        if g.0.elapsed() > Duration::from_secs(3) {
-            let mut pids = Vec::new();
-            for ep in endpoints
-                .iter()
-                .filter(|e| e.enabled && e.kind == DnsEndpointKind::Proxy)
-            {
-                if let Some(port) = ep
-                    .target
-                    .trim()
-                    .rsplit(':')
-                    .next()
-                    .and_then(|s| s.trim_end_matches('/').parse::<u16>().ok())
-                {
-                    pids.extend(crate::platform::windows::pid_probe::find_tcp_listener_pids(
-                        port,
-                    ));
-                }
-            }
-            *g = (Instant::now(), pids);
-        }
-        g.1.clone()
-    } else {
-        Vec::new()
-    };
-    crate::platform::windows::pid_probe::is_vpn_or_proxy_pid(p, &cached_ports)
-}
-#[cfg(not(windows))]
-fn is_proxy_sender(_shared: &SharedEngine, _pid: Option<u32>, _endpoints: &[DnsEndpoint]) -> bool {
-    false
+    guard.is_proxy_sender(addr, is_tcp, &cfg.endpoints)
 }
 
 fn url_host(raw: &str) -> Option<String> {
@@ -250,8 +223,6 @@ async fn resolve_direct_bypass_async(cfg: &EngineConfig, query: &[u8]) -> Result
     Err("Direct bypass timed out".into())
 }
 
-/// Resolves `targets` (secondary CDN/mirror domain(s)) directly through enabled upstreams
-/// and synthesizes a clean DNS response for the original `qname` without recursive rule loops.
 async fn resolve_alias_targets_async(
     shared: &Arc<SharedEngine>,
     cfg: &EngineConfig,
@@ -357,7 +328,9 @@ pub async fn query_endpoint_async(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<
             }
             last
         }
-        DnsEndpointKind::DoH => forward_doh_with_bootstrap_async(ep.target.trim(), boot, query, None).await,
+        DnsEndpointKind::DoH => {
+            forward_doh_with_bootstrap_async(ep.target.trim(), boot, query, None).await
+        }
         DnsEndpointKind::DoT => {
             let (h, p) = parse_host_port(&ep.target, 853)?;
             forward_dot_async(h, p, boot, query).await
@@ -378,8 +351,6 @@ fn cached_fastest_v4(shared: &SharedEngine, qname: &str, ips: &[Ipv4Addr]) -> Op
     (ts.elapsed() < Duration::from_secs(300) && ips.contains(ip)).then_some(*ip)
 }
 
-/// Zero-latency background multi-IP prober: picks up to 4 IPs from distinct /24 subnets,
-/// races TCP:443 in the background, stores the fastest winner, and reorders the cached DNS packet.
 fn spawn_background_fastest_probe(
     shared: Arc<SharedEngine>,
     qname: String,
@@ -387,7 +358,6 @@ fn spawn_background_fastest_probe(
     mut cached_pkt: Vec<u8>,
     ips: Vec<Ipv4Addr>,
 ) {
-    // Select distinct /24 subnets first so we never waste probes on identical edge racks
     let mut selected = Vec::with_capacity(4);
     let mut seen_slash24 = Vec::with_capacity(4);
     for ip in &ips {
@@ -519,7 +489,6 @@ async fn query_candidates_async(
                 Err(e) => last_err = Some(e),
             }
         }
-        // Fallback to remaining endpoints beyond top 2
         for ep in healthy.into_iter().skip(2) {
             let ek = ep_key(&ep);
             let tag = ep.kind.tag();
@@ -566,7 +535,7 @@ async fn query_candidates_async(
 async fn refresh_cache_background(
     shared: Arc<SharedEngine>,
     query: Vec<u8>,
-    sender_pid: Option<u32>,
+    skip_proxy_flag: bool,
 ) {
     let Some(q) = parse_question(&query) else {
         return;
@@ -576,7 +545,7 @@ async fn refresh_cache_background(
         .read()
         .map(|g| g.clone())
         .unwrap_or_else(|e| e.into_inner().clone());
-    let skip_proxy = is_proxy_sender(&shared, sender_pid, &cfg.endpoints)
+    let skip_proxy = skip_proxy_flag
         || is_transport_host(&cfg, &q.qname)
         || shared
             .bypass_domains
@@ -604,7 +573,8 @@ async fn refresh_cache_background(
         &query
     };
     let mut outcome = query_candidates_async(&shared, &cfg, candidates, upstream_query).await;
-    if outcome.is_err() && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled))
+    if outcome.is_err()
+        && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled))
         && let Ok(r) = resolve_direct_bypass_async(&cfg, &query).await
     {
         outcome = Ok(("BYPASS", r));
@@ -633,7 +603,8 @@ async fn refresh_cache_background(
 async fn resolve_query_core(
     shared: Arc<SharedEngine>,
     query: &[u8],
-    sender_pid: Option<u32>,
+    peer: Option<SocketAddr>,
+    is_tcp: bool,
     bypass_cache: bool,
 ) -> (Vec<u8>, &'static str, &'static str, u32) {
     let started = Instant::now();
@@ -687,7 +658,7 @@ async fn resolve_query_core(
                 forward_via_proxy_async(proxy_url, upstream, query).await,
             ),
             HostAction::ResolveAlias { targets } => {
-                let skip = is_proxy_sender(&shared, sender_pid, &cfg.endpoints);
+                let skip = check_proxy_sender(&cfg, peer, is_tcp);
                 (
                     "HOST-ALIAS",
                     resolve_alias_targets_async(&shared, &cfg, targets, query, &q, skip).await,
@@ -720,7 +691,7 @@ async fn resolve_query_core(
         };
     }
 
-    // 1b. High-Speed O(1) Adblock / Blocklists (Custom Bypass/Host rules above act as Whitelist)
+    // 1b. High-Speed Compact Adblock (Custom Bypass/Host rules above act as Whitelist)
     if cfg.blocked_domains.contains_domain(&q.qname) {
         shared.stats.blocked_hits.fetch_add(1, Ordering::Relaxed);
         let pkt = build_block_response(query, &q);
@@ -736,7 +707,7 @@ async fn resolve_query_core(
         return (pkt, "ADBLOCK", "BLK", elapsed);
     }
 
-    // 1c. Compact O(1) Split-DNS Routing Lists (Bypass / Custom DNS / Proxy lists)
+    // 1c. Compact O(1) Split-DNS Routing Lists
     if let Some((action, _)) = cfg
         .routing_groups
         .iter()
@@ -756,7 +727,7 @@ async fn resolve_query_core(
                 forward_via_proxy_async(proxy_url, upstream, query).await,
             ),
             GroupAction::ResolveAlias { targets } => {
-                let skip = is_proxy_sender(&shared, sender_pid, &cfg.endpoints);
+                let skip = check_proxy_sender(&cfg, peer, is_tcp);
                 (
                     "LIST-ALIAS",
                     resolve_alias_targets_async(&shared, &cfg, targets, query, &q, skip).await,
@@ -787,7 +758,7 @@ async fn resolve_query_core(
         };
     }
 
-    // 2a. Optional Fast-Skip HTTPS/SVCB (QTYPE 65) to eliminate redundant upstream queries & QUIC stalls
+    // 2a. Optional Fast-Skip HTTPS/SVCB (QTYPE 65)
     if q.qtype == 65 && cfg.skip_https_svcb {
         let pkt = build_static_response(query, &q, &[], &[]);
         let elapsed = ms();
@@ -802,7 +773,7 @@ async fn resolve_query_core(
         return (pkt, "NO-HTTPS", "OK", elapsed);
     }
 
-    // 2. IPv6 Auto-Guard when no IPv6 route exists
+    // 2b. IPv6 Auto-Guard when no IPv6 route exists
     if q.qtype == 28 && !cfg.has_ipv6 {
         let pkt = build_static_response(query, &q, &[], &[]);
         let elapsed = ms();
@@ -842,10 +813,10 @@ async fn resolve_query_core(
                     elapsed,
                     format_answer_summary(&cached),
                 );
-                // Refresh silently in background without blocking the caller or inflating stats
                 let bg_sh = shared.clone();
                 let bg_query = query.to_vec();
-                tokio::spawn(refresh_cache_background(bg_sh, bg_query, sender_pid));
+                let skip_bg = check_proxy_sender(&cfg, peer, is_tcp);
+                tokio::spawn(refresh_cache_background(bg_sh, bg_query, skip_bg));
                 return (cached, "PREFETCH", "OK", elapsed);
             }
             CacheLookup::Miss => {}
@@ -853,7 +824,7 @@ async fn resolve_query_core(
     }
 
     // 4. Proxy Loop Protection + Singleflight Request Coalescing
-    let skip_proxy = is_proxy_sender(&shared, sender_pid, &cfg.endpoints)
+    let skip_proxy = check_proxy_sender(&cfg, peer, is_tcp)
         || is_transport_host(&cfg, &q.qname)
         || shared
             .bypass_domains
@@ -944,7 +915,9 @@ async fn resolve_query_core(
                 }
             }
             let ttl = extract_min_ttl(&resp);
-            shared.cache.insert(cache_key.clone(), u64::from(ttl), resp.clone());
+            shared
+                .cache
+                .insert(cache_key.clone(), u64::from(ttl), resp.clone());
             if let Some(v4s) = need_bg_probe {
                 spawn_background_fastest_probe(
                     shared.clone(),
@@ -989,14 +962,15 @@ async fn resolve_query_core(
 async fn resolve_with_limit(
     shared: Arc<SharedEngine>,
     pkt: Vec<u8>,
-    pid: Option<u32>,
+    peer: Option<SocketAddr>,
+    is_tcp: bool,
 ) -> Vec<u8> {
     let Ok(_permit) = shared.sem.clone().try_acquire_owned() else {
         return build_servfail(&pkt);
     };
     match tokio::time::timeout(
         Duration::from_secs(8),
-        resolve_query_core(shared, &pkt, pid, false),
+        resolve_query_core(shared, &pkt, peer, is_tcp, false),
     )
     .await
     {
@@ -1019,19 +993,9 @@ fn spawn_async_udp(
                 continue;
             };
             let pkt = buf[..n].to_vec();
-            let has_proxy = sh.cfg.read().ok().is_some_and(|c| {
-                c.endpoints
-                    .iter()
-                    .any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy)
-            });
-            let pid = if has_proxy {
-                probe_sender(peer, false)
-            } else {
-                None
-            };
             let (s_clone, sh_clone) = (sock.clone(), sh.clone());
             tokio::spawn(async move {
-                let r = resolve_with_limit(sh_clone, pkt, pid).await;
+                let r = resolve_with_limit(sh_clone, pkt, Some(peer), false).await;
                 if !r.is_empty() {
                     let _ = s_clone.send_to(&r, peer).await;
                 }
@@ -1053,16 +1017,6 @@ fn spawn_async_tcp(
             let Ok((mut stream, peer)) = listener.accept().await else {
                 continue;
             };
-            let has_proxy = sh.cfg.read().ok().is_some_and(|c| {
-                c.endpoints
-                    .iter()
-                    .any(|e| e.enabled && e.kind == DnsEndpointKind::Proxy)
-            });
-            let pid = if has_proxy {
-                probe_sender(peer, true)
-            } else {
-                None
-            };
             let sh_clone = sh.clone();
             tokio::spawn(async move {
                 let mut lb = [0u8; 2];
@@ -1079,7 +1033,7 @@ fn spawn_async_tcp(
                 {
                     return;
                 }
-                let resp = resolve_with_limit(sh_clone, pkt, pid).await;
+                let resp = resolve_with_limit(sh_clone, pkt, Some(peer), true).await;
                 if let Ok(len) = u16::try_from(resp.len())
                     && !resp.is_empty()
                 {
@@ -1095,7 +1049,10 @@ fn spawn_async_tcp(
     Ok(())
 }
 
-fn bind_free_loopback(preferred: Ipv4Addr) -> Result<(Ipv4Addr, UdpSocket, TcpListener), String> {
+fn bind_free_loopback(
+    preferred: Ipv4Addr,
+    port: u16,
+) -> Result<(Ipv4Addr, UdpSocket, TcpListener), String> {
     let mut cands = vec![preferred];
     for last in 1..=20u8 {
         let ip = Ipv4Addr::new(127, 53, 53, last);
@@ -1104,7 +1061,7 @@ fn bind_free_loopback(preferred: Ipv4Addr) -> Result<(Ipv4Addr, UdpSocket, TcpLi
         }
     }
     for ip in cands {
-        let addr = SocketAddr::new(IpAddr::V4(ip), 53);
+        let addr = SocketAddr::new(IpAddr::V4(ip), port);
         if let Ok(u) = UdpSocket::bind(addr)
             && let Ok(t) = TcpListener::bind(addr)
         {
@@ -1113,7 +1070,9 @@ fn bind_free_loopback(preferred: Ipv4Addr) -> Result<(Ipv4Addr, UdpSocket, TcpLi
             return Ok((ip, u, t));
         }
     }
-    Err("Could not bind port 53 on 127.53.53.x (admin privileges required)".into())
+    Err(format!(
+        "Could not bind port {port} on loopback (privileged ports require Admin/Root)"
+    ))
 }
 
 impl LocalDnsServer {
@@ -1126,7 +1085,17 @@ impl LocalDnsServer {
         cfg: EngineConfig,
         file_logger: Option<ServiceFileLogger>,
     ) -> Result<Self, String> {
-        let (bound_ip, udp, tcp) = bind_free_loopback(preferred_ip)?;
+        Self::start_on_port(preferred_ip, 53, cfg, file_logger)
+    }
+
+    /// Starts the local DNS server on a custom port (used on non-root Android, e.g. `127.0.0.1:1053`).
+    pub fn start_on_port(
+        preferred_ip: Ipv4Addr,
+        port: u16,
+        cfg: EngineConfig,
+        file_logger: Option<ServiceFileLogger>,
+    ) -> Result<Self, String> {
+        let (bound_ip, udp, tcp) = bind_free_loopback(preferred_ip, port)?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -1146,8 +1115,6 @@ impl LocalDnsServer {
             health: Mutex::new(HashMap::new()),
             ewma_ms: Mutex::new(HashMap::new()),
             rr_cursor: AtomicUsize::new(0),
-            #[cfg(windows)]
-            proxy_pids_cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
             ring_log,
             file_logger,
             stats: EngineStats {
@@ -1164,7 +1131,7 @@ impl LocalDnsServer {
         spawn_async_tcp(&rt, tcp, shared.clone())?;
 
         let mut bound_ip6 = None;
-        let addr6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 53);
+        let addr6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port);
         if let Ok(u6) = UdpSocket::bind(addr6)
             && let Ok(t6) = TcpListener::bind(addr6)
         {
@@ -1177,13 +1144,12 @@ impl LocalDnsServer {
             }
         }
 
-        // Optional LAN DNS listeners bound specifically to physical LAN IPv4s (no conflict with 127.53.53.x)
         let mut bound_lan_ips = Vec::new();
         for lan_ip in lan_targets {
             if lan_ip.is_loopback() || lan_ip.is_unspecified() {
                 continue;
             }
-            let addr = SocketAddr::new(IpAddr::V4(lan_ip), 53);
+            let addr = SocketAddr::new(IpAddr::V4(lan_ip), port);
             if let Ok(ul) = UdpSocket::bind(addr)
                 && let Ok(tl) = TcpListener::bind(addr)
             {
@@ -1227,6 +1193,26 @@ impl LocalDnsServer {
         }
     }
 
+    pub fn on_network_change(&self, cfg: EngineConfig) {
+        super::upstream::clear_upstream_pools();
+        self.update_config(cfg);
+    }
+
+    pub fn clear_caches(&self) {
+        super::upstream::clear_upstream_pools();
+        self.shared.cache.clear();
+        self.shared.flight.clear();
+        if let Ok(mut f) = self.shared.fastest_cache.lock() {
+            f.clear();
+        }
+        if let Ok(mut bp) = self.shared.bypass_domains.lock() {
+            bp.clear();
+        }
+        if let Ok(mut h) = self.shared.health.lock() {
+            h.clear();
+        }
+    }
+
     pub fn stats(&self) -> (u64, u64, u64, u64) {
         (
             self.shared.stats.total_queries.load(Ordering::Relaxed),
@@ -1263,30 +1249,24 @@ impl LocalDnsServer {
         self.shared.ring_log.is_enabled()
     }
 
-    pub fn on_network_change(&self, cfg: EngineConfig) {
-        super::upstream::clear_upstream_pools();
-        self.update_config(cfg);
+    /// Resolves a raw DNS packet directly in-process (used by Android VpnService TUN packet loop).
+    pub async fn resolve_packet_async(&self, query: Vec<u8>) -> Vec<u8> {
+        resolve_with_limit(self.shared.clone(), query, None, false).await
     }
 
-    pub fn clear_caches(&self) {
-        super::upstream::clear_upstream_pools();
-        self.shared.cache.clear();
-        self.shared.flight.clear();
-        if let Ok(mut f) = self.shared.fastest_cache.lock() {
-            f.clear();
-        }
-        if let Ok(mut bp) = self.shared.bypass_domains.lock() {
-            bp.clear();
-        }
-        if let Ok(mut h) = self.shared.health.lock() {
-            h.clear();
+    pub fn spawn_on_runtime<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        if let Some(rt) = &self.rt {
+            rt.spawn(fut);
         }
     }
 
     pub async fn lookup_domain_async(&self, domain: &str, qtype: u16) -> LookupOutcome {
         let query = build_query(domain, qtype, 0x4E53);
         let (resp, route, status, elapsed_ms) =
-            resolve_query_core(self.shared.clone(), &query, None, true).await;
+            resolve_query_core(self.shared.clone(), &query, None, false, true).await;
         LookupOutcome {
             domain: domain.trim().to_ascii_lowercase(),
             qtype: qtype_label(qtype),
@@ -1316,7 +1296,6 @@ impl Drop for LocalDnsServer {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         if let Some(rt) = self.rt.take() {
-            // Never drop a Tokio Runtime directly inside another Tokio async context (would panic & poison locks)
             if tokio::runtime::Handle::try_current().is_ok() {
                 std::thread::spawn(move || {
                     rt.shutdown_timeout(Duration::from_millis(300));

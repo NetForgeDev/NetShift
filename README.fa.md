@@ -6,13 +6,13 @@
 
 [English](README.md) | **فارسی**
 
-**مدیریت سریع، فوق‌العاده سبک و بومی پروفایل‌های شبکه، DNS رمزنگاری‌شده، Split-DNS و اولویت اینترنت در ویندوز، لینوکس و مک.**  
-ساخته‌شده با **Rust**، **Slint (سبک Fluent Design 2)** و **APIهای بومی سیستم‌عامل** — بدون هیچ پیش‌نیاز خارجی و با مصرف ~۴ مگابایت رم در پس‌زمینه.
+**مدیریت سریع، فوق‌العاده سبک و بومی پروفایل‌های شبکه، DNS رمزنگاری‌شده، Split-DNS و اولویت اینترنت در ویندوز، لینوکس، مک و اندروید.**  
+دارای **هسته مشترک Rust** با رابط کاربری بومی **Slint (Fluent Design 2)** در دسکتاپ و **Jetpack Compose (Material 3)** در اندروید.
 
 [![Release](https://img.shields.io/github/v/release/NetForgeDev/NetShift?style=flat-square&color=3b82f6)](https://github.com/NetForgeDev/NetShift/releases)
 [![Downloads](https://img.shields.io/github/downloads/NetForgeDev/NetShift/total?style=flat-square&color=10b981)](https://github.com/NetForgeDev/NetShift/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
-[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4?style=flat-square)](#-نصب-و-اجرا)
+[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-0078d4?style=flat-square)](#-نصب-و-اجرا)
 
 <br />
 
@@ -57,6 +57,7 @@
 - **ویندوز (نصبی / پرتابل):** فایل `NetShift-Windows-Setup.exe` یا `NetShift-Windows-Portable.zip` را از [بخش Releases](https://github.com/NetForgeDev/NetShift/releases/latest) دریافت کنید (ویندوز ۱۰ بیلد 19041+ / ویندوز ۱۱، بدون پیش‌نیاز).
 - **لینوکس (`x86_64`):** فایل `NetShift-Linux-x86_64.tar.gz` را استخراج و اجرا کنید (سازگار با `NetworkManager`، `systemd-resolved` و `systemd`).
 - **مک (`Apple Silicon / Intel`):** فایل `NetShift-macOS-arm64.tar.gz` یا `NetShift-macOS-x86_64.tar.gz` را استخراج و اجرا کنید.
+- **اندروید (۸.۰ به بالا):** فایل **`NetShift-Android-arm64-v8a.apk`** (گوشی‌های جدید) یا `NetShift-Android-universal.apk` را نصب کنید؛ با پشتیبانی از **هر دو حالت `VpnService`** (همراه با Per-App Bypass و Tile نوار اعلان) و **حالت `Local Listener 127.0.0.1:1053`** (بدون نیاز به VPN برای استفاده کنار `v2rayNG` / `NekoBox`).
 
 <div dir="ltr">
 

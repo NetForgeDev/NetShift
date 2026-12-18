@@ -62,7 +62,42 @@ pub fn local_hms() -> String {
         unsafe { GetLocalTime(&mut st) };
         format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Tm {
+            tm_sec: i32,
+            tm_min: i32,
+            tm_hour: i32,
+            tm_mday: i32,
+            tm_mon: i32,
+            tm_year: i32,
+            tm_wday: i32,
+            tm_yday: i32,
+            tm_isdst: i32,
+            tm_gmtoff: isize,
+            tm_zone: *const std::ffi::c_char,
+        }
+        unsafe extern "C" {
+            fn time(tloc: *mut i64) -> i64;
+            fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+        }
+        let mut t: i64 = 0;
+        let mut tm = Tm::default();
+        unsafe {
+            time(&mut t);
+            if !localtime_r(&t, &mut tm).is_null() {
+                return format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
+            }
+        }
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+            % 86_400;
+        format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

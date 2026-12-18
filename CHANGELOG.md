@@ -2,6 +2,15 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.6.0] - 2026-12-18
+
+### Added
+- **Native Android App (Jetpack Compose + Shared Rust Core):**
+  - **Shared `netshift-core` & `netshift-android` JNI Bridge:** Full Pure-Async DNS engine (`DoH`, `DoT`, `DoQ`, `Proxy`, `Adaptive EWMA`, `Serve-Stale + Prefetch`, `CompactBlocklist`, `Split-DNS`, `ResolveAlias`, `ECS`) compiled natively into `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal` APKs.
+  - **Dual Mode Toggle (`VpnService` ON vs Local Listener Only):** Run NetShift as a lightweight DNS-only `VpnService` (with **Per-App VPN Bypass** and Android **Quick Settings Tile**), or turn `VpnService` **OFF** to run on `127.0.0.1:1053` alongside external VPN apps (`v2rayNG`, `NekoBox`, `WireGuard`).
+  - **Mobile-First Material 3 UI:** 4 ergonomic bottom tabs (`Home`, `Profiles`, `Rules`, `Tools`), BottomSheet DNS Chain editor, 1-tap `Block` / `Bypass` from live queries, boot autostart, and native Android SAF JSON Backup/Restore.
+- **CPU-Labeled Android Release Artifacts:** Automated CI builds for `NetShift-Android-arm64-v8a.apk`, `NetShift-Android-armeabi-v7a.apk`, `NetShift-Android-x86_64.apk`, and `NetShift-Android-universal.apk`.
+
 ## [2.5.3] - 2026-12-17
 
 ### Fixed

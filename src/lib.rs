@@ -1,8 +1,6 @@
-pub mod diagnostics;
-pub mod dns_engine;
-pub mod domain;
+pub use netshift_core::{diagnostics, dns_engine, domain, storage};
+
 pub mod engine_host;
 pub mod platform;
-pub mod storage;
 pub mod ui;
 pub mod updater;

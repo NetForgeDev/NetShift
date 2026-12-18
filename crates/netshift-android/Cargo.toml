@@ -1,0 +1,16 @@
+[package]
+name = "netshift-android"
+version = "2.6.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-only"
+
+[lib]
+name = "netshift_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+netshift-core = { path = "../netshift-core" }
+jni = "0.21"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

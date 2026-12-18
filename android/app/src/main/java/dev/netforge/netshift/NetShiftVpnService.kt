@@ -1,0 +1,102 @@
+package dev.netforge.netshift
+
+import android.content.Intent
+import android.net.VpnService
+import android.os.ParcelFileDescriptor
+
+class NetShiftVpnService : VpnService() {
+    private var tunPfd: ParcelFileDescriptor? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ServiceHelper.ACTION_STOP) {
+            stopVpnEngine()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        NativeBridge.init(filesDir.absolutePath)
+        val profile = intent?.getStringExtra(ServiceHelper.EXTRA_PROFILE)
+            ?: EnginePreferences.getSelectedProfile(this)
+        val port = EnginePreferences.getLocalPort(this)
+        val hasV6 = ServiceHelper.hasActiveIpv6Route(this)
+
+        // Start core DNS server & establish DNS-only TUN interface
+        NativeBridge.startLocalListener(profile, port, hasV6)
+        establishTun(hasV6)
+
+        val label = if (profile.isBlank()) "Hosts / Adblock" else profile
+        val notif = ServiceHelper.buildNotification(
+            this,
+            "NetShift VPN Active · $label",
+            "Intercepting DNS (10.53.53.1) · Loopback 127.0.0.1:$port",
+            Intent(this, NetShiftVpnService::class.java)
+        )
+        startForeground(ServiceHelper.NOTIF_ID, notif)
+        ServiceHelper.requestTileRefresh(this)
+        return START_STICKY
+    }
+
+    private fun establishTun(hasIpv6: Boolean) {
+        NativeBridge.detachTunFd()
+        try {
+            tunPfd?.close()
+        } catch (_: Throwable) {
+        }
+        tunPfd = null
+
+        val builder = Builder()
+            .setSession("NetShift DNS")
+            .setMtu(1500)
+            .addAddress("10.53.53.2", 32)
+            .addDnsServer("10.53.53.1")
+            .addRoute("10.53.53.1", 32)
+
+        if (hasIpv6) {
+            try {
+                builder
+                    .addAddress("fd53:53::2", 128)
+                    .addDnsServer("fd53:53::1")
+                    .addRoute("fd53:53::1", 128)
+            } catch (_: Throwable) {
+            }
+        }
+
+        // Exempt NetShift itself + user-selected Per-App Bypass apps to prevent any routing loop
+        try {
+            builder.addDisallowedApplication(packageName)
+        } catch (_: Throwable) {
+        }
+        for pkg in EnginePreferences.getBypassApps(this) {
+            try {
+                builder.addDisallowedApplication(pkg)
+            } catch (_: Throwable) {
+            }
+        }
+
+        val pfd = builder.establish() ?: return
+        tunPfd = pfd
+        NativeBridge.attachTunFd(pfd.fd)
+    }
+
+    private fun stopVpnEngine() {
+        NativeBridge.stopEngine()
+        try {
+            tunPfd?.close()
+        } catch (_: Throwable) {
+        }
+        tunPfd = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        ServiceHelper.requestTileRefresh(this)
+    }
+
+    override fun onRevoke() {
+        stopVpnEngine()
+        stopSelf()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        stopVpnEngine()
+        super.onDestroy()
+    }
+}

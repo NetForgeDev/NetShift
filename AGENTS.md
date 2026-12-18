@@ -1,6 +1,6 @@
 # NetShift — Agent Instructions
 
-Native, ultra-lightweight cross-platform (Windows, Linux, macOS) network profile, encrypted DNS, Split-DNS, and routing manager written in Rust (`edition = "2024"`, MSRV `1.88`).
+Native, ultra-lightweight cross-platform (Windows, Linux, macOS, Android) network profile, encrypted DNS, Split-DNS, and routing manager written in Rust (`edition = "2024"`, MSRV `1.88`).
 
 ## Build, Lint & Test Commands
 - Run all unit/integration tests: `cargo test`
@@ -10,9 +10,13 @@ Native, ultra-lightweight cross-platform (Windows, Linux, macOS) network profile
 - Build optimized standalone binary: `cargo build --release`
 
 ## Architecture & Strict Layer Boundaries
-- `src/domain/`: Pure Rust business logic (`NetworkProfile`, `UpstreamStrategy`, `DnsEndpoint`, `HostRule` with `Block` & `~keyword`, `RuleGroup`, CIDR & MAC helpers, `AutoTrigger` including `OnGatewayMac`, `GLOBAL_DNS_PRESETS`). **FORBIDDEN:** Never import `windows`, `slint`, `tokio`, `std::fs`, or OS-specific APIs here. Keep presets strictly global.
-- `src/storage.rs`: Windows-safe atomic JSON persistence (`MoveFileExW` replacement) at `%ProgramData%\NetShift\config.json` (or portable `netshift.json` via `.portable` marker), separate `blocklists/<id>.txt` compiled into `CompactBlocklist` (`Box<[u128]>`, ~5.4 MB per 355k domains), `stats.json` (`PersistedStats` for cumulative counters & profile usage), backward-compatible `migrate_legacy_json`, and `EmergencySnapshot` recovery persistence.
-- `src/dns_engine/`: Pure-async Tokio DNS server (`127.53.53.x:53` & `[::1]:53`) with zero `spawn_blocking` on hot paths:
+- Workspace layout:
+  - `crates/netshift-core`: Shared pure-Rust core (`domain/`, `dns_engine/`, `diagnostics/`, `storage.rs`, and `tun_dns.rs` IPv4/IPv6+UDP TUN packet codec for Android), re-exported by root `src/lib.rs`.
+  - `crates/netshift-android`: `cdylib` JNI bridge + `poll`/`pipe` TUN worker (`tun_loop.rs`) supporting both `VpnService` packet interception and `127.0.0.1:<port>` Local Listener Only mode.
+  - `android/`: Mobile-first Kotlin + Jetpack Compose (Material 3) Android app (`NetShiftVpnService`, `LocalDnsForegroundService`, `NetShiftTileService`, `BootReceiver`, Per-App VPN Bypass, SAF Backup/Restore, 5 themes).
+- `crates/netshift-core/src/domain/`: Pure Rust business logic (`NetworkProfile`, `UpstreamStrategy`, `DnsEndpoint`, `HostRule` with `Block`, `ResolveAlias`, & `~keyword`, `RuleGroup` with `GroupAction`, CIDR & MAC helpers, `AutoTrigger` including `OnGatewayMac`, `GLOBAL_DNS_PRESETS`). **FORBIDDEN:** Never import `windows`, `slint`, `tokio`, `std::fs`, or OS-specific APIs here. Keep presets strictly global.
+- `crates/netshift-core/src/storage.rs`: Atomic JSON persistence (`MoveFileExW` on Windows, `fs::rename` on Unix/Android), `CompactBlocklist` (`Box<[u128]>`, ~5.4 MB per 355k domains), `stats.json` (`PersistedStats`), `migrate_legacy_json`, `build_http_agent`, and `EmergencySnapshot`.
+- `crates/netshift-core/src/dns_engine/`: Pure-async Tokio DNS server (`LocalDnsServer::start` on port 53 for Desktop, `start_on_port` e.g. `127.0.0.1:1053` + `resolve_packet_async` for non-root Android) with zero `spawn_blocking` on hot paths:
   - `codec.rs`: Packet builder/parser, `TC` truncation detection, clean `reorder_a_records_in_place` (swaps best IP to index 0 without duplicating records), `Block` responder, IPv4/IPv6 CIDR poison filter.
   - `cache.rs`: Bounded LRU TTL cache with RFC 8767 Serve-Stale & background Prefetch + `Singleflight` request coalescing (keyed with `skip_proxy` to prevent loop-guard deadlocks).
   - `upstream.rs` & `proxy.rs`: Pure-async pooled DoH (HTTP/1.1 Keep-Alive over `tokio-rustls`), pooled DoT, persistent-connection DoQ (IPv4 & IPv6), async SOCKS5/HTTP CONNECT tunnel pool, and UDP with automatic TCP fallback.
