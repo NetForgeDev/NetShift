@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -16,7 +17,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,28 +68,74 @@ fun ProfilesScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Search profiles...", fontSize = 13.sp) },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(18.dp)) }
-                )
-                FilledTonalButton(
-                    onClick = { vm.runBenchmark() },
-                    enabled = !vm.benching && vm.profiles.isNotEmpty(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                Surface(
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    color = p.bgSurface,
+                    border = BorderStroke(1.dp, p.border),
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Icon(Icons.Rounded.Speed, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (vm.benching) "..." else "Ping", fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp), tint = p.textMuted)
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (search.isEmpty()) {
+                                Text("Search profiles...", color = p.textMuted, fontSize = 13.sp, maxLines = 1)
+                            }
+                            BasicTextField(
+                                value = search,
+                                onValueChange = { search = it },
+                                singleLine = true,
+                                cursorBrush = SolidColor(p.primary),
+                                textStyle = TextStyle(color = p.textPrimary, fontSize = 13.sp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (search.isNotEmpty()) {
+                            IconButton(modifier = Modifier.size(24.dp), onClick = { search = "" }) {
+                                Icon(Icons.Rounded.Close, "Clear", modifier = Modifier.size(16.dp), tint = p.textMuted)
+                            }
+                        }
+                    }
                 }
-                FilterChip(
-                    selected = sortByPing,
+                Surface(
+                    onClick = { if (!vm.benching && vm.profiles.isNotEmpty()) vm.runBenchmark() },
+                    modifier = Modifier.height(42.dp),
+                    color = p.bgElevated,
+                    border = BorderStroke(1.dp, p.border),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.Speed, null, modifier = Modifier.size(16.dp), tint = p.accent)
+                        Text(if (vm.benching) "..." else "Ping", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+                Surface(
                     onClick = { sortByPing = !sortByPing },
-                    label = { Text(if (sortByPing) "Ping ↑" else "Sort", fontSize = 11.5.sp) }
-                )
+                    modifier = Modifier.height(42.dp),
+                    color = if (sortByPing) p.primary.copy(alpha = 0.2f) else p.bgElevated,
+                    border = BorderStroke(1.dp, if (sortByPing) p.primary else p.border),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (sortByPing) "Ping ↑" else "Sort",
+                            color = if (sortByPing) p.accent else p.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             LazyColumn(
@@ -243,7 +293,8 @@ private fun ProfileEditorSheet(
     var newSecondary by remember { mutableStateOf("") }
     var errText by remember { mutableStateOf<String?>(null) }
 
-    val rowStepPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val spacingPx = with(LocalDensity.current) { 6.dp.toPx() }
+    var rowStepPx by remember { mutableFloatStateOf(with(LocalDensity.current) { 64.dp.toPx() }) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -308,11 +359,18 @@ private fun ProfileEditorSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .zIndex(if (isDragging) 1f else 0f)
-                            .graphicsLayer { translationY = if (isDragging) dragOffsetY else 0f },
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragOffsetY.coerceIn(-rowStepPx, rowStepPx) else 0f
+                            }
+                            .onGloballyPositioned { coords ->
+                                if (coords.size.height > 0) {
+                                    rowStepPx = coords.size.height.toFloat() + spacingPx
+                                }
+                            },
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isDragging) p.primary.copy(alpha = 0.22f) else p.bgElevated
+                            containerColor = if (isDragging) p.bgActive else p.bgElevated
                         ),
-                        border = if (isDragging) BorderStroke(1.dp, p.primary) else null,
+                        border = BorderStroke(if (isDragging) 1.5.dp else 1.dp, if (isDragging) p.primary else p.border),
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Row(

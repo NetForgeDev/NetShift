@@ -1,4 +1,5 @@
 /target/
+/keystore
 **/*.rs.bk
 *.pdb
 *.log
