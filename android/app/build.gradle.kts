@@ -25,11 +25,13 @@ android {
         }
     }
 
+    val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val hasReleaseKs = !ksPath.isNullOrBlank() && file(ksPath).exists()
+
     signingConfigs {
         create("release") {
-            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-            if (!ksPath.isNullOrBlank()) {
-                storeFile = file(ksPath)
+            if (hasReleaseKs) {
+                storeFile = file(ksPath!!)
                 val storePwd = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
                 storePassword = storePwd
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "netshift"
@@ -46,7 +48,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = if (!System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
+            signingConfig = if (hasReleaseKs) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")

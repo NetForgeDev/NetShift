@@ -409,7 +409,7 @@ private fun SettingsTab(
                         onClick = { uriHandler.openUri("https://github.com/NetForgeDev/NetShift") },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Language, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Open GitHub Repository")
                     }
