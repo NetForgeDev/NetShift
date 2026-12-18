@@ -160,9 +160,6 @@ jobs:
           name: macos-arm64-dist
           path: NetShift-macOS-arm64.tar.gz
 
-  publish-release:
-    needs: [build-windows, build-linux, build-macos-x64, build-macos-arm64]
-
   build-android:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -239,7 +236,6 @@ jobs:
           $rawMsg = (git for-each-ref --format="%(contents)" "refs/tags/$tag" | Out-String)
           $tagMsg = ($rawMsg -replace '(?s)-----BEGIN [A-Z]+ SIGNATURE-----.*?-----END [A-Z]+ SIGNATURE-----', '').Trim()
 
-          # Extract structured release notes for this version from CHANGELOG.md when present
           $cl = Get-Content CHANGELOG.md -Raw
           $escVer = [regex]::Escape($ver)
           $clSection = ""
@@ -259,7 +255,7 @@ jobs:
           if ($tagMsg) { $body += "$tagMsg$nl$nl" }
           if ($clSection) { $body += "$clSection$nl$nl" }
 
-          $body += "<details>$nl<summary><strong>Downloads (Windows, Linux, macOS)</strong></summary>$nl$nl"
+          $body += "<details>$nl<summary><strong>Downloads (Windows, Linux, macOS, Android)</strong></summary>$nl$nl"
           $body += "| Platform | Package | Notes |$nl"
           $body += "| :--- | :--- | :--- |$nl"
           $body += "| Windows (x64) | ``NetShift-Windows-Setup.exe`` | Installer with clean upgrade & service handling |$nl"
