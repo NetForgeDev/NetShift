@@ -186,7 +186,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "8.14.6"
+          gradle-version: "8.14.9"
 
       - name: Lint Rust Core & Android JNI
         run: cargo clippy -p netshift-core -p netshift-android --all-targets -- -D warnings
@@ -213,7 +213,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle -p android assembleRelease
+          gradle -p android assembleRelease --console=plain
           mkdir -p android_dist
           APK_DIR="android/app/build/outputs/apk/release"
           cp "$APK_DIR"/app-arm64-v8a-release.apk android_dist/NetShift-Android-arm64-v8a.apk

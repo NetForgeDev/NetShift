@@ -30,9 +30,10 @@ android {
             val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
             if (!ksPath.isNullOrBlank()) {
                 storeFile = file(ksPath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+                val storePwd = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                storePassword = storePwd
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "netshift"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: storePwd
             }
         }
     }
