@@ -3,7 +3,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer, ProxyPidGuard};
@@ -25,11 +24,11 @@ use crate::platform::os::ipc::run_ipc_server;
 use crate::platform::os::monitor::NetworkMonitor;
 use crate::platform::os::{apply, extras, inspect, tray};
 use crate::platform::{CurrentBackend, NetworkBackend};
-pub use crate::storage::fetch_and_store_blocklist;
+pub use crate::storage::{fetch_and_store_blocklist, run_due_blocklist_updates};
 use crate::storage::{
     EmergencySnapshot, ProfileStore, clear_emergency_snapshot, default_config_path,
     load_all_enabled_blocked_domains, load_enabled_routing_groups, load_stats, load_store,
-    record_profile_usage, sanitize_group_id, save_emergency_snapshot, save_stats, save_store,
+    record_profile_usage, save_emergency_snapshot, save_stats, save_store,
 };
 
 #[cfg(windows)]
@@ -98,51 +97,9 @@ fn platform_pid_guard() -> Option<Arc<dyn ProxyPidGuard>> {
     }
 }
 
-fn now_epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
 
 
 
-pub fn run_due_blocklist_updates(config_path: &Path) -> bool {
-    let Ok(mut store) = load_store(config_path) else {
-        return false;
-    };
-    let interval_hrs = store.settings.blocklist_auto_update_hours;
-    if interval_hrs == 0 || store.rule_groups.is_empty() {
-        return false;
-    }
-    let now = now_epoch_secs();
-    if now.saturating_sub(store.settings.last_blocklist_auto_update_epoch) < interval_hrs * 3600 {
-        return false;
-    }
-    let proxy = (!store.settings.app_proxy.trim().is_empty())
-        .then_some(store.settings.app_proxy.as_str());
-
-    let mut any_updated = false;
-    for g in store.rule_groups.iter_mut().filter(|g| g.enabled) {
-        let gid = if g.id.is_empty() {
-            sanitize_group_id(&g.name)
-        } else {
-            g.id.clone()
-        };
-        if let Ok((url, count, stamp)) =
-            fetch_and_store_blocklist(config_path, &gid, &g.source_url, proxy)
-        {
-            g.id = gid;
-            g.source_url = url;
-            g.rule_count = count;
-            g.last_updated = stamp;
-            g.rules.clear();
-            any_updated = true;
-        }
-    }
-    store.settings.last_blocklist_auto_update_epoch = now;
-    let _ = save_store(config_path, &store);
-    any_updated
-}
 
 pub fn physical_lan_ipv4s(adapters: &[AdapterState]) -> Vec<Ipv4Addr> {
     let mut ips = Vec::new();

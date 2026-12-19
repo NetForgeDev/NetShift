@@ -37,6 +37,7 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
     var testDomain by remember { mutableStateOf("") }
     var showBulkEditor by remember { mutableStateOf(false) }
     var bulkText by remember { mutableStateOf("") }
+    var showAutoUpdateMenu by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -146,12 +147,80 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                                 if (vm.settings.adblockEnabled) "Adblock Active · $activeDomains domains" else "Adblock Paused (RAM freed)",
                                 color = if (vm.settings.adblockEnabled) p.success else p.warning,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.5.sp
+                                fontSize = 13.5.sp,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Switch(
                                 checked = vm.settings.adblockEnabled,
                                 onCheckedChange = { vm.updateSettings(vm.settings.copy(adblockEnabled = it)) }
                             )
+                        }
+                        // Schedule Auto-Update + Update All Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val scheduleLabel = when (vm.settings.blocklistAutoUpdateHours) {
+                                0L -> "Auto: Off"
+                                6L -> "Auto: 6h"
+                                12L -> "Auto: 12h"
+                                24L -> "Auto: Daily"
+                                72L -> "Auto: 3d"
+                                else -> "Auto: Weekly"
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                OutlinedButton(
+                                    onClick = { showAutoUpdateMenu = true },
+                                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                                    border = BorderStroke(1.dp, p.border),
+                                    shape = RoundedCornerShape(9.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                ) {
+                                    Text(scheduleLabel, color = p.textPrimary, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                                DropdownMenu(
+                                    expanded = showAutoUpdateMenu,
+                                    onDismissRequest = { showAutoUpdateMenu = false }
+                                ) {
+                                    listOf(
+                                        0L to "Auto-update: Off",
+                                        6L to "Every 6 hours",
+                                        12L to "Every 12 hours",
+                                        24L to "Daily (24h)",
+                                        72L to "Every 3 days",
+                                        168L to "Weekly (7d)"
+                                    ).forEach { (hrs, lbl) ->
+                                        DropdownMenuItem(
+                                            text = { Text(lbl) },
+                                            onClick = {
+                                                showAutoUpdateMenu = false
+                                                val toast = if (hrs == 0L) "Auto-update disabled" else "Auto-update set: $lbl"
+                                                vm.updateSettings(vm.settings.copy(blocklistAutoUpdateHours = hrs), toast)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = { vm.updateAllGroups() },
+                                enabled = !vm.busy && vm.ruleGroups.isNotEmpty(),
+                                modifier = Modifier.weight(1f).height(38.dp),
+                                shape = RoundedCornerShape(9.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    if (vm.busy) "Updating..." else "Update All",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                         Text("Quick-Add Global Presets:", color = p.textMuted, fontSize = 11.5.sp)
                         FlowRow(

@@ -23,7 +23,8 @@ use netshift_core::storage::{
     PersistedStats, ProfileStore, build_http_agent, delete_blocklist_file, export_backup_json,
     fetch_and_store_blocklist, import_global_presets, load_all_enabled_blocked_domains,
     load_enabled_routing_groups, load_stats, load_store, migrate_legacy_json,
-    parse_portable_backup, record_profile_usage, sanitize_group_id, save_stats, save_store,
+    parse_portable_backup, record_profile_usage, run_due_blocklist_updates, sanitize_group_id,
+    save_stats, save_store, update_all_blocklists,
 };
 
 use crate::tun_loop::TunWorker;
@@ -626,6 +627,54 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_deleteBlocklistFi
         delete_blocklist_file(&st.config_path, &gid);
     }
     to_jstring(&mut env, &ok_json("Deleted"))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_updateAllBlocklists(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    let cfg_path = match state_lock() {
+        Ok(st) => st.config_path.clone(),
+        Err(e) => return to_jstring(&mut env, &err_json(&e)),
+    };
+    let (updated, total) = match update_all_blocklists(&cfg_path, false) {
+        Ok(res) => res,
+        Err(e) => return to_jstring(&mut env, &err_json(&e)),
+    };
+    if let Ok(mut st) = state_lock() {
+        if let Ok(fresh) = load_store(&st.config_path) {
+            st.store = fresh;
+        }
+        sync_live_engine(&st);
+    }
+    let msg = serde_json::json!({
+        "ok": true,
+        "updated": updated,
+        "total": total
+    })
+    .to_string();
+    to_jstring(&mut env, &msg)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_runDueBlocklistUpdates(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    let cfg_path = match state_lock() {
+        Ok(st) => st.config_path.clone(),
+        Err(e) => return to_jstring(&mut env, &err_json(&e)),
+    };
+    let did_update = run_due_blocklist_updates(&cfg_path);
+    if did_update && let Ok(mut st) = state_lock() {
+        if let Ok(fresh) = load_store(&st.config_path) {
+            st.store = fresh;
+        }
+        sync_live_engine(&st);
+    }
+    let msg = serde_json::json!({ "ok": true, "updated": did_update }).to_string();
+    to_jstring(&mut env, &msg)
 }
 
 #[unsafe(no_mangle)]

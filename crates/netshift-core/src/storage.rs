@@ -712,6 +712,70 @@ pub fn fetch_and_store_blocklist(
     Ok((effective_url.to_string(), count, local_hm()))
 }
 
+fn now_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Refreshes all (or only enabled) subscribed blocklists/routing lists and updates config.json.
+/// Returns `(updated_count, total_attempted)`.
+pub fn update_all_blocklists(
+    config_path: &Path,
+    enabled_only: bool,
+) -> Result<(usize, usize), String> {
+    let mut store = load_store(config_path).map_err(|e| e.to_string())?;
+    let proxy = (!store.settings.app_proxy.trim().is_empty())
+        .then(|| store.settings.app_proxy.clone());
+    let mut updated = 0usize;
+    let mut attempted = 0usize;
+
+    for g in &mut store.rule_groups {
+        if enabled_only && !g.enabled {
+            continue;
+        }
+        if g.source_url.trim().is_empty() {
+            continue;
+        }
+        attempted += 1;
+        let gid = if g.id.is_empty() {
+            sanitize_group_id(&g.name)
+        } else {
+            g.id.clone()
+        };
+        if let Ok((url, count, stamp)) =
+            fetch_and_store_blocklist(config_path, &gid, &g.source_url, proxy.as_deref())
+        {
+            g.id = gid;
+            g.source_url = url;
+            g.rule_count = count;
+            g.last_updated = stamp;
+            g.rules.clear();
+            updated += 1;
+        }
+    }
+
+    store.settings.last_blocklist_auto_update_epoch = now_epoch_secs();
+    let _ = save_store(config_path, &store);
+    Ok((updated, attempted))
+}
+
+/// Shared scheduled auto-updater used by both Desktop (`engine_host`) and Android (`netshift-android`).
+pub fn run_due_blocklist_updates(config_path: &Path) -> bool {
+    let Ok(store) = load_store(config_path) else {
+        return false;
+    };
+    let interval_hrs = store.settings.blocklist_auto_update_hours;
+    if interval_hrs == 0 || store.rule_groups.is_empty() {
+        return false;
+    }
+    let now = now_epoch_secs();
+    if now.saturating_sub(store.settings.last_blocklist_auto_update_epoch) < interval_hrs * 3600 {
+        return false;
+    }
+    update_all_blocklists(config_path, true).is_ok_and(|(updated, _)| updated > 0)
+}
+
 fn normalize_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim().replace("://localhost:", "://127.0.0.1:");
     if let Some(rest) = trimmed.strip_prefix("socks5://") {

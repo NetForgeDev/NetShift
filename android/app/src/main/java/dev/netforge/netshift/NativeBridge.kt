@@ -27,6 +27,8 @@ object NativeBridge {
         actionJson: String
     ): String
     external fun deleteBlocklistFile(groupId: String): String
+    external fun updateAllBlocklists(): String
+    external fun runDueBlocklistUpdates(): String
     external fun testHostMatch(domain: String): String
     external fun lookupDomain(domain: String, qtype: Int): String
     external fun benchmarkProfiles(): String

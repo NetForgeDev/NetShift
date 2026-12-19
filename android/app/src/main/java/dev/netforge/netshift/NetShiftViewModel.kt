@@ -74,10 +74,17 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
     init {
         NativeBridge.init(ctx.filesDir.absolutePath)
         refreshAll()
+        checkDueBlocklistUpdates()
         viewModelScope.launch {
+            var ticks = 0
             while (true) {
                 delay(1200)
                 pollTelemetry()
+                ticks += 1
+                // Check scheduled blocklist updates roughly every 10 minutes while open
+                if (ticks % 500 == 0) {
+                    checkDueBlocklistUpdates()
+                }
             }
         }
     }
@@ -127,7 +134,8 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
             ipPriority = st.optString("ip_priority", "auto"),
             appProxy = st.optString("app_proxy", ""),
             poisonIps = poisons,
-            maxLogEntries = st.optInt("max_log_entries", 250)
+            maxLogEntries = st.optInt("max_log_entries", 250),
+            blocklistAutoUpdateHours = st.optLong("blocklist_auto_update_hours", 24L)
         )
     }
 
@@ -208,6 +216,7 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
         stObj.put("ip_priority", settings.ipPriority)
         stObj.put("app_proxy", settings.appProxy)
         stObj.put("max_log_entries", settings.maxLogEntries)
+        stObj.put("blocklist_auto_update_hours", settings.blocklistAutoUpdateHours)
         val poisonArr = JSONArray().apply { settings.poisonIps.forEach { put(it) } }
         stObj.put("poison_ips", poisonArr)
 
@@ -367,6 +376,38 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
         persistStore()
         viewModelScope.launch(Dispatchers.IO) { NativeBridge.deleteBlocklistFile(g.id) }
         showToast("Removed '${g.name}'")
+    }
+
+    fun updateAllGroups() {
+        if (busy || ruleGroups.isEmpty()) return
+        busy = true
+        showToast("Updating all ${ruleGroups.size} list(s)...")
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = JSONObject(NativeBridge.updateAllBlocklists())
+            val fresh = NativeBridge.getStoreJson()
+            withContext(Dispatchers.Main) {
+                busy = false
+                if (res.optBoolean("ok", false)) {
+                    parseStore(fresh)
+                    showToast("Updated ${res.optInt("updated")} of ${res.optInt("total")} list(s)")
+                } else {
+                    showToast(res.optString("error", "Update failed"))
+                }
+            }
+        }
+    }
+
+    private fun checkDueBlocklistUpdates() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = JSONObject(NativeBridge.runDueBlocklistUpdates())
+            if (res.optBoolean("updated", false)) {
+                val fresh = NativeBridge.getStoreJson()
+                withContext(Dispatchers.Main) {
+                    parseStore(fresh)
+                    showToast("Blocklists auto-updated")
+                }
+            }
+        }
     }
 
     fun updateSettings(updated: CoreSettingsDto, toast: String? = null) {

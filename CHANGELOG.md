@@ -2,6 +2,15 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.7.1] - 2026-12-19
+
+### Added (Android)
+- **Scheduled Adblock & Lists Auto-Update:** Added configurable auto-update schedule (`Off`, `6h`, `12h`, `Daily`, `3d`, `Weekly`) matching Desktop via shared `blocklist_auto_update_hours` setting.
+- **One-Tap `Update All` Button:** Refresh all subscribed Adblock & Split-DNS lists simultaneously on Android (respecting your optional Download Proxy).
+
+### Refactored
+- Extracted `update_all_blocklists` and `run_due_blocklist_updates` into `netshift-core::storage` so Desktop and Android share the exact same update/scheduling logic.
+
 ## [2.7.0] - 2026-12-19
 
 ### Added

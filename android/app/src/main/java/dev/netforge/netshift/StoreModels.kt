@@ -312,7 +312,8 @@ data class CoreSettingsDto(
     val ipPriority: String = "auto",
     val appProxy: String = "",
     val poisonIps: List<String> = emptyList(),
-    val maxLogEntries: Int = 250
+    val maxLogEntries: Int = 250,
+    val blocklistAutoUpdateHours: Long = 24L
 )
 
 data class InstalledAppItem(
