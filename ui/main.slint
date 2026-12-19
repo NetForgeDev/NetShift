@@ -106,6 +106,7 @@ export component AppWindow inherits Window {
     in-out property <string> host-draft-target: "";
     in-out property <string> host-draft-secondary: "";
     in-out property <string> host-draft-note: "";
+    in-out property <int> host-draft-ip-pref-idx: 1;
     in property <int> host-editing-idx: -1;
     in-out property <string> host-test-domain: "";
     in property <string> host-test-result: "";
@@ -148,6 +149,7 @@ export component AppWindow inherits Window {
     in-out property <bool> serve-stale-cache: true;
     in-out property <bool> skip-https-svcb: false;
     in-out property <string> ecs-subnet: "";
+    in-out property <int> ip-priority-idx: 0;
     in property <string> service-status-label: "Not Installed";
     in property <bool> service-installed: false;
     in property <bool> service-running: false;
@@ -155,7 +157,7 @@ export component AppWindow inherits Window {
     in property <bool> update-available: false;
     in property <string> update-version-label: "";
     in property <bool> update-busy: false;
-    in-out property <length> settings-scroll-y: 0px;
+    in-out property <int> settings-scroll-seq: 0;
 
     in property <bool> rollback-active: false;
     in property <int> rollback-secs: 0;
@@ -253,6 +255,7 @@ export component AppWindow inherits Window {
     callback toggle-skip-https(bool);
     callback ecs-subnet-saved(string);
     callback detect-ecs-subnet();
+    callback ip-priority-changed(int);
     callback toggle-autostart(bool);
     callback toggle-fastest-ip(bool);
     callback toggle-auto-updates(bool);
@@ -346,7 +349,7 @@ export component AppWindow inherits Window {
                                         mouse-cursor: pointer;
                                         clicked => {
                                             root.active-tab = 5;
-                                            root.settings-scroll-y = -900px;
+                                            root.settings-scroll-seq += 1;
                                         }
                                     }
                                     HorizontalLayout {
@@ -577,6 +580,7 @@ export component AppWindow inherits Window {
                         draft-target <=> root.host-draft-target;
                         draft-secondary <=> root.host-draft-secondary;
                         draft-note <=> root.host-draft-note;
+                        draft-ip-pref-idx <=> root.host-draft-ip-pref-idx;
                         editing-rule-idx: root.host-editing-idx;
                         test-domain <=> root.host-test-domain;
                         test-result: root.host-test-result;
@@ -665,6 +669,7 @@ export component AppWindow inherits Window {
                         serve-stale-cache <=> root.serve-stale-cache;
                         skip-https-svcb <=> root.skip-https-svcb;
                         ecs-subnet <=> root.ecs-subnet;
+                        ip-priority-idx <=> root.ip-priority-idx;
                         service-status-label: root.service-status-label;
                         service-installed: root.service-installed;
                         service-running: root.service-running;
@@ -673,7 +678,7 @@ export component AppWindow inherits Window {
                         update-version-label: root.update-version-label;
                         update-busy: root.update-busy;
                         current-version: root.current-version;
-                        scroll-y <=> root.settings-scroll-y;
+                        scroll-to-updates-seq <=> root.settings-scroll-seq;
                         theme-changed(i) => { root.theme-changed(i); }
                         bg-mode-changed(i) => { root.bg-mode-changed(i); }
                         local-ip-saved(ip) => { root.local-ip-saved(ip); }
@@ -684,6 +689,7 @@ export component AppWindow inherits Window {
                         toggle-skip-https(v) => { root.toggle-skip-https(v); }
                         ecs-subnet-saved(s) => { root.ecs-subnet-saved(s); }
                         detect-ecs-subnet => { root.detect-ecs-subnet(); }
+                        ip-priority-changed(i) => { root.ip-priority-changed(i); }
                         toggle-autostart(v) => { root.toggle-autostart(v); }
                         toggle-fastest-ip(v) => { root.toggle-fastest-ip(v); }
                         toggle-auto-updates(v) => { root.toggle-auto-updates(v); }

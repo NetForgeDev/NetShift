@@ -124,6 +124,7 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
             splitDnsEnabled = st.optBoolean("split_dns_enabled", true),
             adblockEnabled = st.optBoolean("adblock_enabled", true),
             ecsSubnet = st.optString("ecs_subnet", ""),
+            ipPriority = st.optString("ip_priority", "auto"),
             appProxy = st.optString("app_proxy", ""),
             poisonIps = poisons,
             maxLogEntries = st.optInt("max_log_entries", 250)
@@ -204,6 +205,7 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
         stObj.put("split_dns_enabled", settings.splitDnsEnabled)
         stObj.put("adblock_enabled", settings.adblockEnabled)
         stObj.put("ecs_subnet", settings.ecsSubnet)
+        stObj.put("ip_priority", settings.ipPriority)
         stObj.put("app_proxy", settings.appProxy)
         stObj.put("max_log_entries", settings.maxLogEntries)
         val poisonArr = JSONArray().apply { settings.poisonIps.forEach { put(it) } }

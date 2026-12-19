@@ -3163,7 +3163,7 @@ dependencies = [
 
 [[package]]
 name = "netshift"
-version = "2.6.4"
+version = "2.7.0"
 dependencies = [
  "netshift-core",
  "serde",
@@ -3181,7 +3181,7 @@ dependencies = [
 
 [[package]]
 name = "netshift-android"
-version = "2.6.4"
+version = "2.7.0"
 dependencies = [
  "jni 0.21.1",
  "netshift-core",
@@ -3191,7 +3191,7 @@ dependencies = [
 
 [[package]]
 name = "netshift-core"
-version = "2.6.4"
+version = "2.7.0"
 dependencies = [
  "quinn",
  "rustls",

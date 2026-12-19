@@ -15,7 +15,7 @@ use crate::domain::hosts::{HostRule, RuleGroup};
 use crate::domain::matcher::AdapterState;
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
 use crate::domain::profile::{
-    AdapterTarget, DnsEndpoint, DnsEndpointKind, NetworkProfile, ProfileMode,
+    AdapterTarget, DnsEndpoint, DnsEndpointKind, IpPriority, NetworkProfile, ProfileMode,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -198,6 +198,8 @@ pub struct AppSettings {
     pub skip_https_svcb: bool,
     #[serde(default)]
     pub ecs_subnet: String,
+    #[serde(default)]
+    pub ip_priority: IpPriority,
 }
 
 impl Default for AppSettings {
@@ -223,6 +225,7 @@ impl Default for AppSettings {
             serve_stale_cache: true,
             skip_https_svcb: false,
             ecs_subnet: String::new(),
+            ip_priority: IpPriority::Auto,
         }
     }
 }

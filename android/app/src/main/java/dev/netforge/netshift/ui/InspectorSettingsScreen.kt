@@ -327,6 +327,18 @@ private fun SettingsTab(
                     NsToggleRow("Serve-Stale + Prefetch Cache", vm.settings.serveStaleCache, { vm.updateSettings(vm.settings.copy(serveStaleCache = it)) }, p)
                     NsToggleRow("Zero-Latency Multi-IP Optimizer", vm.settings.optimizeFastestIp, { vm.updateSettings(vm.settings.copy(optimizeFastestIp = it)) }, p)
                     NsToggleRow("Fast-Skip HTTPS/SVCB (QTYPE 65)", vm.settings.skipHttpsSvcb, { vm.updateSettings(vm.settings.copy(skipHttpsSvcb = it)) }, p)
+                    Text("IP Family Priority (Safe Fallback)", color = p.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("auto" to "Auto", "prefer_v4" to "Prefer IPv4", "prefer_v6" to "Prefer IPv6").forEach { (id, lbl) ->
+                            NsSelectChip(
+                                label = lbl,
+                                selected = vm.settings.ipPriority == id,
+                                onClick = { vm.updateSettings(vm.settings.copy(ipPriority = id), "IP priority: $lbl") },
+                                p = p,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
                         NsTextInput(
@@ -405,7 +417,7 @@ private fun SettingsTab(
                         }
                     }
                     HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-                    Text("NetShift Android v2.6.4 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("NetShift Android v2.7.0 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     Text("Shared Pure-Async Rust Core + Jetpack Compose Material 3", color = p.textMuted, fontSize = 11.5.sp)
                     OutlinedButton(
                         onClick = { uriHandler.openUri("https://github.com/NetForgeDev/NetShift") },

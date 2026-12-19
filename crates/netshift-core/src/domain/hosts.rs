@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
+use super::profile::IpPriority;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -24,6 +25,10 @@ pub enum HostAction {
     /// Resolves this domain using the IPs returned by looking up `targets` (CDN / mirror fronting).
     ResolveAlias {
         targets: Vec<String>,
+    },
+    /// Overrides global IPv4/IPv6 preference strictly for matching domain(s).
+    PreferIp {
+        priority: IpPriority,
     },
     Bypass,
 }
@@ -456,7 +461,7 @@ pub fn export_host_rules(rules: &[HostRule]) -> String {
     let mut lines = Vec::with_capacity(rules.len() + 2);
     lines.push("# NetShift Hosts & Split-DNS Rules (#! = disabled)".to_string());
     lines.push(
-        "# Syntax: IP1,IP2 domain | block domain | bypass domain | dns://srv domain | proxy://url|up domain | alias://t1,t2 domain"
+        "# Syntax: IP1,IP2 dom | block dom | bypass dom | dns://srv dom | proxy://url|up dom | alias://t1,t2 dom | prefer://v4|v6|auto dom"
             .to_string(),
     );
     for r in rules {
@@ -474,6 +479,11 @@ pub fn export_host_rules(rules: &[HostRule]) -> String {
                 upstream,
             } => format!("proxy://{proxy_url}|{upstream}"),
             HostAction::ResolveAlias { targets } => format!("alias://{}", targets.join(",")),
+            HostAction::PreferIp { priority } => match priority {
+                IpPriority::PreferV4 => "prefer://v4".to_string(),
+                IpPriority::PreferV6 => "prefer://v6".to_string(),
+                IpPriority::Auto => "prefer://auto".to_string(),
+            },
             HostAction::Bypass => "bypass".to_string(),
         };
         let note = if r.note.trim().is_empty() {
@@ -546,6 +556,18 @@ pub fn parse_host_rules_bulk(raw: &str) -> Result<Vec<HostRule>, String> {
                 return Err(format!("Line {line_no}: empty alias:// target domain(s)"));
             }
             HostAction::ResolveAlias { targets }
+        } else if let Some(mode_raw) = target.strip_prefix("prefer://") {
+            let priority = match mode_raw.trim().to_ascii_lowercase().as_str() {
+                "v4" | "ipv4" => IpPriority::PreferV4,
+                "v6" | "ipv6" => IpPriority::PreferV6,
+                "auto" => IpPriority::Auto,
+                other => {
+                    return Err(format!(
+                        "Line {line_no}: invalid prefer:// mode '{other}' (use v4, v6, or auto)"
+                    ));
+                }
+            };
+            HostAction::PreferIp { priority }
         } else {
             let (mut v4, mut v6) = (Vec::new(), Vec::new());
             for tok in target.split(',').filter(|s| !s.trim().is_empty()) {

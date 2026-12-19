@@ -573,6 +573,7 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
                     upstream,
                 } => ("PROXY", format!("{proxy_url} -> {upstream}")),
                 HostAction::ResolveAlias { targets } => ("ALIAS", format!("-> {}", targets.join(", "))),
+                HostAction::PreferIp { priority } => ("IP-PREF", priority.label().into()),
                 HostAction::Bypass => ("BYPASS", "Direct System DNS".into()),
             };
             HostRuleItem {
@@ -615,6 +616,7 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     app.set_serve_stale_cache(st.store.settings.serve_stale_cache);
     app.set_skip_https_svcb(st.store.settings.skip_https_svcb);
     app.set_ecs_subnet(st.store.settings.ecs_subnet.clone().into());
+    app.set_ip_priority_idx(st.store.settings.ip_priority.to_index());
     let bl_idx = match st.store.settings.blocklist_auto_update_hours {
         0 => 0,
         6 => 1,

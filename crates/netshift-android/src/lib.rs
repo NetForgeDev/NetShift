@@ -128,6 +128,7 @@ fn build_android_engine_cfg(
             serve_stale_cache: store.settings.serve_stale_cache,
             skip_https_svcb: store.settings.skip_https_svcb,
             ecs_subnet: store.settings.ecs_subnet.clone(),
+            ip_priority: store.settings.ip_priority,
             has_ipv6,
             lan_bind_ips: Vec::new(),
             initial_stats,
@@ -148,6 +149,7 @@ fn build_android_engine_cfg(
             serve_stale_cache: store.settings.serve_stale_cache,
             skip_https_svcb: store.settings.skip_https_svcb,
             ecs_subnet: store.settings.ecs_subnet.clone(),
+            ip_priority: store.settings.ip_priority,
             has_ipv6,
             lan_bind_ips: Vec::new(),
             initial_stats,
@@ -654,6 +656,9 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_testHostMatch(
                     }
                     HostAction::ResolveAlias { targets } => {
                         format!("Matched '{}' -> Alias ({})", r.pattern, targets.join(", "))
+                    }
+                    HostAction::PreferIp { priority } => {
+                        format!("Matched '{}' -> {}", r.pattern, priority.label())
                     }
                 },
                 None => "No custom rule matched (uses active profile / blocklist)".into(),

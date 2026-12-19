@@ -93,6 +93,37 @@ fun NsConfirmDialog(
 }
 
 @Composable
+fun NsSelectChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    p: NsPalette,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(36.dp),
+        color = if (selected) p.primary.copy(alpha = 0.22f) else p.bgElevated,
+        border = BorderStroke(if (selected) 1.2.dp else 1.dp, if (selected) p.primary else p.border),
+        shape = RoundedCornerShape(9.dp)
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (selected) p.accent else p.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
 fun NsToggleRow(
     title: String,
     checked: Boolean,
@@ -130,7 +161,8 @@ fun NsTextInput(
     mono: Boolean = false,
     digitsOnly: Boolean = false,
     leadingSearch: Boolean = false,
-    maxLines: Int = 1
+    maxLines: Int = 1,
+    containerColor: Color = p.bgSurface
 ) {
     val state = rememberTextFieldState(initialText = value)
     val scrollState = rememberScrollState()
@@ -166,7 +198,7 @@ fun NsTextInput(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (maxLines == 1) Modifier.height(42.dp) else Modifier.heightIn(min = 84.dp, max = 340.dp)),
-            color = p.bgSurface,
+            color = containerColor,
             border = BorderStroke(1.dp, if (focused) p.primary else p.border),
             shape = RoundedCornerShape(10.dp)
         ) {

@@ -26,7 +26,7 @@ use crate::domain::hosts::{
 use crate::domain::matcher::is_local_engine_dns;
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
 use crate::domain::profile::{
-    AdapterTarget, AutoTrigger, DnsEndpoint, DnsEndpointKind, IpV4Config, IpV6Config,
+    AdapterTarget, AutoTrigger, DnsEndpoint, DnsEndpointKind, IpPriority, IpV4Config, IpV6Config,
     NetworkProfile, ProfileMode, UpstreamStrategy, cidr_to_mask, normalize_mac,
 };
 use crate::engine_host::{
@@ -1632,6 +1632,9 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                     }
                     HostAction::ResolveAlias { targets }
                 }
+                6 => HostAction::PreferIp {
+                    priority: IpPriority::from_index(app.get_host_draft_ip_pref_idx()),
+                },
                 _ => {
                     let (mut v4, mut v6) = (Vec::new(), Vec::new());
                     for tok in app
@@ -1715,6 +1718,10 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                     HostAction::ResolveAlias { targets } => {
                         app.set_host_draft_kind_idx(5);
                         app.set_host_draft_target(targets.join(", ").into());
+                    }
+                    HostAction::PreferIp { priority } => {
+                        app.set_host_draft_kind_idx(6);
+                        app.set_host_draft_ip_pref_idx(priority.to_index());
                     }
                 }
             }
@@ -2769,6 +2776,15 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
         let st_arc = state.clone();
         app.on_toggle_skip_https(move |v| {
             update_setting_and_reload(&st_arc, true, |s| s.skip_https_svcb = v);
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let st_arc = state.clone();
+        app.on_ip_priority_changed(move |idx| {
+            let pref = IpPriority::from_index(idx);
+            update_setting_and_reload(&st_arc, true, |s| s.ip_priority = pref);
+            show_toast(&weak, &st_arc, 1, format!("IP priority set to {}", pref.label()));
         });
     }
     {

@@ -16,6 +16,7 @@ export component SettingsView inherits VerticalLayout {
     in-out property <bool> serve-stale-cache: true;
     in-out property <bool> skip-https-svcb: false;
     in-out property <string> ecs-subnet: "";
+    in-out property <int> ip-priority-idx: 0;
 
     in property <string> service-status-label;
     in property <bool> service-installed;
@@ -26,30 +27,35 @@ export component SettingsView inherits VerticalLayout {
     in property <string> update-version-label;
     in property <bool> update-busy;
     in property <string> current-version;
-    in-out property <length> scroll-y: 0px;
+    in-out property <int> scroll-to-updates-seq: 0;
+
+    changed scroll-to-updates-seq => {
+        sv.viewport-y = min(0px, sv.visible-height - sv.viewport-height);
+    }
 
     callback theme-changed(int);
+    callback ui-scale-changed(float);
     callback bg-mode-changed(int);
     callback local-ip-saved(string);
-    callback ui-scale-changed(float);
     callback app-proxy-saved(string);
-    callback toggle-lan-dns(bool);
-    callback toggle-serve-stale(bool);
-    callback toggle-skip-https(bool);
+    callback ip-priority-changed(int);
     callback ecs-subnet-saved(string);
     callback detect-ecs-subnet();
-    callback toggle-autostart(bool);
+    callback toggle-serve-stale(bool);
     callback toggle-fastest-ip(bool);
+    callback toggle-skip-https(bool);
+    callback toggle-lan-dns(bool);
+    callback toggle-autostart(bool);
     callback toggle-auto-updates(bool);
     callback save-poison-ips(string);
     callback service-install-start();
     callback service-stop-remove();
     callback open-service-log();
+    callback export-backup();
+    callback import-backup();
     callback check-updates();
     callback install-update();
     callback open-repo();
-    callback export-backup();
-    callback import-backup();
 
     spacing: 12px;
 
@@ -60,15 +66,15 @@ export component SettingsView inherits VerticalLayout {
         font-weight: 700;
     }
 
-    ScrollView {
+    sv := ScrollView {
         vertical-stretch: 1;
         viewport-width: self.visible-width;
-        viewport-y <=> root.scroll-y;
         VerticalLayout {
             alignment: start;
             spacing: 12px;
             padding-right: 10px;
 
+            // 1. Appearance
             NsCard {
                 VerticalLayout {
                     padding: 14px; spacing: 10px;
@@ -76,7 +82,7 @@ export component SettingsView inherits VerticalLayout {
                     HorizontalLayout {
                         spacing: 6px;
                         alignment: start;
-                        Text { text: "Theme:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 82px; }
+                        Text { text: "Color Theme:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
                         NsChip { label: "Fluent Dark"; active: Theme.theme-index == 0; clicked => { root.theme-changed(0); } }
                         NsChip { label: "True Dark"; active: Theme.theme-index == 4; clicked => { root.theme-changed(4); } }
                         NsChip { label: "Light"; active: Theme.theme-index == 1; clicked => { root.theme-changed(1); } }
@@ -86,7 +92,7 @@ export component SettingsView inherits VerticalLayout {
                     HorizontalLayout {
                         spacing: 6px;
                         alignment: start;
-                        Text { text: "UI Scale:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 82px; }
+                        Text { text: "UI Scale:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
                         NsChip { label: "90%"; active: Theme.scale < 0.95; clicked => { root.ui-scale-changed(0.90); } }
                         NsChip { label: "100%"; active: Theme.scale >= 0.95 && Theme.scale < 1.05; clicked => { root.ui-scale-changed(1.0); } }
                         NsChip { label: "110%"; active: Theme.scale >= 1.05 && Theme.scale < 1.15; clicked => { root.ui-scale-changed(1.10); } }
@@ -96,13 +102,14 @@ export component SettingsView inherits VerticalLayout {
                 }
             }
 
+            // 2. Engine & Background Service
             NsCard {
                 VerticalLayout {
                     padding: 14px; spacing: 10px;
                     HorizontalLayout {
                         spacing: 8px;
                         Text {
-                            text: "Local DNS Engine & Background Mode";
+                            text: "Engine & Background Service";
                             color: Theme.text-primary;
                             font-size: Theme.fs-lg;
                             font-weight: 600;
@@ -118,7 +125,7 @@ export component SettingsView inherits VerticalLayout {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "Background:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
+                        Text { text: "Run Mode:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
                         ComboBox {
                             horizontal-stretch: 1;
                             preferred-width: 0px;
@@ -130,8 +137,8 @@ export component SettingsView inherits VerticalLayout {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "Local Bind IP:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
-                        NsInput { width: 145px; mono: true; text <=> root.local-dns-ip; placeholder: "127.53.53.1"; }
+                        Text { text: "Local Bind IP:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
+                        NsInput { width: 150px; mono: true; text <=> root.local-dns-ip; placeholder: "127.53.53.1"; }
                         NsButton { label: "Apply IP"; compact: true; clicked => { root.local-ip-saved(root.local-dns-ip); } }
                         Text {
                             text: "Avoids 127.0.0.1 VPN conflicts";
@@ -145,19 +152,7 @@ export component SettingsView inherits VerticalLayout {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "Download Proxy:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
-                        NsInput {
-                            horizontal-stretch: 1;
-                            preferred-width: 0px;
-                            mono: true;
-                            text <=> root.app-proxy;
-                            placeholder: "socks5://127.0.0.1:2080 (Updates & Blocklists)";
-                        }
-                        NsButton { label: "Save Proxy"; compact: true; clicked => { root.app-proxy-saved(root.app-proxy); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Text { text: "Win Service:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
+                        Text { text: "Win Service:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
                         VerticalLayout {
                             alignment: center;
                             NsBadge {
@@ -182,62 +177,6 @@ export component SettingsView inherits VerticalLayout {
                             clicked => { root.open-service-log(); }
                         }
                     }
-                    VerticalLayout {
-                        spacing: 4px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: "EDNS Subnet:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 112px; }
-                            NsInput {
-                                horizontal-stretch: 1;
-                                preferred-width: 0px;
-                                mono: true;
-                                text <=> root.ecs-subnet;
-                                placeholder: "Single ISP IPv4/24 (e.g. 5.112.40.0/24) — leave empty to disable";
-                            }
-                            NsButton { label: "Detect"; compact: true; clicked => { root.detect-ecs-subnet(); } }
-                            NsButton { label: "Save ECS"; compact: true; clicked => { root.ecs-subnet-saved(root.ecs-subnet); } }
-                        }
-                        HorizontalLayout {
-                            padding-left: 120px;
-                            Text {
-                                text: "Optional RFC 7871 hint (NOT for domains): sends your local /24 prefix so DoH/Proxy DNS returns closer CDN servers.";
-                                color: Theme.text-dim;
-                                font-size: Theme.fs-xs;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-                    CheckBox {
-                        text: "Serve-Stale + Background Prefetch Cache (RFC 8767 — instant repeat loads)";
-                        checked <=> root.serve-stale-cache;
-                        toggled => { root.toggle-serve-stale(self.checked); }
-                    }
-                    CheckBox {
-                        text: "Optimize Multi-IP Responses (Zero-latency background TCP probe per /24)";
-                        checked <=> root.optimize-fastest-ip;
-                        toggled => { root.toggle-fastest-ip(self.checked); }
-                    }
-                    CheckBox {
-                        text: "Fast-Skip HTTPS/SVCB (QTYPE 65) Queries (cuts ~35% redundant proxy/DoH traffic)";
-                        checked <=> root.skip-https-svcb;
-                        toggled => { root.toggle-skip-https(self.checked); }
-                    }
-                    VerticalLayout {
-                        spacing: 5px;
-                        CheckBox {
-                            text: "Allow LAN Devices to Use Local DNS (Port 53 · LocalSubnet)";
-                            checked <=> root.allow-lan-dns;
-                            toggled => { root.toggle-lan-dns(self.checked); }
-                        }
-                        if root.lan-dns-status != "": HorizontalLayout {
-                            padding-left: 26px;
-                            alignment: start;
-                            NsBadge {
-                                label: root.lan-dns-status;
-                                badge-color: root.allow-lan-dns ? Theme.success : Theme.text-dim;
-                            }
-                        }
-                    }
                     CheckBox {
                         text: root.bg-mode-idx == 1
                             ? "Start Local DNS Windows Service automatically on boot"
@@ -248,15 +187,114 @@ export component SettingsView inherits VerticalLayout {
                 }
             }
 
+            // 3. DNS Routing & Performance
             NsCard {
                 VerticalLayout {
-                    padding: 14px; spacing: 8px;
-                    Text { text: "Poisoned / Filter IP Protection"; color: Theme.text-primary; font-size: 14.5px; font-weight: 600; }
-                    Text {
-                        text: "Responses returning any IP or CIDR below (IPv4 or IPv6, one per line or comma-separated) are rejected and failed over automatically:";
-                        color: Theme.text-dim; font-size: 11.5px; wrap: word-wrap;
+                    padding: 14px; spacing: 10px;
+                    Text { text: "DNS Routing & Performance"; color: Theme.text-primary; font-size: Theme.fs-lg; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "IP Priority:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
+                        ComboBox {
+                            width: 185px;
+                            height: Theme.h-compact;
+                            model: ["Auto (v4 / v6)", "Prefer IPv4", "Prefer IPv6"];
+                            current-index <=> root.ip-priority-idx;
+                            selected => { root.ip-priority-changed(self.current-index); }
+                        }
+                        Text {
+                            text: "Falls back automatically on single-stack domains";
+                            color: Theme.text-dim;
+                            font-size: Theme.fs-sm;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            overflow: elide;
+                        }
                     }
-                    TextEdit { height: 92px; text <=> root.poison-ips-text; }
+                    VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "EDNS Subnet:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
+                            NsInput {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                mono: true;
+                                text <=> root.ecs-subnet;
+                                placeholder: "Single ISP IPv4/24 (e.g. 5.112.40.0/24) — empty = off";
+                            }
+                            NsButton { label: "Detect"; compact: true; clicked => { root.detect-ecs-subnet(); } }
+                            NsButton { label: "Save"; compact: true; clicked => { root.ecs-subnet-saved(root.ecs-subnet); } }
+                        }
+                        HorizontalLayout {
+                            padding-left: 126px;
+                            Text {
+                                text: "Optional RFC 7871 hint (single IPv4/24, not domains) so DoH/Proxy returns closer CDN servers.";
+                                color: Theme.text-dim;
+                                font-size: Theme.fs-xs;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+                    CheckBox {
+                        text: "Serve-Stale + Background Prefetch Cache (RFC 8767 — instant repeat loads)";
+                        checked <=> root.serve-stale-cache;
+                        toggled => { root.toggle-serve-stale(self.checked); }
+                    }
+                    CheckBox {
+                        text: "Optimize Multi-IP Responses (Zero-latency background TCP probe per /24 & /64)";
+                        checked <=> root.optimize-fastest-ip;
+                        toggled => { root.toggle-fastest-ip(self.checked); }
+                    }
+                    CheckBox {
+                        text: "Fast-Skip HTTPS/SVCB (QTYPE 65) Queries (reduces redundant proxy/DoH traffic)";
+                        checked <=> root.skip-https-svcb;
+                        toggled => { root.toggle-skip-https(self.checked); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        CheckBox {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            text: "Allow LAN Devices to Use Local DNS (Port 53 · LocalSubnet)";
+                            checked <=> root.allow-lan-dns;
+                            toggled => { root.toggle-lan-dns(self.checked); }
+                        }
+                        if root.lan-dns-status != "": VerticalLayout {
+                            alignment: center;
+                            NsBadge {
+                                label: root.lan-dns-status;
+                                badge-color: root.allow-lan-dns ? Theme.success : Theme.text-dim;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Network & Filters
+            NsCard {
+                VerticalLayout {
+                    padding: 14px; spacing: 10px;
+                    Text { text: "Download Proxy & Filter IPs"; color: Theme.text-primary; font-size: Theme.fs-lg; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "App Proxy:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
+                        NsInput {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            mono: true;
+                            text <=> root.app-proxy;
+                            placeholder: "socks5://127.0.0.1:2080 (Updates & Blocklists)";
+                        }
+                        NsButton { label: "Save Proxy"; compact: true; clicked => { root.app-proxy-saved(root.app-proxy); } }
+                    }
+                    Text {
+                        text: "Poisoned / Filter IPs (rejects matching IPv4/IPv6 or CIDR answers and fails over automatically):";
+                        color: Theme.text-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+                    }
+                    TextEdit { height: 90px; text <=> root.poison-ips-text; }
                     HorizontalLayout {
                         alignment: start;
                         NsButton { label: "Save Filter IPs"; tone: 2; compact: true; clicked => { root.save-poison-ips(root.poison-ips-text); } }
@@ -264,12 +302,13 @@ export component SettingsView inherits VerticalLayout {
                 }
             }
 
+            // 5. Backup & Restore
             NsCard {
                 VerticalLayout {
                     padding: 14px; spacing: 8px;
                     Text { text: "Backup & Restore"; color: Theme.text-primary; font-size: Theme.fs-lg; font-weight: 600; }
                     Text {
-                        text: "Export or restore all profiles, Split-DNS rules, blocklist subscriptions, and app settings as a portable JSON file.";
+                        text: "Export or restore all profiles, Split-DNS rules, blocklist subscriptions, and settings across Windows, Linux, macOS, and Android.";
                         color: Theme.text-muted; font-size: Theme.fs-sm; wrap: word-wrap;
                     }
                     HorizontalLayout {
@@ -281,18 +320,27 @@ export component SettingsView inherits VerticalLayout {
                 }
             }
 
+            // 6. Updates & About
             NsCard {
                 VerticalLayout {
-                    padding: 14px; spacing: 8px;
-                    Text { text: "Updates (SHA-256 Verified)"; color: Theme.text-primary; font-size: 14.5px; font-weight: 600; }
+                    padding: 14px; spacing: 10px;
+                    Text { text: "Updates & About NetShift"; color: Theme.text-primary; font-size: Theme.fs-lg; font-weight: 600; }
                     CheckBox {
-                        text: "Automatically check GitHub Releases on startup";
+                        text: "Automatically check GitHub Releases on startup (SHA-256 verified)";
                         checked <=> root.auto-check-updates;
                         toggled => { root.toggle-auto-updates(self.checked); }
                     }
                     HorizontalLayout {
                         spacing: 10px;
-                        Text { text: root.update-status-text; color: Theme.text-muted; font-size: 12.5px; horizontal-stretch: 1; vertical-alignment: center; }
+                        Text {
+                            text: root.update-status-text;
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-base;
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
                         if !root.update-available: NsButton {
                             label: root.update-busy ? "Checking..." : "Check for Updates";
                             tone: 1; compact: true; enabled: !root.update-busy;
@@ -304,20 +352,19 @@ export component SettingsView inherits VerticalLayout {
                             clicked => { root.install-update(); }
                         }
                     }
-                }
-            }
-
-            NsCard {
-                VerticalLayout {
-                    padding: 14px; spacing: 6px;
-                    Text { text: "About NetShift"; color: Theme.text-primary; font-size: 14.5px; font-weight: 600; }
-                    Text {
-                        text: "NetShift v" + root.current-version + "  ·  GPL-3.0-only  ·  Native Rust + Slint + Win32 API";
-                        color: Theme.text-muted; font-size: 12.5px;
-                    }
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
                     HorizontalLayout {
-                        Text { text: "Maintained by NetForgeDev  ·  https://github.com/NetForgeDev/NetShift"; color: Theme.text-dim; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
-                        NsButton { icon-name: "globe"; label: "GitHub Repository"; compact: true; clicked => { root.open-repo(); } }
+                        spacing: 8px;
+                        Text {
+                            text: "NetShift v" + root.current-version + "  ·  GPL-3.0-only  ·  Rust + Slint + Native OS APIs";
+                            color: Theme.text-dim;
+                            font-size: Theme.fs-sm;
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        NsButton { icon-name: "globe"; label: "GitHub Repo"; compact: true; clicked => { root.open-repo(); } }
                     }
                 }
             }

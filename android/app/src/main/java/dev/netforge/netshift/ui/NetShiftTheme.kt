@@ -103,26 +103,42 @@ fun NetShiftMobileTheme(themeName: String, content: @Composable (NsPalette) -> U
         lightColorScheme(
             primary = p.primary,
             onPrimary = Color.White,
+            secondaryContainer = p.primary.copy(alpha = 0.14f),
+            onSecondaryContainer = p.primary,
             background = p.bgRoot,
             onBackground = p.textPrimary,
             surface = p.bgSurface,
             onSurface = p.textPrimary,
             surfaceVariant = p.bgElevated,
             onSurfaceVariant = p.textMuted,
+            surfaceContainerLowest = p.bgRoot,
+            surfaceContainerLow = p.bgSurface,
+            surfaceContainer = p.bgSurface,
+            surfaceContainerHigh = p.bgSurface,
+            surfaceContainerHighest = p.bgElevated,
             outline = p.border,
+            outlineVariant = p.border.copy(alpha = 0.65f),
             error = p.danger
         )
     } else {
         darkColorScheme(
             primary = p.primary,
             onPrimary = Color.White,
+            secondaryContainer = p.primary.copy(alpha = 0.24f),
+            onSecondaryContainer = Color.White,
             background = p.bgRoot,
             onBackground = p.textPrimary,
             surface = p.bgSurface,
             onSurface = p.textPrimary,
             surfaceVariant = p.bgElevated,
             onSurfaceVariant = p.textMuted,
+            surfaceContainerLowest = p.bgRoot,
+            surfaceContainerLow = p.bgSurface,
+            surfaceContainer = p.bgSurface,
+            surfaceContainerHigh = p.bgSurface,
+            surfaceContainerHighest = p.bgElevated,
             outline = p.border,
+            outlineVariant = p.border.copy(alpha = 0.65f),
             error = p.danger
         )
     }

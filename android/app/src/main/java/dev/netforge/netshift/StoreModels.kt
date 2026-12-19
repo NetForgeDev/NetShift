@@ -105,6 +105,7 @@ data class HostRuleDto(
         "forward_dns" -> "DNS"
         "forward_proxy" -> "PROXY"
         "resolve_alias" -> "ALIAS"
+        "prefer_ip" -> "IP-PREF"
         else -> "BYPASS"
     }
 
@@ -113,6 +114,11 @@ data class HostRuleDto(
         "bypass" -> "Direct System DNS"
         "forward_proxy" -> "$target -> $secondary"
         "resolve_alias" -> "-> $target"
+        "prefer_ip" -> when (target) {
+            "prefer_v4" -> "Prefer IPv4 (fallback v6)"
+            "prefer_v6" -> "Prefer IPv6 (fallback v4)"
+            else -> "Auto (v4 / v6)"
+        }
         else -> target
     }
 
@@ -141,6 +147,7 @@ data class HostRuleDto(
                     }
                     put("targets", arr)
                 }
+                "prefer_ip" -> put("priority", target.ifBlank { "auto" })
             }
         }
         return JSONObject().apply {
@@ -177,6 +184,7 @@ data class HostRuleDto(
                     for (i in 0 until arr.length()) ts.add(arr.optString(i))
                     target = ts.joinToString(", ")
                 }
+                "prefer_ip" -> target = act.optString("priority", "prefer_v4")
             }
             return HostRuleDto(
                 pattern = o.optString("pattern", ""),
@@ -301,6 +309,7 @@ data class CoreSettingsDto(
     val splitDnsEnabled: Boolean = true,
     val adblockEnabled: Boolean = true,
     val ecsSubnet: String = "",
+    val ipPriority: String = "auto",
     val appProxy: String = "",
     val poisonIps: List<String> = emptyList(),
     val maxLogEntries: Int = 250

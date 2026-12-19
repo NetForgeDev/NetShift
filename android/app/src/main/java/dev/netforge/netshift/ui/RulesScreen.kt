@@ -314,7 +314,7 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
             ) {
                 Text("Bulk Split-DNS & Hosts Editor", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = p.textPrimary)
                 Text(
-                    "Syntax: IP1,IP2 dom | block dom | bypass dom | dns://srv dom | proxy://url|up dom | alias://t1,t2 dom | #! = disabled",
+                    "Syntax: IP1,IP2 dom | block dom | bypass dom | dns://srv dom | proxy://url|up dom | alias://t1,t2 dom | prefer://v4|v6|auto dom | #! = disabled",
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     color = p.textMuted
@@ -384,32 +384,72 @@ private fun HostRuleEditorDialog(
 ) {
     var pattern by remember { mutableStateOf(initial?.pattern ?: "") }
     var kind by remember { mutableStateOf(initial?.kind ?: "block") }
-    var target by remember { mutableStateOf(initial?.target ?: "") }
+    var target by remember { mutableStateOf(initial?.target ?: if (kind == "prefer_ip") "prefer_v4" else "") }
     var secondary by remember { mutableStateOf(initial?.secondary ?: "") }
     var note by remember { mutableStateOf(initial?.note ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Add Split-DNS Rule" else "Edit Rule") },
+        containerColor = p.bgSurface,
+        shape = RoundedCornerShape(18.dp),
+        title = {
+            Text(
+                if (initial == null) "Add Split-DNS Rule" else "Edit Split-DNS Rule",
+                color = p.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            )
+        },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                NsTextInput(value = pattern, onValueChange = { pattern = it }, p = p, mono = true, label = "Pattern (*.sub, **.all, ~kw)", placeholder = "**.example.com")
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("block" to "Block", "bypass" to "Bypass", "resolve_alias" to "Alias").forEach { (k, l) ->
-                        FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(l, fontSize = 11.sp) })
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NsTextInput(
+                    value = pattern,
+                    onValueChange = { pattern = it },
+                    p = p,
+                    mono = true,
+                    containerColor = p.bgRoot,
+                    label = "Domain Pattern (*.sub, **.all, ~kw)",
+                    placeholder = "**.example.com"
+                )
+                Text("Action", color = p.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("block" to "Block", "bypass" to "Bypass", "resolve_alias" to "Alias").forEach { (k, l) ->
+                            NsSelectChip(l, kind == k, { kind = k }, p, Modifier.weight(1f))
+                        }
                     }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("static_ips" to "IP", "forward_dns" to "DNS", "forward_proxy" to "Proxy").forEach { (k, l) ->
-                        FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(l, fontSize = 11.sp) })
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("static_ips" to "Static IP", "forward_dns" to "DNS", "forward_proxy" to "Proxy").forEach { (k, l) ->
+                            NsSelectChip(l, kind == k, { kind = k }, p, Modifier.weight(1f))
+                        }
                     }
+                    NsSelectChip(
+                        label = "IP Priority (v4 / v6)",
+                        selected = kind == "prefer_ip",
+                        onClick = {
+                            kind = "prefer_ip"
+                            if (target !in listOf("auto", "prefer_v4", "prefer_v6")) target = "prefer_v4"
+                        },
+                        p = p,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-                if (kind !in listOf("block", "bypass")) {
+                if (kind == "prefer_ip") {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("auto" to "Auto", "prefer_v4" to "Prefer v4", "prefer_v6" to "Prefer v6").forEach { (m, l) ->
+                            NsSelectChip(l, target == m, { target = m }, p, Modifier.weight(1f))
+                        }
+                    }
+                } else if (kind !in listOf("block", "bypass")) {
                     NsTextInput(
                         value = target,
                         onValueChange = { target = it },
                         p = p,
                         mono = true,
+                        containerColor = p.bgRoot,
                         label = when (kind) {
                             "resolve_alias" -> "Target CDN domain(s)"
                             "forward_dns" -> "Custom DNS IP / DoH URL"
@@ -419,18 +459,25 @@ private fun HostRuleEditorDialog(
                     )
                 }
                 if (kind == "forward_proxy") {
-                    NsTextInput(value = secondary, onValueChange = { secondary = it }, p = p, mono = true, label = "Upstream DNS")
+                    NsTextInput(value = secondary, onValueChange = { secondary = it }, p = p, mono = true, containerColor = p.bgRoot, label = "Upstream DNS")
                 }
-                NsTextInput(value = note, onValueChange = { note = it }, p = p, label = "Note (optional)")
+                NsTextInput(value = note, onValueChange = { note = it }, p = p, containerColor = p.bgRoot, label = "Note (optional)", placeholder = "Optional description")
             }
         },
         confirmButton = {
-            TextButton(
+            Button(
                 enabled = pattern.isNotBlank(),
-                onClick = { onSave(HostRuleDto(pattern.trim(), kind, target.trim(), secondary.trim(), true, note.trim())) }
-            ) { Text("Save") }
+                onClick = { onSave(HostRuleDto(pattern.trim(), kind, target.trim(), secondary.trim(), true, note.trim())) },
+                shape = RoundedCornerShape(10.dp)
+            ) { Text("Save", fontWeight = FontWeight.SemiBold) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                border = BorderStroke(1.dp, p.border),
+                shape = RoundedCornerShape(10.dp)
+            ) { Text("Cancel", color = p.textPrimary) }
+        }
     )
 }
 
@@ -449,38 +496,60 @@ private fun RuleGroupDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Subscribe List" else "Edit List") },
+        containerColor = p.bgSurface,
+        shape = RoundedCornerShape(18.dp),
+        title = {
+            Text(
+                if (initial == null) "Subscribe List" else "Edit List",
+                color = p.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            )
+        },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                NsTextInput(value = name, onValueChange = { name = it }, p = p, label = "List Name")
-                NsTextInput(value = url, onValueChange = { url = it }, p = p, mono = true, label = "HTTPS URL")
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("block" to "Block", "bypass" to "Bypass", "resolve_alias" to "Alias").forEach { (k, l) ->
-                        FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(l, fontSize = 11.sp) })
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NsTextInput(value = name, onValueChange = { name = it }, p = p, containerColor = p.bgRoot, label = "List Name", placeholder = "e.g., OISD Small")
+                NsTextInput(value = url, onValueChange = { url = it }, p = p, mono = true, containerColor = p.bgRoot, label = "HTTPS URL", placeholder = "https://...")
+                Text("Action", color = p.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("block" to "Block", "bypass" to "Bypass", "resolve_alias" to "Alias").forEach { (k, l) ->
+                            NsSelectChip(l, kind == k, { kind = k }, p, Modifier.weight(1f))
+                        }
                     }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("forward_dns" to "DNS", "forward_proxy" to "Proxy").forEach { (k, l) ->
-                        FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(l, fontSize = 11.sp) })
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("forward_dns" to "DNS", "forward_proxy" to "Proxy").forEach { (k, l) ->
+                            NsSelectChip(l, kind == k, { kind = k }, p, Modifier.weight(1f))
+                        }
                     }
                 }
                 if (kind !in listOf("block", "bypass")) {
-                    NsTextInput(value = target, onValueChange = { target = it }, p = p, mono = true, label = "Target / Proxy / Alias")
+                    NsTextInput(value = target, onValueChange = { target = it }, p = p, mono = true, containerColor = p.bgRoot, label = "Target / Proxy / Alias")
                 }
                 if (kind == "forward_proxy") {
-                    NsTextInput(value = secondary, onValueChange = { secondary = it }, p = p, mono = true, label = "Upstream DNS")
+                    NsTextInput(value = secondary, onValueChange = { secondary = it }, p = p, mono = true, containerColor = p.bgRoot, label = "Upstream DNS")
                 }
             }
         },
         confirmButton = {
-            TextButton(
+            Button(
                 enabled = name.isNotBlank() && url.isNotBlank(),
                 onClick = {
                     val tmp = RuleGroupDto(initial?.id ?: "", name.trim(), true, kind, target, secondary, url.trim(), 0, "")
                     onSave(tmp.id, tmp.name, tmp.sourceUrl, tmp.actionJson())
-                }
-            ) { Text("Fetch & Save") }
+                },
+                shape = RoundedCornerShape(10.dp)
+            ) { Text("Fetch & Save", fontWeight = FontWeight.SemiBold) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                border = BorderStroke(1.dp, p.border),
+                shape = RoundedCornerShape(10.dp)
+            ) { Text("Cancel", color = p.textPrimary) }
+        }
     )
 }

@@ -3,7 +3,7 @@ members = [".", "crates/netshift-core", "crates/netshift-android"]
 
 [package]
 name = "netshift"
-version = "2.6.4"
+version = "2.7.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-only"

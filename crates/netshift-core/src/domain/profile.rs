@@ -40,6 +40,49 @@ impl UpstreamStrategy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IpPriority {
+    #[default]
+    Auto,
+    PreferV4,
+    PreferV6,
+}
+
+impl IpPriority {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (v4 / v6)",
+            Self::PreferV4 => "Prefer IPv4",
+            Self::PreferV6 => "Prefer IPv6",
+        }
+    }
+
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Auto => "AUTO",
+            Self::PreferV4 => "V4",
+            Self::PreferV6 => "V6",
+        }
+    }
+
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::PreferV4,
+            2 => Self::PreferV6,
+            _ => Self::Auto,
+        }
+    }
+
+    pub const fn to_index(self) -> i32 {
+        match self {
+            Self::Auto => 0,
+            Self::PreferV4 => 1,
+            Self::PreferV6 => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct IpV4Config {

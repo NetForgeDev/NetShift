@@ -30,6 +30,33 @@ fn ecs_injection_and_adaptive_strategy_work() {
 }
 
 #[test]
+fn prefer_ip_bulk_rule_roundtrip() {
+    use netshift::domain::profile::IpPriority;
+
+    let rules = vec![
+        HostRule {
+            pattern: "ipv6-first.example".into(),
+            action: HostAction::PreferIp {
+                priority: IpPriority::PreferV6,
+            },
+            enabled: true,
+            note: "Prefer v6".into(),
+        },
+        HostRule {
+            pattern: "ipv4-first.example".into(),
+            action: HostAction::PreferIp {
+                priority: IpPriority::PreferV4,
+            },
+            enabled: true,
+            note: String::new(),
+        },
+    ];
+    let exported = export_host_rules(&rules);
+    let reparsed = parse_host_rules_bulk(&exported).unwrap();
+    assert_eq!(reparsed, rules);
+}
+
+#[test]
 fn cidr_and_mac_helpers_work() {
     assert_eq!(mask_to_cidr(Ipv4Addr::new(255, 255, 255, 0)), Some(24));
     assert_eq!(mask_to_cidr(Ipv4Addr::new(255, 0, 255, 0)), None);

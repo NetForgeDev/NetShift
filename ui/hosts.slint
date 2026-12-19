@@ -14,6 +14,7 @@ export component HostsView inherits Rectangle {
     in-out property <string> draft-target;
     in-out property <string> draft-secondary;
     in-out property <string> draft-note;
+    in-out property <int> draft-ip-pref-idx: 1; // 0=Auto, 1=Prefer IPv4, 2=Prefer IPv6
     in property <int> editing-rule-idx;
 
     in-out property <string> test-domain;
@@ -84,7 +85,7 @@ export component HostsView inherits Rectangle {
                         width: 170px; spacing: 3px;
                         Text { text: "Action"; color: Theme.text-muted; font-size: 11px; }
                         ComboBox {
-                            model: ["Static IP(s)", "Block (0.0.0.0 / NXD)", "Custom DNS Server", "SOCKS5 / HTTP Proxy", "Bypass (Direct DNS)", "Alias / CDN Domain"];
+                            model: ["Static IP(s)", "Block (0.0.0.0 / NXD)", "Custom DNS Server", "SOCKS5 / HTTP Proxy", "Bypass (Direct DNS)", "Alias / CDN Domain", "IP Priority (v4 / v6)"];
                             current-index <=> root.draft-kind-idx;
                         }
                     }
@@ -116,6 +117,21 @@ export component HostsView inherits Rectangle {
                         horizontal-stretch: 1; mono: true;
                         text <=> root.draft-target;
                         placeholder: "Target domain(s) to look up IPs from (e.g. clean-cdn.com, cloudflare.com)";
+                    }
+                    if root.draft-kind-idx == 6: HorizontalLayout {
+                        horizontal-stretch: 1; spacing: 8px; alignment: start;
+                        Text {
+                            text: "Preferred IP family (falls back if unavailable):";
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-sm;
+                            vertical-alignment: center;
+                        }
+                        ComboBox {
+                            width: 175px;
+                            height: Theme.h-compact;
+                            model: ["Auto (v4 / v6)", "Prefer IPv4", "Prefer IPv6"];
+                            current-index <=> root.draft-ip-pref-idx;
+                        }
                     }
                     if root.draft-kind-idx == 1 || root.draft-kind-idx == 4: Text {
                         horizontal-stretch: 1;
@@ -240,7 +256,7 @@ export component HostsView inherits Rectangle {
                     NsButton { icon-name: "close"; compact: true; clicked => { root.close-bulk(); } }
                 }
                 Text {
-                    text: "Syntax: IP1,IP2 domain | block domain | bypass domain | dns://srv domain | proxy://url|up domain | alias://t1,t2 domain | #! = disabled";
+                    text: "Syntax: IP1,IP2 dom | block dom | bypass dom | dns://srv dom | proxy://url|up dom | alias://t1,t2 dom | prefer://v4|v6|auto dom | #! = disabled";
                     color: Theme.text-dim; font-size: Theme.fs-sm; font-family: Theme.font-mono; wrap: word-wrap;
                 }
                 TextEdit {

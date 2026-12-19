@@ -336,17 +336,15 @@ pub fn format_answer_summary(pkt: &[u8]) -> String {
     }
 }
 
-/// Places `best_ip` in the first A-record slot by swapping its 4-byte rdata with the first A record,
-/// preserving all fallback IP addresses without duplication.
-pub fn reorder_a_records_in_place(pkt: &mut [u8], best_ip: Ipv4Addr) {
+fn reorder_ip_records_in_place(pkt: &mut [u8], want_type: u16, target_bytes: &[u8]) {
     let Some(q) = parse_question(pkt) else {
         return;
     };
+    let len = target_bytes.len();
     let ancount = u16::from_be_bytes([pkt[6], pkt[7]]);
     let mut pos = q.end_offset;
-    let mut first_a_offset: Option<usize> = None;
-    let mut best_a_offset: Option<usize> = None;
-    let target_octets = best_ip.octets();
+    let mut first_offset: Option<usize> = None;
+    let mut best_offset: Option<usize> = None;
 
     for _ in 0..ancount {
         let Some((_, next_pos)) = read_name(pkt, pos) else {
@@ -361,26 +359,35 @@ pub fn reorder_a_records_in_place(pkt: &mut [u8], best_ip: Ipv4Addr) {
         if rdata_start + rdlen > pkt.len() {
             break;
         }
-        if rtype == 1 && rdlen == 4 {
-            if first_a_offset.is_none() {
-                first_a_offset = Some(rdata_start);
+        if rtype == want_type && rdlen == len {
+            if first_offset.is_none() {
+                first_offset = Some(rdata_start);
             }
-            if pkt[rdata_start..rdata_start + 4] == target_octets {
-                best_a_offset = Some(rdata_start);
+            if &pkt[rdata_start..rdata_start + len] == target_bytes {
+                best_offset = Some(rdata_start);
                 break;
             }
         }
         pos = rdata_start + rdlen;
     }
 
-    if let (Some(first), Some(best)) = (first_a_offset, best_a_offset)
+    if let (Some(first), Some(best)) = (first_offset, best_offset)
         && first != best
     {
-        let mut first_bytes = [0u8; 4];
-        first_bytes.copy_from_slice(&pkt[first..first + 4]);
-        pkt[first..first + 4].copy_from_slice(&target_octets);
-        pkt[best..best + 4].copy_from_slice(&first_bytes);
+        let first_bytes = pkt[first..first + len].to_vec();
+        pkt[first..first + len].copy_from_slice(target_bytes);
+        pkt[best..best + len].copy_from_slice(&first_bytes);
     }
+}
+
+/// Swaps `best_ip` into the first A-record slot while keeping all fallback IPv4 addresses.
+pub fn reorder_a_records_in_place(pkt: &mut [u8], best_ip: Ipv4Addr) {
+    reorder_ip_records_in_place(pkt, 1, &best_ip.octets());
+}
+
+/// Swaps `best_ip` into the first AAAA-record slot while keeping all fallback IPv6 addresses.
+pub fn reorder_aaaa_records_in_place(pkt: &mut [u8], best_ip: Ipv6Addr) {
+    reorder_ip_records_in_place(pkt, 28, &best_ip.octets());
 }
 
 pub fn is_poisoned_ip(ip: IpAddr, patterns: &[String]) -> bool {

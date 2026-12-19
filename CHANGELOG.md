@@ -2,6 +2,15 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.7.0] - 2026-12-19
+
+### Added
+- **Smart IPv4 / IPv6 Priority (`Auto`, `Prefer IPv4`, `Prefer IPv6`):** Set a global IP family priority in Settings and override it per-domain in Split-DNS & Hosts (`prefer://v4|v6|auto domain` in Bulk Editor). Safely falls back to the other family whenever the domain is single-stack or the connection lacks IPv6.
+- **IPv6 Multi-IP Fastest Optimizer:** Extended zero-latency background TCP:443 probing to `AAAA` records (distinct `/64` prefixes) alongside IPv4 (`/24`).
+
+### Fixed & Improved (Android)
+- **Cohesive Material 3 Dialog & Modal Styling:** Overrode `surfaceContainer*` and `secondaryContainer` tokens across all 5 themes, added uniform `NsSelectChip` 3×2 action grids, inset `NsTextInput(containerColor = p.bgRoot)` fields, and standardized `Cancel` / `Save` buttons inside all popups and bottom sheets.
+
 ## [2.6.4] - 2026-12-18
 
 ### Added & Improved

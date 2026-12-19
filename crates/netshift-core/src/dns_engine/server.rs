@@ -11,13 +11,13 @@ use tokio::sync::Semaphore;
 use crate::domain::hosts::{
     CompactBlocklist, GroupAction, HostAction, HostRule, find_matching_rule,
 };
-use crate::domain::profile::{DnsEndpoint, DnsEndpointKind, UpstreamStrategy};
+use crate::domain::profile::{DnsEndpoint, DnsEndpointKind, IpPriority, UpstreamStrategy};
 use super::cache::{CacheLookup, DnsCache, FlightAcquire, Singleflight};
 use super::codec::{
     DnsQuestion, build_block_response, build_query, build_servfail, build_static_response,
     extract_answer_ips, extract_answer_strings, extract_min_ttl, format_answer_summary,
     inject_edns_client_subnet, is_poisoned_ip, parse_ecs_v4, parse_question, rcode,
-    reorder_a_records_in_place, rewrite_tx_id,
+    reorder_a_records_in_place, reorder_aaaa_records_in_place, rewrite_tx_id,
 };
 use super::log::{DnsLogEntry, RingLog, ServiceFileLogger, qtype_label};
 use super::proxy::{forward_via_proxy_async, parse_host_port};
@@ -44,6 +44,7 @@ pub struct EngineConfig {
     pub serve_stale_cache: bool,
     pub skip_https_svcb: bool,
     pub ecs_subnet: String,
+    pub ip_priority: IpPriority,
     pub has_ipv6: bool,
     pub lan_bind_ips: Vec<Ipv4Addr>,
     pub initial_stats: (u64, u64, u64, u64),
@@ -70,7 +71,7 @@ pub struct EngineStats {
 
 type HealthMap = Mutex<HashMap<String, (u8, Option<Instant>)>>;
 type LatencyMap = Mutex<HashMap<String, f32>>;
-type FastestIpCache = Mutex<HashMap<String, (Ipv4Addr, Instant)>>;
+type FastestIpCache = Mutex<HashMap<(String, u16), (IpAddr, Instant)>>;
 
 struct SharedEngine {
     cfg: RwLock<Arc<EngineConfig>>,
@@ -333,11 +334,13 @@ async fn resolve_alias_targets_async(
         return Ok(build_static_response(orig_query, q, &[], &[]));
     }
 
-    if q.qtype == 1 && cfg.optimize_fastest_ip && v4s.len() >= 2
-        && let Some(best) = cached_fastest_v4(shared, &q.qname, &v4s)
-        && let Some(pos) = v4s.iter().position(|x| *x == best)
-    {
-        v4s.swap(0, pos);
+    if q.qtype == 1 && cfg.optimize_fastest_ip && v4s.len() >= 2 {
+        let all: Vec<IpAddr> = v4s.iter().copied().map(IpAddr::V4).collect();
+        if let Some(IpAddr::V4(best)) = cached_fastest_ip(shared, &q.qname, 1, &all)
+            && let Some(pos) = v4s.iter().position(|x| *x == best)
+        {
+            v4s.swap(0, pos);
+        }
     }
 
     Ok(build_static_response(orig_query, q, &v4s, &v6s))
@@ -375,27 +378,43 @@ pub async fn query_endpoint_async(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<
     }
 }
 
-fn cached_fastest_v4(shared: &SharedEngine, qname: &str, ips: &[Ipv4Addr]) -> Option<Ipv4Addr> {
+fn cached_fastest_ip(shared: &SharedEngine, qname: &str, qtype: u16, ips: &[IpAddr]) -> Option<IpAddr> {
     let g = shared.fastest_cache.lock().ok()?;
-    let (ip, ts) = g.get(qname)?;
+    let (ip, ts) = g.get(&(qname.to_string(), qtype))?;
     (ts.elapsed() < Duration::from_secs(300) && ips.contains(ip)).then_some(*ip)
 }
 
+fn reorder_by_winner(pkt: &mut [u8], winner: IpAddr) {
+    match winner {
+        IpAddr::V4(v4) => reorder_a_records_in_place(pkt, v4),
+        IpAddr::V6(v6) => reorder_aaaa_records_in_place(pkt, v6),
+    }
+}
+
+/// Zero-latency background prober supporting both IPv4 (distinct `/24`) and IPv6 (distinct `/64`).
 fn spawn_background_fastest_probe(
     shared: Arc<SharedEngine>,
     qname: String,
     cache_key: (String, u16, u16),
     mut cached_pkt: Vec<u8>,
-    ips: Vec<Ipv4Addr>,
+    ips: Vec<IpAddr>,
 ) {
     let mut selected = Vec::with_capacity(4);
-    let mut seen_slash24 = Vec::with_capacity(4);
-    for ip in &ips {
-        let o = ip.octets();
-        let s24 = (o[0], o[1], o[2]);
-        if !seen_slash24.contains(&s24) {
-            seen_slash24.push(s24);
-            selected.push(*ip);
+    let mut seen_prefix: Vec<[u8; 8]> = Vec::with_capacity(4);
+    for &ip in &ips {
+        let key: [u8; 8] = match ip {
+            IpAddr::V4(v4) => {
+                let o = v4.octets();
+                [4, o[0], o[1], o[2], 0, 0, 0, 0]
+            }
+            IpAddr::V6(v6) => {
+                let o = v6.octets();
+                [o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]]
+            }
+        };
+        if !seen_prefix.contains(&key) {
+            seen_prefix.push(key);
+            selected.push(ip);
             if selected.len() >= 4 {
                 break;
             }
@@ -408,6 +427,7 @@ fn spawn_background_fastest_probe(
         return;
     }
 
+    let qtype = cache_key.1;
     tokio::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         for ip in selected {
@@ -415,7 +435,7 @@ fn spawn_background_fastest_probe(
             tokio::spawn(async move {
                 if tokio::time::timeout(
                     Duration::from_millis(350),
-                    TcpStream::connect(SocketAddr::new(IpAddr::V4(ip), 443)),
+                    TcpStream::connect(SocketAddr::new(ip, 443)),
                 )
                 .await
                 .is_ok_and(|r| r.is_ok())
@@ -430,12 +450,74 @@ fn spawn_background_fastest_probe(
                 if g.len() >= 512 {
                     g.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(300));
                 }
-                g.insert(qname, (winner, Instant::now()));
+                g.insert((qname, qtype), (winner, Instant::now()));
             }
-            reorder_a_records_in_place(&mut cached_pkt, winner);
+            reorder_by_winner(&mut cached_pkt, winner);
             shared.cache.update_packet_in_place(&cache_key, cached_pkt);
         }
     });
+}
+
+/// Checks if the companion IP family (`A` for `AAAA`, or `AAAA` for `A`) has records and
+/// returns its formatted IP summary (e.g. `2606:4700::1111 (+1)`) for Inspector logs.
+async fn domain_preferred_ip_summary(
+    shared: &Arc<SharedEngine>,
+    cfg: &EngineConfig,
+    qname: &str,
+    want_qtype: u16,
+    qclass: u16,
+    skip_proxy: bool,
+) -> Option<String> {
+    let matches_family = |pkt: &[u8]| {
+        extract_answer_ips(pkt).iter().any(|ip| match want_qtype {
+            1 => ip.is_ipv4(),
+            28 => ip.is_ipv6(),
+            _ => false,
+        })
+    };
+
+    let key = (qname.to_string(), want_qtype, qclass);
+    if let CacheLookup::Fresh(pkt) | CacheLookup::ServeAndRefresh(pkt) =
+        shared.cache.get_with_stale(&key, cfg.serve_stale_cache)
+    {
+        return matches_family(&pkt).then(|| format_answer_summary(&pkt));
+    }
+
+    let sub_q = build_query(qname, want_qtype, 0x4E56);
+    let mut ecs_buf = Vec::new();
+    let up_q = prepare_upstream_query(cfg, &sub_q, &mut ecs_buf);
+    let candidates: Vec<DnsEndpoint> = cfg
+        .endpoints
+        .iter()
+        .filter(|e| e.enabled && !(skip_proxy && e.kind == DnsEndpointKind::Proxy))
+        .cloned()
+        .collect();
+    let mut outcome = query_candidates_async(shared, cfg, candidates, up_q).await;
+    if outcome.is_err() && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled))
+        && let Ok(r) = resolve_direct_bypass_async(cfg, &sub_q).await
+    {
+        outcome = Ok(("BYPASS", r));
+    }
+    let Ok((_, mut resp)) = outcome else {
+        return None;
+    };
+    let ips = extract_answer_ips(&resp);
+    let has_it = ips.iter().any(|ip| match want_qtype {
+        1 => ip.is_ipv4(),
+        28 => ip.is_ipv6(),
+        _ => false,
+    });
+    if cfg.optimize_fastest_ip
+        && rcode(&resp) == 0
+        && ips.len() >= 2
+        && let Some(best) = cached_fastest_ip(shared, qname, want_qtype, &ips)
+    {
+        reorder_by_winner(&mut resp, best);
+    }
+    let summary = has_it.then(|| format_answer_summary(&resp));
+    let ttl = extract_min_ttl(&resp);
+    shared.cache.insert(key, u64::from(ttl), resp);
+    summary
 }
 
 fn validate_upstream_response(
@@ -598,16 +680,10 @@ async fn refresh_cache_background(
         outcome = Ok(("BYPASS", r));
     }
     if let Ok((_, mut resp)) = outcome {
-        if cfg.optimize_fastest_ip && rcode(&resp) == 0 && q.qtype == 1 {
-            let v4s: Vec<Ipv4Addr> = extract_answer_ips(&resp)
-                .into_iter()
-                .filter_map(|ip| match ip {
-                    IpAddr::V4(v4) => Some(v4),
-                    IpAddr::V6(_) => None,
-                })
-                .collect();
-            if let Some(best) = cached_fastest_v4(&shared, &q.qname, &v4s) {
-                reorder_a_records_in_place(&mut resp, best);
+        if cfg.optimize_fastest_ip && rcode(&resp) == 0 && matches!(q.qtype, 1 | 28) {
+            let ips = extract_answer_ips(&resp);
+            if let Some(best) = cached_fastest_ip(&shared, &q.qname, q.qtype, &ips) {
+                reorder_by_winner(&mut resp, best);
             }
         }
         let ttl = extract_min_ttl(&resp);
@@ -638,8 +714,19 @@ async fn resolve_query_core(
         .map(|g| g.clone())
         .unwrap_or_else(|e| e.into_inner().clone());
 
+    // Effective IPv4/IPv6 preference (global default, overridable per domain via HostAction::PreferIp)
+    let mut effective_ip_pref = cfg.ip_priority;
+    let matched_rule = find_matching_rule(&cfg.host_rules, &q.qname);
+    if let Some(rule) = matched_rule
+        && let HostAction::PreferIp { priority } = rule.action
+    {
+        effective_ip_pref = priority;
+    }
+
     // 1. Hosts & Split-DNS Rules (Fast Path)
-    if let Some(rule) = find_matching_rule(&cfg.host_rules, &q.qname) {
+    if let Some(rule) = matched_rule
+        && !matches!(rule.action, HostAction::PreferIp { .. })
+    {
         shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
         let (route, res) = match &rule.action {
             HostAction::StaticIps { ipv4, ipv6 } => {
@@ -682,6 +769,7 @@ async fn resolve_query_core(
                     resolve_alias_targets_async(&shared, &cfg, targets, query, &q, skip).await,
                 )
             }
+            HostAction::PreferIp { .. } => ("PREF-IP", Ok(build_static_response(query, &q, &[], &[]))),
         };
         let elapsed = ms();
         return match res {
@@ -801,6 +889,35 @@ async fn resolve_query_core(
         return (pkt, "NO-V6", "OK", elapsed);
     }
 
+    // 2c. Smart IPv4/IPv6 Priority (logs the actual preferred IP, never hides the only available family!)
+    let skip_proxy_pref = compute_skip_proxy(&shared, &cfg, peer, is_tcp, &q.qname);
+    if effective_ip_pref == IpPriority::PreferV4
+        && q.qtype == 28
+        && cfg.has_ipv6
+        && let Some(ip_summary) =
+            domain_preferred_ip_summary(&shared, &cfg, &q.qname, 1, q.qclass, skip_proxy_pref).await
+    {
+        let pkt = build_static_response(query, &q, &[], &[]);
+        let elapsed = ms();
+        shared
+            .ring_log
+            .push(q.qname, q.qtype, "PREF-V4", "OK", elapsed, ip_summary);
+        return (pkt, "PREF-V4", "OK", elapsed);
+    }
+    if effective_ip_pref == IpPriority::PreferV6
+        && q.qtype == 1
+        && cfg.has_ipv6
+        && let Some(ip_summary) =
+            domain_preferred_ip_summary(&shared, &cfg, &q.qname, 28, q.qclass, skip_proxy_pref).await
+    {
+        let pkt = build_static_response(query, &q, &[], &[]);
+        let elapsed = ms();
+        shared
+            .ring_log
+            .push(q.qname, q.qtype, "PREF-V6", "OK", elapsed, ip_summary);
+        return (pkt, "PREF-V6", "OK", elapsed);
+    }
+
     // 3. TTL Cache Lookup with Serve-Stale + Background Prefetch (RFC 8767)
     let cache_key = (q.qname.clone(), q.qtype, q.qclass);
     if !bypass_cache {
@@ -903,20 +1020,14 @@ async fn resolve_query_core(
     match outcome {
         Ok((route, mut resp)) => {
             let rc = rcode(&resp);
-            let mut need_bg_probe: Option<Vec<Ipv4Addr>> = None;
-            if cfg.optimize_fastest_ip && rc == 0 && q.qtype == 1 {
-                let v4s: Vec<Ipv4Addr> = extract_answer_ips(&resp)
-                    .into_iter()
-                    .filter_map(|ip| match ip {
-                        IpAddr::V4(v4) => Some(v4),
-                        IpAddr::V6(_) => None,
-                    })
-                    .collect();
-                if v4s.len() >= 2 {
-                    if let Some(best) = cached_fastest_v4(&shared, &q.qname, &v4s) {
-                        reorder_a_records_in_place(&mut resp, best);
+            let mut need_bg_probe: Option<Vec<IpAddr>> = None;
+            if cfg.optimize_fastest_ip && rc == 0 && matches!(q.qtype, 1 | 28) {
+                let ips = extract_answer_ips(&resp);
+                if ips.len() >= 2 {
+                    if let Some(best) = cached_fastest_ip(&shared, &q.qname, q.qtype, &ips) {
+                        reorder_by_winner(&mut resp, best);
                     } else {
-                        need_bg_probe = Some(v4s);
+                        need_bg_probe = Some(ips);
                     }
                 }
             }
@@ -924,13 +1035,13 @@ async fn resolve_query_core(
             shared
                 .cache
                 .insert(cache_key.clone(), u64::from(ttl), resp.clone());
-            if let Some(v4s) = need_bg_probe {
+            if let Some(ips) = need_bg_probe {
                 spawn_background_fastest_probe(
                     shared.clone(),
                     q.qname.clone(),
                     cache_key,
                     resp.clone(),
-                    v4s,
+                    ips,
                 );
             }
             if let Some(l) = leader {
