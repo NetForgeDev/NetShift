@@ -142,9 +142,7 @@ pub fn normalize_blocklist_url(raw: &str) -> &str {
     }
 }
 
-pub fn match_domain_specificity(pattern: &str, domain: &str) -> Option<u8> {
-    let pat = normalize_domain(pattern);
-    let dom = normalize_domain(domain);
+fn match_single_pattern(pat: &str, dom: &str) -> Option<u8> {
     if pat.is_empty() || dom.is_empty() {
         return None;
     }
@@ -170,6 +168,31 @@ pub fn match_domain_specificity(pattern: &str, domain: &str) -> Option<u8> {
         return suffix_match.then_some(2);
     }
     None
+}
+
+/// Supports single patterns AND comma/semicolon/space-separated pattern lists
+/// (e.g. `**.discordapp.com,**.discord.gg,**.discord.com`).
+pub fn match_domain_specificity(pattern: &str, domain: &str) -> Option<u8> {
+    let dom = normalize_domain(domain);
+    if dom.is_empty() {
+        return None;
+    }
+    pattern
+        .split([',', ';', ' ', '\t', '|'])
+        .map(normalize_domain)
+        .filter(|p| !p.is_empty())
+        .filter_map(|pat| match_single_pattern(&pat, &dom))
+        .max()
+}
+
+/// Normalizes a single or multi-domain rule pattern into a clean comma-joined list
+/// without spaces so it round-trips cleanly through the Bulk Editor.
+pub fn normalize_pattern_list(raw: &str) -> String {
+    raw.split([',', ';', ' ', '\t', '|'])
+        .map(normalize_domain)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 pub fn find_matching_rule<'a>(rules: &'a [HostRule], qname: &str) -> Option<&'a HostRule> {

@@ -338,6 +338,15 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun endpointSuggestions(kind: String, secondary: Boolean, query: String): List<String> {
+        return try {
+            val arr = JSONArray(NativeBridge.getEndpointSuggestions(kind, secondary, query))
+            (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     fun quickRuleFromLog(domain: String, kind: String) {
         val clean = domain.trim().trimEnd('.').lowercase()
         if (clean.isEmpty()) return

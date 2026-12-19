@@ -517,10 +517,16 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_saveStoreJson(
         Err(e) => return to_jstring(&mut env, &err_json(&format!("Invalid JSON: {e}"))),
     };
     migrate_legacy_json(&mut val);
-    let store: ProfileStore = match serde_json::from_value(val) {
+    let mut store: ProfileStore = match serde_json::from_value(val) {
         Ok(s) => s,
         Err(e) => return to_jstring(&mut env, &err_json(&format!("Invalid store format: {e}"))),
     };
+    for p in &store.profiles {
+        store.learned.learn_from(p);
+    }
+    for r in &mut store.host_rules {
+        r.pattern = netshift_core::domain::hosts::normalize_pattern_list(&r.pattern);
+    }
     let mut st = match state_lock() {
         Ok(g) => g,
         Err(e) => return to_jstring(&mut env, &err_json(&e)),
@@ -545,6 +551,30 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_getProfileUsageJs
         }
         Err(_) => "{}".into(),
     };
+    to_jstring(&mut env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_getEndpointSuggestions(
+    mut env: JNIEnv,
+    _cls: JClass,
+    kind_str: JString,
+    secondary: jboolean,
+    query: JString,
+) -> jstring {
+    use netshift_core::domain::profile::DnsEndpointKind;
+    let kind = match jstr_to_string(&mut env, &kind_str).as_str() {
+        "do_h" => DnsEndpointKind::DoH,
+        "do_t" => DnsEndpointKind::DoT,
+        "do_q" => DnsEndpointKind::DoQ,
+        "proxy" => DnsEndpointKind::Proxy,
+        _ => DnsEndpointKind::Plain,
+    };
+    let q = jstr_to_string(&mut env, &query);
+    let items = state_lock()
+        .map(|st| st.store.learned.endpoint_suggestions(kind, secondary != 0, &q))
+        .unwrap_or_default();
+    let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
     to_jstring(&mut env, &json)
 }
 

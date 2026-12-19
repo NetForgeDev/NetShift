@@ -57,6 +57,18 @@ fn prefer_ip_bulk_rule_roundtrip() {
 }
 
 #[test]
+fn multi_pattern_comma_list_matches_alias_rules() {
+    let pat = "**.discordapp.com, **.discord.gg, **.discord.com";
+    assert_eq!(match_domain_specificity(pat, "gateway.discord.gg"), Some(2));
+    assert_eq!(match_domain_specificity(pat, "discord.com"), Some(2));
+    assert_eq!(match_domain_specificity(pat, "cdn.discordapp.com"), Some(2));
+    assert_eq!(match_domain_specificity(pat, "example.com"), None);
+
+    let normalized = netshift::domain::hosts::normalize_pattern_list(pat);
+    assert_eq!(normalized, "**.discordapp.com,**.discord.gg,**.discord.com");
+}
+
+#[test]
 fn cidr_and_mac_helpers_work() {
     assert_eq!(mask_to_cidr(Ipv4Addr::new(255, 255, 255, 0)), Some(24));
     assert_eq!(mask_to_cidr(Ipv4Addr::new(255, 0, 255, 0)), None);

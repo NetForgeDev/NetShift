@@ -38,6 +38,7 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
     var showBulkEditor by remember { mutableStateOf(false) }
     var bulkText by remember { mutableStateOf("") }
     var showAutoUpdateMenu by remember { mutableStateOf(false) }
+    var showPresetsMenu by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -138,17 +139,18 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                     }
                 }
             } else {
-                // Adblock & Multi-Action Lists
-                Card(colors = CardDefaults.cardColors(containerColor = p.bgSurface), border = BorderStroke(1.dp, p.border)) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                // Compact Adblock & Multi-Action Lists header (~92dp instead of ~230dp)
+                Card(colors = CardDefaults.cardColors(containerColor = p.bgSurface), border = BorderStroke(1.dp, p.border), shape = RoundedCornerShape(12.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val activeDomains = vm.ruleGroups.filter { it.enabled }.sumOf { it.ruleCount }
+                            val compactCount = if (activeDomains >= 1000) "${activeDomains / 1000}k" else "$activeDomains"
                             Text(
-                                if (vm.settings.adblockEnabled) "Adblock Active · $activeDomains domains" else "Adblock Paused (RAM freed)",
+                                if (vm.settings.adblockEnabled) "Adblock · $compactCount domains" else "Adblock Paused",
                                 color = if (vm.settings.adblockEnabled) p.success else p.warning,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                modifier = Modifier.weight(1f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -157,10 +159,9 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                                 onCheckedChange = { vm.updateSettings(vm.settings.copy(adblockEnabled = it)) }
                             )
                         }
-                        // Schedule Auto-Update + Update All Row
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val scheduleLabel = when (vm.settings.blocklistAutoUpdateHours) {
@@ -174,17 +175,14 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                             Box(modifier = Modifier.weight(1f)) {
                                 OutlinedButton(
                                     onClick = { showAutoUpdateMenu = true },
-                                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                                    modifier = Modifier.fillMaxWidth().height(34.dp),
                                     border = BorderStroke(1.dp, p.border),
-                                    shape = RoundedCornerShape(9.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                 ) {
-                                    Text(scheduleLabel, color = p.textPrimary, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                    Text(scheduleLabel, color = p.textPrimary, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                                 }
-                                DropdownMenu(
-                                    expanded = showAutoUpdateMenu,
-                                    onDismissRequest = { showAutoUpdateMenu = false }
-                                ) {
+                                DropdownMenu(expanded = showAutoUpdateMenu, onDismissRequest = { showAutoUpdateMenu = false }) {
                                     listOf(
                                         0L to "Auto-update: Off",
                                         6L to "Every 6 hours",
@@ -204,42 +202,47 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                                     }
                                 }
                             }
+                            Box(modifier = Modifier.weight(1f)) {
+                                OutlinedButton(
+                                    onClick = { showPresetsMenu = true },
+                                    enabled = !vm.busy,
+                                    modifier = Modifier.fillMaxWidth().height(34.dp),
+                                    border = BorderStroke(1.dp, p.border),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text("+ Presets", color = p.textPrimary, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                }
+                                DropdownMenu(expanded = showPresetsMenu, onDismissRequest = { showPresetsMenu = false }) {
+                                    listOf(
+                                        Triple("oisd_small", "OISD Small", "https://small.oisd.nl/domainswild2"),
+                                        Triple("stevenblack", "StevenBlack Unified", "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"),
+                                        Triple("adguard_dns", "AdGuard DNS Filter", "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"),
+                                        Triple("hagezi_light", "HaGeZi Multi Light", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt")
+                                    ).forEach { (id, lbl, url) ->
+                                        DropdownMenuItem(
+                                            text = { Text("+ $lbl") },
+                                            onClick = {
+                                                showPresetsMenu = false
+                                                vm.fetchOrUpdateGroup(id, lbl, url, JSONObject().put("kind", "block"))
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                             Button(
                                 onClick = { vm.updateAllGroups() },
                                 enabled = !vm.busy && vm.ruleGroups.isNotEmpty(),
-                                modifier = Modifier.weight(1f).height(38.dp),
-                                shape = RoundedCornerShape(9.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                modifier = Modifier.weight(1f).height(34.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                             ) {
-                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
                                 Text(
-                                    if (vm.busy) "Updating..." else "Update All",
-                                    fontSize = 12.sp,
+                                    if (vm.busy) "..." else "Update All",
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false
-                                )
-                            }
-                        }
-                        Text("Quick-Add Global Presets:", color = p.textMuted, fontSize = 11.5.sp)
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            listOf(
-                                Triple("oisd_small", "OISD", "https://small.oisd.nl/domainswild2"),
-                                Triple("stevenblack", "StevenBlack", "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"),
-                                Triple("adguard_dns", "AdGuard", "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"),
-                                Triple("hagezi_light", "HaGeZi", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt")
-                            ).forEach { (id, lbl, url) ->
-                                AssistChip(
-                                    onClick = {
-                                        vm.fetchOrUpdateGroup(id, lbl, url, JSONObject().put("kind", "block"))
-                                    },
-                                    enabled = !vm.busy,
-                                    label = { Text("+ $lbl", fontSize = 11.5.sp) }
                                 )
                             }
                         }
@@ -536,7 +539,14 @@ private fun HostRuleEditorDialog(
         confirmButton = {
             Button(
                 enabled = pattern.isNotBlank(),
-                onClick = { onSave(HostRuleDto(pattern.trim(), kind, target.trim(), secondary.trim(), true, note.trim())) },
+                onClick = {
+                    val cleanPattern = pattern
+                        .split(",", ";", " ", "\t", "|")
+                        .map { it.trim().trimEnd('.').lowercase() }
+                        .filter { it.isNotEmpty() }
+                        .joinToString(",")
+                    onSave(HostRuleDto(cleanPattern, kind, target.trim(), secondary.trim(), true, note.trim()))
+                },
                 shape = RoundedCornerShape(10.dp)
             ) { Text("Save", fontWeight = FontWeight.SemiBold) }
         },

@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { PlatformInput, Theme } from "theme.slint";
 import { NsIcon } from "icons.slint";
 import { NsBadge, NsButton, NsCard, NsInput, NsNavItem } from "components.slint";
 import { OverviewView } from "overview.slint";
@@ -10,7 +10,7 @@ import { InspectorView } from "inspector.slint";
 import { SettingsView } from "settings.slint";
 import { CommandItem, DnsEndpointItem, HostRuleItem, LogEntryItem, ProfileItem, RuleGroupItem } from "types.slint";
 
-export { Theme, CommandItem, DnsEndpointItem, HostRuleItem, LogEntryItem, ProfileItem, RuleGroupItem }
+export { PlatformInput, Theme, CommandItem, DnsEndpointItem, HostRuleItem, LogEntryItem, ProfileItem, RuleGroupItem }
 
 export component AppWindow inherits Window {
     in property <image> app-icon;
@@ -281,7 +281,7 @@ export component AppWindow inherits Window {
         width: 100%;
         height: 100%;
         key-pressed(ev) => {
-            if (ev.modifiers.control && (ev.text == "k" || ev.text == "K")) {
+            if (ev.modifiers.control && (ev.text == "k" || ev.text == "K" || PlatformInput.ctrl-key() == "k")) {
                 root.palette-open = !root.palette-open;
                 root.palette-query = "";
                 root.palette-query-changed("");

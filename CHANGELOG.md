@@ -2,6 +2,16 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.7.2] - 2026-12-19
+
+### Added (Android)
+- **Smart Learned Suggestions & Quick-Add Presets:** Profile Editor now shows live horizontally scrollable suggestion chips (learned history + protocol defaults) below both DNS Target and Alt/Bootstrap inputs, plus Quick-Add preset chips.
+- **Compact `Adblock & Lists` Header Card:** Shrunk the top management card by ~60% by folding presets into a clean `+ Presets` dropdown alongside `Auto` schedule and `Update All`.
+
+### Fixed
+- **Multi-Domain Comma-Separated Split-DNS / Alias Patterns (All Platforms):** Fixed `match_domain_specificity` treating comma-separated patterns (e.g. `**.discordapp.com, **.discord.gg`) as a single domain string, and normalized saved lists for clean Bulk Editor round-trips.
+- **Layout- & CapsLock-Independent Desktop Shortcuts:** Fixed `Ctrl+A / C / V / X / K` failing with CapsLock ON or any non-English keyboard layout using native Windows hardware virtual-key codes (`GetKeyState`) with zero language lookup tables.
+
 ## [2.7.1] - 2026-12-19
 
 ### Added (Android)

@@ -274,6 +274,26 @@ pub fn force_win32_repaint(window_title: &str) {
     }
 }
 
+/// Layout- & CapsLock-independent shortcut detection using Windows hardware virtual-key codes.
+pub fn active_ctrl_shortcut_key() -> &'static str {
+    unsafe extern "system" {
+        fn GetKeyState(n_virt_key: i32) -> i16;
+    }
+    const SHORTCUTS: &[(i32, &str)] = &[
+        (0x41, "a"), // VK_A
+        (0x43, "c"), // VK_C
+        (0x56, "v"), // VK_V
+        (0x58, "x"), // VK_X
+        (0x4B, "k"), // VK_K
+    ];
+    for &(vk, name) in SHORTCUTS {
+        if unsafe { GetKeyState(vk) } < 0 {
+            return name;
+        }
+    }
+    ""
+}
+
 unsafe extern "system" {
     fn GetDpiForSystem() -> u32;
 }

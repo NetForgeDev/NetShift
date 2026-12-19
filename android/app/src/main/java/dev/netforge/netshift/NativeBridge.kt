@@ -20,6 +20,7 @@ object NativeBridge {
     external fun getStoreJson(): String
     external fun saveStoreJson(rawJson: String): String
     external fun getProfileUsageJson(): String
+    external fun getEndpointSuggestions(kind: String, secondary: Boolean, query: String): String
     external fun fetchBlocklist(
         groupId: String,
         name: String,

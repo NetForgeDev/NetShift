@@ -11,7 +11,7 @@ use super::state::{
     sync_palette, trigger_apply_profile,
 };
 use super::suggestions::{SuggestField, suggestions_for};
-use super::{AppWindow, Theme};
+use super::{AppWindow, PlatformInput, Theme};
 use crate::diagnostics::dns_bench::{
     benchmark_profiles_sync, detect_public_ecs_subnet, direct_lookup_sync,
     run_network_quality_test, target_for_profile,
@@ -20,7 +20,7 @@ use crate::dns_engine::codec::parse_ecs_v4;
 use crate::dns_engine::log::service_log_path;
 use crate::domain::hosts::{
     GLOBAL_BLOCKLIST_PRESETS, GroupAction, HostAction, HostRule, RuleGroup,
-    collect_effective_rules, export_host_rules, find_matching_rule, normalize_domain,
+    collect_effective_rules, export_host_rules, find_matching_rule, normalize_domain, normalize_pattern_list,
     parse_host_rules_bulk,
 };
 use crate::domain::matcher::is_local_engine_dns;
@@ -241,6 +241,8 @@ fn run_benchmark_bg(weak: Weak<AppWindow>, st_arc: Arc<Mutex<AppState>>) {
 pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let app = AppWindow::new()?;
     let state = Arc::new(Mutex::new(AppState::new()));
+    app.global::<PlatformInput>()
+        .on_ctrl_key(|| extras::active_ctrl_shortcut_key().into());
     let icon_rgba = crate::ui::icon::render_rgba(32);
     let icon_buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&icon_rgba, 32, 32);
     app.set_app_icon(slint::Image::from_rgba8(icon_buf));
@@ -1585,7 +1587,7 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
         let st_arc = state.clone();
         app.on_save_host_rule(move || {
             let Some(app) = weak.upgrade() else { return };
-            let pattern = normalize_domain(&app.get_host_draft_pattern());
+            let pattern = normalize_pattern_list(&app.get_host_draft_pattern());
             if pattern.is_empty() {
                 return show_toast(&weak, &st_arc, 2, "Domain pattern cannot be empty");
             }

@@ -137,6 +137,98 @@ impl LearnedHistory {
             }
         }
     }
+
+    pub fn endpoint_suggestions(
+        &self,
+        kind: DnsEndpointKind,
+        secondary: bool,
+        query: &str,
+    ) -> Vec<String> {
+        let (learned_slice, defaults): (&[String], &[&str]) = if secondary {
+            match kind {
+                DnsEndpointKind::Proxy => (
+                    &self.doh_urls,
+                    &[
+                        "https://1.1.1.1/dns-query",
+                        "https://cloudflare-dns.com/dns-query",
+                        "8.8.8.8",
+                        "1.1.1.1",
+                    ],
+                ),
+                DnsEndpointKind::DoH | DnsEndpointKind::DoT | DnsEndpointKind::DoQ => {
+                    (&self.dns4, &["1.1.1.1", "8.8.8.8", "9.9.9.9", "94.140.14.14"])
+                }
+                DnsEndpointKind::Plain => (
+                    &self.dns6,
+                    &[
+                        "2606:4700:4700::1111",
+                        "2606:4700:4700::1001",
+                        "2001:4860:4860::8888",
+                        "2620:fe::fe",
+                    ],
+                ),
+            }
+        } else {
+            match kind {
+                DnsEndpointKind::Plain => (
+                    &self.dns4,
+                    &[
+                        "1.1.1.1",
+                        "1.0.0.1",
+                        "8.8.8.8",
+                        "8.8.4.4",
+                        "9.9.9.9",
+                        "94.140.14.14",
+                    ],
+                ),
+                DnsEndpointKind::DoH => (
+                    &self.doh_urls,
+                    &[
+                        "https://cloudflare-dns.com/dns-query",
+                        "https://dns.google/dns-query",
+                        "https://dns.quad9.net/dns-query",
+                        "https://dns.adguard-dns.com/dns-query",
+                    ],
+                ),
+                DnsEndpointKind::DoT | DnsEndpointKind::DoQ => (
+                    &self.dot_hosts,
+                    &[
+                        "one.one.one.one:853",
+                        "dns.google:853",
+                        "dns.quad9.net:853",
+                        "dns.adguard-dns.com:853",
+                    ],
+                ),
+                DnsEndpointKind::Proxy => (
+                    &self.proxies,
+                    &[
+                        "socks5://127.0.0.1:10808",
+                        "socks5://127.0.0.1:2080",
+                        "socks5://127.0.0.1:3080",
+                        "http://127.0.0.1:10809",
+                    ],
+                ),
+            }
+        };
+
+        let q = query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for item in learned_slice
+            .iter()
+            .map(String::as_str)
+            .chain(defaults.iter().copied())
+        {
+            if (q.is_empty() || item.to_ascii_lowercase().contains(&q))
+                && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(item))
+            {
+                out.push(item.to_string());
+                if out.len() >= 6 {
+                    break;
+                }
+            }
+        }
+        out
+    }
 }
 
 fn default_scale() -> f32 {

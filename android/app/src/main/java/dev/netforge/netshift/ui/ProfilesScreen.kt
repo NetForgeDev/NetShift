@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -216,6 +217,7 @@ fun ProfilesScreen(
         val initial = editingOriginal?.let { n -> vm.profiles.find { it.name == n } }
         ProfileEditorSheet(
             initial = initial,
+            vm = vm,
             p = p,
             onDismiss = { showEditor = false },
             onSave = { saved ->
@@ -246,6 +248,7 @@ private data class DraggableEndpoint(val id: Long, val ep: DnsEndpointDto)
 @Composable
 private fun ProfileEditorSheet(
     initial: ProfileDto?,
+    vm: NetShiftViewModel,
     p: NsPalette,
     onDismiss: () -> Unit,
     onSave: (ProfileDto) -> Unit
@@ -324,6 +327,31 @@ private fun ProfileEditorSheet(
 
             HorizontalDivider(color = p.border)
             Text("DNS Chain (${dnsList.size}) · Drag ≡ to reorder", fontWeight = FontWeight.SemiBold, color = p.textPrimary, fontSize = 13.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val quickPresets = listOf(
+                    Triple("Cloudflare", "1.1.1.1", "https://cloudflare-dns.com/dns-query"),
+                    Triple("Google", "8.8.8.8", "https://dns.google/dns-query"),
+                    Triple("Quad9", "9.9.9.9", "https://dns.quad9.net/dns-query"),
+                    Triple("AdGuard", "94.140.14.14", "https://dns.adguard-dns.com/dns-query"),
+                    Triple("Mullvad", "194.242.2.2", "https://dns.mullvad.net/dns-query")
+                )
+                items(quickPresets) { (lbl, ip4, doh) ->
+                    NsSelectChip(
+                        label = "+ $lbl",
+                        selected = false,
+                        onClick = {
+                            if (name.isBlank()) name = lbl
+                            val ep = if (newKind == "do_h") {
+                                DnsEndpointDto(true, "do_h", doh, ip4)
+                            } else {
+                                DnsEndpointDto(true, "plain", ip4, "")
+                            }
+                            dnsList = dnsList + DraggableEndpoint(nextId++, ep)
+                        },
+                        p = p
+                    )
+                }
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 dnsList.forEachIndexed { idx, item ->
@@ -449,6 +477,21 @@ private fun ProfileEditorSheet(
                 },
                 modifier = Modifier.fillMaxWidth()
             )
+            val targetSuggestions = remember(newKind, newTarget, vm.profiles) {
+                vm.endpointSuggestions(newKind, false, newTarget)
+            }
+            if (targetSuggestions.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(targetSuggestions) { sug ->
+                        NsSelectChip(
+                            label = sug,
+                            selected = newTarget.trim() == sug,
+                            onClick = { newTarget = sug },
+                            p = p
+                        )
+                    }
+                }
+            }
             NsTextInput(
                 value = newSecondary,
                 onValueChange = { newSecondary = it },
@@ -458,6 +501,21 @@ private fun ProfileEditorSheet(
                 placeholder = if (newKind == "proxy") "https://1.1.1.1/dns-query" else "Optional",
                 modifier = Modifier.fillMaxWidth()
             )
+            val secSuggestions = remember(newKind, newSecondary, vm.profiles) {
+                vm.endpointSuggestions(newKind, true, newSecondary)
+            }
+            if (secSuggestions.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(secSuggestions) { sug ->
+                        NsSelectChip(
+                            label = sug,
+                            selected = newSecondary.trim() == sug,
+                            onClick = { newSecondary = sug },
+                            p = p
+                        )
+                    }
+                }
+            }
             OutlinedButton(
                 onClick = {
                     if (newTarget.isBlank() && newSecondary.isBlank()) {

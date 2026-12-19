@@ -71,6 +71,10 @@ pub fn is_window_foreground(_window_title: &str) -> bool {
 
 pub fn force_win32_repaint(_window_title: &str) {}
 
+pub fn active_ctrl_shortcut_key() -> &'static str {
+    ""
+}
+
 pub fn set_gui_autostart(enabled: bool) -> Result<(), PlatformError> {
     let Some(home) = std::env::var_os("HOME") else {
         return Ok(());

@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { PlatformInput, Theme } from "theme.slint";
 import { NsIcon } from "icons.slint";
 
 export component NsBadge inherits Rectangle {
@@ -163,6 +163,32 @@ export component NsInput inherits Rectangle {
     border-color: inp.has-focus ? Theme.primary : Theme.border;
     animate border-color { duration: 100ms; }
 
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        forward-focus: inp;
+        key-pressed(ev) => {
+            if (ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.meta) {
+                if (ev.text == "a" || ev.text == "A" || PlatformInput.ctrl-key() == "a") {
+                    inp.select-all();
+                    return accept;
+                }
+                if (ev.text == "c" || ev.text == "C" || PlatformInput.ctrl-key() == "c") {
+                    inp.copy();
+                    return accept;
+                }
+                if (ev.text == "v" || ev.text == "V" || PlatformInput.ctrl-key() == "v") {
+                    if (root.enabled) { inp.paste(); }
+                    return accept;
+                }
+                if (ev.text == "x" || ev.text == "X" || PlatformInput.ctrl-key() == "x") {
+                    if (root.enabled) { inp.cut(); }
+                    return accept;
+                }
+            }
+            reject
+        }
+
     ContextMenuArea {
         width: 100%;
         height: 100%;
@@ -251,6 +277,7 @@ export component NsInput inherits Rectangle {
                 }
             }
         }
+    }
     }
 }
 
