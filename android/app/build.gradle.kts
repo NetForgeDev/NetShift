@@ -36,6 +36,9 @@ android {
                 storePassword = storePwd
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "netshift"
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: storePwd
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
