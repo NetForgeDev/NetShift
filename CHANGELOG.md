@@ -2,6 +2,22 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.8.0] - 2026-12-20
+
+### Added
+- **Composable Split-DNS Rule Pipeline (`resolve_domain_policy`):** Multiple overlapping rules for the same domain now stack cleanly across independent layers (`Alias` + `Route` [`Bypass` / `Custom DNS` / `Proxy`] + `IP Priority`). A strictly more specific `Alias` or `Route` also overrides a broader `Block` / `Static IP`.
+- **Composed Policy Match Preview:** `Test Match` on both Desktop and Android now displays the full stacked policy (e.g. `Alias(clean.com) + DNS(https://dns.google/dns-query) + Prefer IPv4`).
+- **Roomier Android Bulk Editor:** Enlarged the multi-line Split-DNS Bulk Editor (`340dp–520dp`, up to 40 lines) for comfortable mobile editing.
+- **Desktop `IP Priority` Visibility:** Widened the Rule Action selector in Desktop `Split-DNS & Hosts` and added a concise stacking tip.
+
+### Fixed (Android)
+- **Eliminated Top & Bottom Scroll Clipping Gaps:** Lists in `Profiles`, `Rules`, `DNS Inspector`, and `Settings` now scroll flush up to the headers and bottom navigation bar (matching `Home`).
+
+## [2.7.3] - 2026-12-20
+
+### Fixed (Android)
+- **Eliminated Top & Bottom Scroll Clipping Gaps:** Moved vertical padding and spacing from outer `Column` wrappers into `LazyColumn.contentPadding` across `Profiles`, `Rules`, `DNS Inspector`, and `Settings` so scrollable lists render flush right up to the header and bottom navigation bar (matching `Home`).
+
 ## [2.7.2] - 2026-12-19
 
 ### Added (Android)

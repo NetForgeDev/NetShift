@@ -42,10 +42,11 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp)
         ) {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp)
+            ) {
                 SegmentedButton(
                     selected = subTab == 0,
                     onClick = { subTab = 0 },
@@ -60,7 +61,11 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
 
             if (subTab == 0) {
                 // Master Split-DNS Toggle + Live Tester
-                Card(colors = CardDefaults.cardColors(containerColor = p.bgSurface), border = BorderStroke(1.dp, p.border)) {
+                Card(
+                    modifier = Modifier.padding(bottom = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = p.bgSurface),
+                    border = BorderStroke(1.dp, p.border)
+                ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
@@ -103,9 +108,9 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                 }
 
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 80.dp)
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp)
                 ) {
                     itemsIndexed(vm.hostRules) { idx, rule ->
                         Card(
@@ -140,7 +145,12 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                 }
             } else {
                 // Compact Adblock & Multi-Action Lists header (~92dp instead of ~230dp)
-                Card(colors = CardDefaults.cardColors(containerColor = p.bgSurface), border = BorderStroke(1.dp, p.border), shape = RoundedCornerShape(12.dp)) {
+                Card(
+                    modifier = Modifier.padding(bottom = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = p.bgSurface),
+                    border = BorderStroke(1.dp, p.border),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val activeDomains = vm.ruleGroups.filter { it.enabled }.sumOf { it.ruleCount }
@@ -250,9 +260,9 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                 }
 
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 80.dp)
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp)
                 ) {
                     itemsIndexed(vm.ruleGroups) { idx, grp ->
                         Card(
@@ -396,7 +406,10 @@ fun RulesScreen(vm: NetShiftViewModel, p: NsPalette) {
                     onValueChange = { bulkText = it },
                     p = p,
                     mono = true,
-                    maxLines = 14,
+                    maxLines = 40,
+                    minHeight = 340.dp,
+                    maxHeight = 520.dp,
+                    containerColor = p.bgRoot,
                     placeholder = "IP1,IP2 example.com",
                     modifier = Modifier.fillMaxWidth()
                 )

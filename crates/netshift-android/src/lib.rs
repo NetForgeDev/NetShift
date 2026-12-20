@@ -15,8 +15,8 @@ use netshift_core::diagnostics::dns_bench::{
 };
 use netshift_core::dns_engine::server::{EngineConfig, LocalDnsServer};
 use netshift_core::domain::hosts::{
-    CompactBlocklist, GroupAction, HostAction, RuleGroup, collect_effective_rules,
-    export_host_rules, find_matching_rule, parse_host_rules_bulk,
+    CompactBlocklist, GroupAction, RuleGroup, collect_effective_rules, export_host_rules,
+    format_policy_summary, parse_host_rules_bulk, resolve_domain_policy,
 };
 use netshift_core::domain::profile::{DnsEndpoint, NetworkProfile};
 use netshift_core::storage::{
@@ -717,31 +717,9 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_testHostMatch(
     let msg = match state_lock() {
         Ok(st) => {
             let effective = collect_effective_rules(&st.store.host_rules, &st.store.rule_groups);
-            match find_matching_rule(&effective, dom.trim()) {
-                Some(r) => match &r.action {
-                    HostAction::Block => format!("Matched '{}' -> BLOCK", r.pattern),
-                    HostAction::Bypass => format!("Matched '{}' -> BYPASS", r.pattern),
-                    HostAction::StaticIps { ipv4, ipv6 } => format!(
-                        "Matched '{}' -> {} v4 / {} v6 IP(s)",
-                        r.pattern,
-                        ipv4.len(),
-                        ipv6.len()
-                    ),
-                    HostAction::ForwardDns { server } => {
-                        format!("Matched '{}' -> DNS {server}", r.pattern)
-                    }
-                    HostAction::ForwardProxy { proxy_url, .. } => {
-                        format!("Matched '{}' -> Proxy {proxy_url}", r.pattern)
-                    }
-                    HostAction::ResolveAlias { targets } => {
-                        format!("Matched '{}' -> Alias ({})", r.pattern, targets.join(", "))
-                    }
-                    HostAction::PreferIp { priority } => {
-                        format!("Matched '{}' -> {}", r.pattern, priority.label())
-                    }
-                },
-                None => "No custom rule matched (uses active profile / blocklist)".into(),
-            }
+            let policy =
+                resolve_domain_policy(&effective, dom.trim(), st.store.settings.ip_priority);
+            format_policy_summary(&policy)
         }
         Err(e) => e,
     };

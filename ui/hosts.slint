@@ -82,9 +82,10 @@ export component HostsView inherits Rectangle {
                         NsInput { mono: true; text <=> root.draft-pattern; placeholder: "**.example.com"; }
                     }
                     VerticalLayout {
-                        width: 170px; spacing: 3px;
-                        Text { text: "Action"; color: Theme.text-muted; font-size: 11px; }
+                        width: 198px; spacing: 3px;
+                        Text { text: "Action"; color: Theme.text-muted; font-size: Theme.fs-xs; }
                         ComboBox {
+                            height: Theme.h-ctrl;
                             model: ["Static IP(s)", "Block (0.0.0.0 / NXD)", "Custom DNS Server", "SOCKS5 / HTTP Proxy", "Bypass (Direct DNS)", "Alias / CDN Domain", "IP Priority (v4 / v6)"];
                             current-index <=> root.draft-kind-idx;
                         }
@@ -170,6 +171,12 @@ export component HostsView inherits Rectangle {
                         alignment: center;
                         NsBadge { label: root.test-result; badge-color: Theme.accent; }
                     }
+                }
+                Text {
+                    text: "Stackable rules: Alias + Route (Bypass / DNS / Proxy) + IP Priority combine automatically for matching domains.";
+                    color: Theme.text-dim;
+                    font-size: Theme.fs-xs;
+                    wrap: word-wrap;
                 }
             }
         }

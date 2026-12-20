@@ -20,8 +20,8 @@ use crate::dns_engine::codec::parse_ecs_v4;
 use crate::dns_engine::log::service_log_path;
 use crate::domain::hosts::{
     GLOBAL_BLOCKLIST_PRESETS, GroupAction, HostAction, HostRule, RuleGroup,
-    collect_effective_rules, export_host_rules, find_matching_rule, normalize_domain, normalize_pattern_list,
-    parse_host_rules_bulk,
+    collect_effective_rules, export_host_rules, format_policy_summary, normalize_domain,
+    normalize_pattern_list, parse_host_rules_bulk, resolve_domain_policy,
 };
 use crate::domain::matcher::is_local_engine_dns;
 use crate::domain::presets::GLOBAL_DNS_PRESETS;
@@ -1785,11 +1785,9 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
         app.on_test_host_match(move |dom| {
             if let (Ok(st), Some(app)) = (st_arc.lock(), weak.upgrade()) {
                 let effective = collect_effective_rules(&st.store.host_rules, &st.store.rule_groups);
-                let res = match find_matching_rule(&effective, dom.trim()) {
-                    Some(r) => format!("Matched '{}' ({:?})", r.pattern, r.action),
-                    None => "No rule matched (uses profile upstream)".into(),
-                };
-                app.set_host_test_result(res.into());
+                let policy =
+                    resolve_domain_policy(&effective, dom.trim(), st.store.settings.ip_priority);
+                app.set_host_test_result(format_policy_summary(&policy).into());
             }
         });
     }

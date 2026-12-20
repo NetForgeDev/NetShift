@@ -9,7 +9,8 @@ use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
 use crate::domain::hosts::{
-    CompactBlocklist, GroupAction, HostAction, HostRule, find_matching_rule,
+    CompactBlocklist, GroupAction, HostAction, HostRule, RouteOverride, TerminalDecision,
+    find_matching_rule, resolve_domain_policy,
 };
 use crate::domain::profile::{DnsEndpoint, DnsEndpointKind, IpPriority, UpstreamStrategy};
 use super::cache::{CacheLookup, DnsCache, FlightAcquire, Singleflight};
@@ -254,10 +255,44 @@ async fn resolve_direct_bypass_async(cfg: &EngineConfig, query: &[u8]) -> Result
     Err("Direct bypass timed out".into())
 }
 
+async fn resolve_with_route_override(
+    shared: &Arc<SharedEngine>,
+    cfg: &EngineConfig,
+    route: Option<&RouteOverride<'_>>,
+    query: &[u8],
+    skip_proxy: bool,
+) -> Result<Vec<u8>, String> {
+    match route {
+        Some(RouteOverride::Bypass) => resolve_direct_bypass_async(cfg, query).await,
+        Some(RouteOverride::ForwardDns(server)) => forward_custom_dns_async(server, query).await,
+        Some(RouteOverride::ForwardProxy {
+            proxy_url,
+            upstream,
+        }) => forward_via_proxy_async(proxy_url, upstream, query).await,
+        None => {
+            let candidates: Vec<DnsEndpoint> = cfg
+                .endpoints
+                .iter()
+                .filter(|e| e.enabled && !(skip_proxy && e.kind == DnsEndpointKind::Proxy))
+                .cloned()
+                .collect();
+            if !candidates.is_empty() {
+                query_candidates_async(shared, cfg, candidates, query)
+                    .await
+                    .map(|(_, r)| r)
+                    .map_err(|(_, e)| e)
+            } else {
+                resolve_direct_bypass_async(cfg, query).await
+            }
+        }
+    }
+}
+
 async fn resolve_alias_targets_async(
     shared: &Arc<SharedEngine>,
     cfg: &EngineConfig,
     targets: &[String],
+    route: Option<&RouteOverride<'_>>,
     orig_query: &[u8],
     q: &DnsQuestion,
     skip_proxy: bool,
@@ -271,12 +306,6 @@ async fn resolve_alias_targets_async(
 
     let mut v4s = Vec::new();
     let mut v6s = Vec::new();
-    let candidates: Vec<DnsEndpoint> = cfg
-        .endpoints
-        .iter()
-        .filter(|e| e.enabled && !(skip_proxy && e.kind == DnsEndpointKind::Proxy))
-        .cloned()
-        .collect();
     let mut last_err = None;
 
     for target_dom in targets {
@@ -301,16 +330,9 @@ async fn resolve_alias_targets_async(
         }
 
         let sub_q = build_query(dom, q.qtype, q.tx_id);
-        let res = if !candidates.is_empty() {
-            query_candidates_async(shared, cfg, candidates.clone(), &sub_q)
-                .await
-                .map(|(_, r)| r)
-                .map_err(|(_, e)| e)
-        } else {
-            resolve_direct_bypass_async(cfg, &sub_q).await
-        };
-
-        match res {
+        let mut ecs_buf = Vec::new();
+        let up_q = prepare_upstream_query(cfg, &sub_q, &mut ecs_buf);
+        match resolve_with_route_override(shared, cfg, route, up_q, skip_proxy).await {
             Ok(resp) => {
                 for ip in extract_answer_ips(&resp) {
                     match ip {
@@ -341,9 +363,29 @@ async fn resolve_alias_targets_async(
         {
             v4s.swap(0, pos);
         }
+    } else if q.qtype == 28 && cfg.optimize_fastest_ip && v6s.len() >= 2 {
+        let all: Vec<IpAddr> = v6s.iter().copied().map(IpAddr::V6).collect();
+        if let Some(IpAddr::V6(best)) = cached_fastest_ip(shared, &q.qname, 28, &all)
+            && let Some(pos) = v6s.iter().position(|x| *x == best)
+        {
+            v6s.swap(0, pos);
+        }
     }
 
     Ok(build_static_response(orig_query, q, &v4s, &v6s))
+}
+
+fn composed_route_tag(has_alias: bool, route: Option<&RouteOverride<'_>>) -> &'static str {
+    match (has_alias, route) {
+        (true, Some(RouteOverride::Bypass)) => "ALIAS+BYP",
+        (true, Some(RouteOverride::ForwardDns(_))) => "ALIAS+DNS",
+        (true, Some(RouteOverride::ForwardProxy { .. })) => "ALIAS+PRX",
+        (true, None) => "HOST-ALIAS",
+        (false, Some(RouteOverride::Bypass)) => "BYPASS",
+        (false, Some(RouteOverride::ForwardDns(_))) => "HOST-DNS",
+        (false, Some(RouteOverride::ForwardProxy { .. })) => "HOST-PROXY",
+        (false, None) => "ENGINE",
+    }
 }
 
 pub async fn query_endpoint_async(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<u8>, String> {
@@ -714,22 +756,15 @@ async fn resolve_query_core(
         .map(|g| g.clone())
         .unwrap_or_else(|e| e.into_inner().clone());
 
-    // Effective IPv4/IPv6 preference (global default, overridable per domain via HostAction::PreferIp)
-    let mut effective_ip_pref = cfg.ip_priority;
-    let matched_rule = find_matching_rule(&cfg.host_rules, &q.qname);
-    if let Some(rule) = matched_rule
-        && let HostAction::PreferIp { priority } = rule.action
-    {
-        effective_ip_pref = priority;
-    }
+    // 1. Composable Split-DNS Policy Pipeline (Terminal vs Alias + Route + IP Priority)
+    let policy = resolve_domain_policy(&cfg.host_rules, &q.qname, cfg.ip_priority);
+    let effective_ip_pref = policy.ip_priority;
+    let skip_proxy_req = compute_skip_proxy(&shared, &cfg, peer, is_tcp, &q.qname);
 
-    // 1. Hosts & Split-DNS Rules (Fast Path)
-    if let Some(rule) = matched_rule
-        && !matches!(rule.action, HostAction::PreferIp { .. })
-    {
+    if let Some(term) = &policy.terminal {
         shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
-        let (route, res) = match &rule.action {
-            HostAction::StaticIps { ipv4, ipv6 } => {
+        return match term {
+            TerminalDecision::StaticIps { ipv4, ipv6 } => {
                 let pkt = build_static_response(query, &q, ipv4, ipv6);
                 let elapsed = ms();
                 shared.ring_log.push(
@@ -740,36 +775,70 @@ async fn resolve_query_core(
                     elapsed,
                     format_answer_summary(&pkt),
                 );
-                return (pkt, "HOSTS", "OK", elapsed);
+                (pkt, "HOSTS", "OK", elapsed)
             }
-            HostAction::Block => {
+            TerminalDecision::Block => {
                 shared.stats.blocked_hits.fetch_add(1, Ordering::Relaxed);
                 let pkt = build_block_response(query, &q);
                 let elapsed = ms();
                 shared
                     .ring_log
                     .push(q.qname, q.qtype, "BLOCK", "BLK", elapsed, "Blocked".into());
-                return (pkt, "BLOCK", "BLK", elapsed);
+                (pkt, "BLOCK", "BLK", elapsed)
             }
-            HostAction::Bypass => ("BYPASS", resolve_direct_bypass_async(&cfg, query).await),
-            HostAction::ForwardDns { server } => {
-                ("HOST-DNS", forward_custom_dns_async(server, query).await)
+        };
+    }
+
+    if policy.alias_targets.is_some() || policy.route.is_some() {
+        shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
+        // Apply composed IP Priority on companion family before executing Alias/Route
+        if effective_ip_pref == IpPriority::PreferV4 && q.qtype == 28 && cfg.has_ipv6 {
+            let check_q = build_query(&q.qname, 1, q.tx_id);
+            let cq = DnsQuestion { tx_id: q.tx_id, qname: q.qname.clone(), qtype: 1, qclass: q.qclass, end_offset: check_q.len() };
+            let v4_res = if let Some(targets) = policy.alias_targets {
+                resolve_alias_targets_async(&shared, &cfg, targets, policy.route.as_ref(), &check_q, &cq, skip_proxy_req).await
+            } else {
+                resolve_with_route_override(&shared, &cfg, policy.route.as_ref(), &check_q, skip_proxy_req).await
+            };
+            if let Ok(r) = v4_res && extract_answer_ips(&r).iter().any(IpAddr::is_ipv4) {
+                let pkt = build_static_response(query, &q, &[], &[]);
+                let elapsed = ms();
+                shared.ring_log.push(q.qname, q.qtype, "PREF-V4", "OK", elapsed, format_answer_summary(&r));
+                return (pkt, "PREF-V4", "OK", elapsed);
             }
-            HostAction::ForwardProxy {
-                proxy_url,
-                upstream,
-            } => (
-                "HOST-PROXY",
-                forward_via_proxy_async(proxy_url, upstream, query).await,
-            ),
-            HostAction::ResolveAlias { targets } => {
-                let skip = check_proxy_sender(&cfg, peer, is_tcp);
-                (
-                    "HOST-ALIAS",
-                    resolve_alias_targets_async(&shared, &cfg, targets, query, &q, skip).await,
-                )
+        } else if effective_ip_pref == IpPriority::PreferV6 && q.qtype == 1 && cfg.has_ipv6 {
+            let check_q = build_query(&q.qname, 28, q.tx_id);
+            let cq = DnsQuestion { tx_id: q.tx_id, qname: q.qname.clone(), qtype: 28, qclass: q.qclass, end_offset: check_q.len() };
+            let v6_res = if let Some(targets) = policy.alias_targets {
+                resolve_alias_targets_async(&shared, &cfg, targets, policy.route.as_ref(), &check_q, &cq, skip_proxy_req).await
+            } else {
+                resolve_with_route_override(&shared, &cfg, policy.route.as_ref(), &check_q, skip_proxy_req).await
+            };
+            if let Ok(r) = v6_res && extract_answer_ips(&r).iter().any(IpAddr::is_ipv6) {
+                let pkt = build_static_response(query, &q, &[], &[]);
+                let elapsed = ms();
+                shared.ring_log.push(q.qname, q.qtype, "PREF-V6", "OK", elapsed, format_answer_summary(&r));
+                return (pkt, "PREF-V6", "OK", elapsed);
             }
-            HostAction::PreferIp { .. } => ("PREF-IP", Ok(build_static_response(query, &q, &[], &[]))),
+        }
+
+        let route_tag = composed_route_tag(policy.alias_targets.is_some(), policy.route.as_ref());
+        let res = if let Some(targets) = policy.alias_targets {
+            resolve_alias_targets_async(
+                &shared,
+                &cfg,
+                targets,
+                policy.route.as_ref(),
+                query,
+                &q,
+                skip_proxy_req,
+            )
+            .await
+        } else {
+            let mut ecs_buf = Vec::new();
+            let up_q = prepare_upstream_query(&cfg, query, &mut ecs_buf);
+            resolve_with_route_override(&shared, &cfg, policy.route.as_ref(), up_q, skip_proxy_req)
+                .await
         };
         let elapsed = ms();
         return match res {
@@ -778,21 +847,21 @@ async fn resolve_query_core(
                 shared.ring_log.push(
                     q.qname,
                     q.qtype,
-                    route,
+                    route_tag,
                     "OK",
                     elapsed,
                     format_answer_summary(&r),
                 );
-                (r, route, "OK", elapsed)
+                (r, route_tag, "OK", elapsed)
             }
             Err(e) => {
                 if let Some(fl) = &shared.file_logger {
-                    fl.log_error(route, &format!("{}: {e}", q.qname));
+                    fl.log_error(route_tag, &format!("{}: {e}", q.qname));
                 }
                 shared
                     .ring_log
-                    .push(q.qname, q.qtype, route, "ERR", elapsed, e);
-                (build_servfail(query), route, "ERR", elapsed)
+                    .push(q.qname, q.qtype, route_tag, "ERR", elapsed, e);
+                (build_servfail(query), route_tag, "ERR", elapsed)
             }
         };
     }
@@ -832,13 +901,11 @@ async fn resolve_query_core(
                 "LIST-PRX",
                 forward_via_proxy_async(proxy_url, upstream, query).await,
             ),
-            GroupAction::ResolveAlias { targets } => {
-                let skip = check_proxy_sender(&cfg, peer, is_tcp);
-                (
-                    "LIST-ALIAS",
-                    resolve_alias_targets_async(&shared, &cfg, targets, query, &q, skip).await,
-                )
-            }
+            GroupAction::ResolveAlias { targets } => (
+                "LIST-ALIAS",
+                resolve_alias_targets_async(&shared, &cfg, targets, None, query, &q, skip_proxy_req)
+                    .await,
+            ),
             GroupAction::Block => ("ADBLOCK", Ok(build_block_response(query, &q))),
         };
         let elapsed = ms();

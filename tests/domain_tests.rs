@@ -69,6 +69,54 @@ fn multi_pattern_comma_list_matches_alias_rules() {
 }
 
 #[test]
+fn composable_domain_policy_stacks_alias_route_and_ip_priority() {
+    use netshift::domain::hosts::{RouteOverride, resolve_domain_policy};
+    use netshift::domain::profile::IpPriority;
+
+    let rules = vec![
+        HostRule {
+            pattern: "**.example.com".into(),
+            action: HostAction::Block,
+            enabled: true,
+            note: "Broader block".into(),
+        },
+        HostRule {
+            pattern: "api.example.com".into(),
+            action: HostAction::ResolveAlias {
+                targets: vec!["clean-cdn.net".into()],
+            },
+            enabled: true,
+            note: "Alias layer".into(),
+        },
+        HostRule {
+            pattern: "api.example.com".into(),
+            action: HostAction::ForwardDns {
+                server: "https://dns.google/dns-query".into(),
+            },
+            enabled: true,
+            note: "Route layer".into(),
+        },
+        HostRule {
+            pattern: "api.example.com".into(),
+            action: HostAction::PreferIp {
+                priority: IpPriority::PreferV6,
+            },
+            enabled: true,
+            note: "IP priority layer".into(),
+        },
+    ];
+
+    let pol = resolve_domain_policy(&rules, "api.example.com", IpPriority::Auto);
+    assert!(pol.terminal.is_none()); // More specific Alias/Route overrides broader Block
+    assert_eq!(pol.alias_targets, Some(&["clean-cdn.net".to_string()][..]));
+    assert_eq!(
+        pol.route,
+        Some(RouteOverride::ForwardDns("https://dns.google/dns-query"))
+    );
+    assert_eq!(pol.ip_priority, IpPriority::PreferV6);
+}
+
+#[test]
 fn cidr_and_mac_helpers_work() {
     assert_eq!(mask_to_cidr(Ipv4Addr::new(255, 255, 255, 0)), Some(24));
     assert_eq!(mask_to_cidr(Ipv4Addr::new(255, 0, 255, 0)), None);

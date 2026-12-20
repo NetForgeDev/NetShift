@@ -30,10 +30,11 @@ fun InspectorSettingsScreen(
     var subTab by remember { mutableStateOf(0) } // 0=Inspector, 1=Settings
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp)
     ) {
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp)
+        ) {
             SegmentedButton(selected = subTab == 0, onClick = { subTab = 0 }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
                 Text("DNS Inspector")
             }
@@ -74,7 +75,7 @@ private fun InspectorTab(vm: NetShiftViewModel, p: NsPalette) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)
     ) {
         item {
             Card(colors = CardDefaults.cardColors(containerColor = p.bgSurface), border = BorderStroke(1.dp, p.border)) {
@@ -148,7 +149,7 @@ private fun InspectorTab(vm: NetShiftViewModel, p: NsPalette) {
         items(filteredLogs) { row ->
             val routeColor = when {
                 row.status in listOf("BLK", "FAIL", "ERR") || row.route in listOf("ADBLOCK", "BLOCK") -> p.danger
-                row.route in listOf("CACHE", "PREFETCH", "HOSTS", "HOST-ALIAS", "LIST-ALIAS") -> p.success
+                row.route in listOf("CACHE", "PREFETCH", "HOSTS", "HOST-ALIAS", "LIST-ALIAS", "ALIAS+DNS", "ALIAS+PRX", "ALIAS+BYP", "PREF-V4", "PREF-V6") -> p.success
                 row.route in listOf("BYPASS", "LIST-BYP") -> p.warning
                 else -> p.accent
             }
@@ -254,7 +255,7 @@ private fun SettingsTab(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = 30.dp)
+        contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)
     ) {
         // Themes
         item {
@@ -417,7 +418,7 @@ private fun SettingsTab(
                         }
                     }
                     HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-                    Text("NetShift Android v2.7.2 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("NetShift Android v2.8.0 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     Text("Shared Pure-Async Rust Core + Jetpack Compose Material 3", color = p.textMuted, fontSize = 11.5.sp)
                     OutlinedButton(
                         onClick = { uriHandler.openUri("https://github.com/NetForgeDev/NetShift") },

@@ -207,6 +207,146 @@ pub fn find_matching_rule<'a>(rules: &'a [HostRule], qname: &str) -> Option<&'a 
         .map(|(_, _, rule)| rule)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalDecision<'a> {
+    Block,
+    StaticIps {
+        ipv4: &'a [Ipv4Addr],
+        ipv6: &'a [Ipv6Addr],
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteOverride<'a> {
+    Bypass,
+    ForwardDns(&'a str),
+    ForwardProxy {
+        proxy_url: &'a str,
+        upstream: &'a str,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDomainPolicy<'a> {
+    pub terminal: Option<TerminalDecision<'a>>,
+    pub alias_targets: Option<&'a [String]>,
+    pub route: Option<RouteOverride<'a>>,
+    pub ip_priority: IpPriority,
+    pub matched_any: bool,
+}
+
+/// Composes multiple overlapping Split-DNS rules across independent layers:
+/// Terminal (`Block`/`StaticIps`) vs `Alias` + `Route` (`Bypass`/`DNS`/`Proxy`) + `IP Priority`.
+pub fn resolve_domain_policy<'a>(
+    rules: &'a [HostRule],
+    qname: &str,
+    global_ip_priority: IpPriority,
+) -> ResolvedDomainPolicy<'a> {
+    let mut best_terminal: Option<(u8, Reverse<usize>, TerminalDecision<'a>)> = None;
+    let mut best_alias: Option<(u8, Reverse<usize>, &'a [String])> = None;
+    let mut best_route: Option<(u8, Reverse<usize>, RouteOverride<'a>)> = None;
+    let mut best_ip_pref: Option<(u8, Reverse<usize>, IpPriority)> = None;
+
+    fn update_best<T>(
+        slot: &mut Option<(u8, Reverse<usize>, T)>,
+        score: u8,
+        rev: Reverse<usize>,
+        val: T,
+    ) {
+        if slot.as_ref().is_none_or(|(s, r, _)| (score, rev) > (*s, *r)) {
+            *slot = Some((score, rev, val));
+        }
+    }
+
+    for (idx, rule) in rules.iter().enumerate() {
+        if !rule.enabled {
+            continue;
+        }
+        let Some(score) = match_domain_specificity(&rule.pattern, qname) else {
+            continue;
+        };
+        let rev = Reverse(idx);
+        match &rule.action {
+            HostAction::Block => update_best(&mut best_terminal, score, rev, TerminalDecision::Block),
+            HostAction::StaticIps { ipv4, ipv6 } => update_best(
+                &mut best_terminal,
+                score,
+                rev,
+                TerminalDecision::StaticIps { ipv4, ipv6 },
+            ),
+            HostAction::ResolveAlias { targets } => {
+                update_best(&mut best_alias, score, rev, targets.as_slice())
+            }
+            HostAction::Bypass => update_best(&mut best_route, score, rev, RouteOverride::Bypass),
+            HostAction::ForwardDns { server } => {
+                update_best(&mut best_route, score, rev, RouteOverride::ForwardDns(server))
+            }
+            HostAction::ForwardProxy {
+                proxy_url,
+                upstream,
+            } => update_best(
+                &mut best_route,
+                score,
+                rev,
+                RouteOverride::ForwardProxy {
+                    proxy_url,
+                    upstream,
+                },
+            ),
+            HostAction::PreferIp { priority } => {
+                update_best(&mut best_ip_pref, score, rev, *priority)
+            }
+        }
+    }
+
+    // A strictly more specific Alias or Route rule overrides a broader Block / StaticIps rule
+    let max_non_terminal_score = best_alias
+        .as_ref()
+        .map_or(0, |(s, _, _)| *s)
+        .max(best_route.as_ref().map_or(0, |(s, _, _)| *s));
+    let terminal = best_terminal.and_then(|(s, _, t)| (s >= max_non_terminal_score).then_some(t));
+
+    let matched_any =
+        terminal.is_some() || best_alias.is_some() || best_route.is_some() || best_ip_pref.is_some();
+
+    ResolvedDomainPolicy {
+        terminal,
+        alias_targets: best_alias.map(|(_, _, t)| t),
+        route: best_route.map(|(_, _, r)| r),
+        ip_priority: best_ip_pref
+            .map(|(_, _, p)| p)
+            .unwrap_or(global_ip_priority),
+        matched_any,
+    }
+}
+
+pub fn format_policy_summary(policy: &ResolvedDomainPolicy<'_>) -> String {
+    if !policy.matched_any {
+        return "No custom rule matched (uses active profile / lists)".into();
+    }
+    if let Some(term) = &policy.terminal {
+        return match term {
+            TerminalDecision::Block => "BLOCK".into(),
+            TerminalDecision::StaticIps { ipv4, ipv6 } => {
+                format!("Static IP ({} v4 / {} v6)", ipv4.len(), ipv6.len())
+            }
+        };
+    }
+    let mut parts = Vec::new();
+    if let Some(targets) = policy.alias_targets {
+        parts.push(format!("Alias({})", targets.join(", ")));
+    }
+    if let Some(route) = &policy.route {
+        parts.push(match route {
+            RouteOverride::Bypass => "Bypass".into(),
+            RouteOverride::ForwardDns(s) => format!("DNS({s})"),
+            RouteOverride::ForwardProxy { proxy_url, .. } => format!("Proxy({proxy_url})"),
+        });
+    }
+    parts.push(policy.ip_priority.label().into());
+    parts.join(" + ")
+}
+
 /// Checks if `qname` or any of its parent domains is present in an O(1) HashSet blocklist.
 pub fn is_domain_blocked(blocked: &HashSet<String>, qname: &str) -> bool {
     if blocked.is_empty() {

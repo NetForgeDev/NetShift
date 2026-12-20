@@ -162,6 +162,8 @@ fun NsTextInput(
     digitsOnly: Boolean = false,
     leadingSearch: Boolean = false,
     maxLines: Int = 1,
+    minHeight: Dp = 84.dp,
+    maxHeight: Dp = 340.dp,
     containerColor: Color = p.bgSurface
 ) {
     val state = rememberTextFieldState(initialText = value)
@@ -197,7 +199,7 @@ fun NsTextInput(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (maxLines == 1) Modifier.height(42.dp) else Modifier.heightIn(min = 84.dp, max = 340.dp)),
+                .then(if (maxLines == 1) Modifier.height(42.dp) else Modifier.heightIn(min = minHeight, max = maxHeight)),
             color = containerColor,
             border = BorderStroke(1.dp, if (focused) p.primary else p.border),
             shape = RoundedCornerShape(10.dp)
