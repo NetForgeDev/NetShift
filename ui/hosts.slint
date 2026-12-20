@@ -1,6 +1,6 @@
 import { CheckBox, ComboBox, ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { NsBadge, NsButton, NsCard, NsInput } from "components.slint";
+import { NsBadge, NsButton, NsCard, NsChip, NsInput } from "components.slint";
 import { HostRuleItem } from "types.slint";
 
 export component HostsView inherits Rectangle {
@@ -77,24 +77,27 @@ export component HostsView inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     VerticalLayout {
-                        horizontal-stretch: 1; spacing: 3px;
-                        Text { text: "Domain Pattern (*.sub, **.all, ~keyword)"; color: Theme.text-muted; font-size: 11px; }
+                        horizontal-stretch: 2; preferred-width: 0px; spacing: 3px;
+                        Text { text: "Domain Pattern (*.sub, **.all, ~keyword, comma-separated)"; color: Theme.text-muted; font-size: Theme.fs-xs; }
                         NsInput { mono: true; text <=> root.draft-pattern; placeholder: "**.example.com"; }
                     }
                     VerticalLayout {
-                        width: 198px; spacing: 3px;
-                        Text { text: "Action"; color: Theme.text-muted; font-size: Theme.fs-xs; }
-                        ComboBox {
-                            height: Theme.h-ctrl;
-                            model: ["Static IP(s)", "Block (0.0.0.0 / NXD)", "Custom DNS Server", "SOCKS5 / HTTP Proxy", "Bypass (Direct DNS)", "Alias / CDN Domain", "IP Priority (v4 / v6)"];
-                            current-index <=> root.draft-kind-idx;
-                        }
-                    }
-                    VerticalLayout {
-                        width: 160px; spacing: 3px;
-                        Text { text: "Note (optional)"; color: Theme.text-muted; font-size: 11px; }
+                        horizontal-stretch: 1; preferred-width: 0px; spacing: 3px;
+                        Text { text: "Note (optional)"; color: Theme.text-muted; font-size: Theme.fs-xs; }
                         NsInput { text <=> root.draft-note; placeholder: "Work / Adblock"; }
                     }
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+                    Text { text: "Action:"; color: Theme.text-muted; font-size: Theme.fs-xs; vertical-alignment: center; }
+                    NsChip { label: "Static IP"; active: root.draft-kind-idx == 0; clicked => { root.draft-kind-idx = 0; } }
+                    NsChip { label: "Block"; active: root.draft-kind-idx == 1; clicked => { root.draft-kind-idx = 1; } }
+                    NsChip { label: "Custom DNS"; active: root.draft-kind-idx == 2; clicked => { root.draft-kind-idx = 2; } }
+                    NsChip { label: "Proxy"; active: root.draft-kind-idx == 3; clicked => { root.draft-kind-idx = 3; } }
+                    NsChip { label: "Bypass"; active: root.draft-kind-idx == 4; clicked => { root.draft-kind-idx = 4; } }
+                    NsChip { label: "Alias / CDN"; active: root.draft-kind-idx == 5; clicked => { root.draft-kind-idx = 5; } }
+                    NsChip { label: "IP Priority"; active: root.draft-kind-idx == 6; clicked => { root.draft-kind-idx = 6; } }
                 }
 
                 HorizontalLayout {

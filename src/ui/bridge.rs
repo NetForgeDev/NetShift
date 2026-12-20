@@ -493,6 +493,21 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     wire_hosts_and_inspector_callbacks(&app, &state);
     wire_settings_and_overlay_callbacks(&app, &state);
 
+    let jump_updates_timer = Rc::new(Timer::default());
+    {
+        let weak = app.as_weak();
+        let timer_ref = jump_updates_timer.clone();
+        app.on_jump_to_updates(move || {
+            let w2 = weak.clone();
+            // Trigger scroll after Slint mounts & lays out SettingsView
+            timer_ref.start(TimerMode::SingleShot, Duration::from_millis(55), move || {
+                if let Some(app) = w2.upgrade() {
+                    app.set_settings_scroll_seq(app.get_settings_scroll_seq() + 1);
+                }
+            });
+        });
+    }
+
     extras::trim_working_set();
     app.run()?;
     Ok(())

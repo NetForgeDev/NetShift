@@ -266,6 +266,7 @@ export component AppWindow inherits Window {
     callback check-updates();
     callback install-update();
     callback open-repo();
+    callback jump-to-updates();
     callback export-backup();
     callback import-backup();
 
@@ -349,7 +350,7 @@ export component AppWindow inherits Window {
                                         mouse-cursor: pointer;
                                         clicked => {
                                             root.active-tab = 5;
-                                            root.settings-scroll-seq += 1;
+                                            root.jump-to-updates();
                                         }
                                     }
                                     HorizontalLayout {

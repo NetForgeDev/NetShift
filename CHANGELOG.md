@@ -2,6 +2,12 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.8.1] - 2026-12-20
+
+### Fixed (Desktop)
+- **Zero-Scroll `Split-DNS` Action Picker:** Replaced the 7-item `ComboBox` dropdown in `Split-DNS & Hosts` with a single-row set of direct `NsChip` buttons so all 7 actions—including `IP Priority`—are immediately visible and selectable in one click.
+- **Update Indicator Auto-Scroll to Bottom:** Triggered `SettingsView` scroll-to-updates after mount/layout via a reusable `55ms` timer so clicking the sidebar `↑ vX.Y.Z` pill always scrolls smoothly right to the `Updates` section even when switching from another tab.
+
 ## [2.8.0] - 2026-12-20
 
 ### Added
