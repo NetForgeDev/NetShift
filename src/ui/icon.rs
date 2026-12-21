@@ -55,10 +55,14 @@ pub fn render_rgba(size: u32) -> Vec<u8> {
                     let u = ((x as f32 + (sx as f32 + 0.5) / 4.0) / s) * 2.0 - 1.0;
                     let v = ((y as f32 + (sy as f32 + 0.5) / 4.0) / s) * 2.0 - 1.0;
                     let c = sample_pixel(u, v);
-                    for i in 0..4 { acc[i] += c[i]; }
+                    for i in 0..4 {
+                        acc[i] += c[i];
+                    }
                 }
             }
-            for c in acc { out.push((c / 16.0).round().clamp(0.0, 255.0) as u8); }
+            for c in acc {
+                out.push((c / 16.0).round().clamp(0.0, 255.0) as u8);
+            }
         }
     }
     out
@@ -106,6 +110,8 @@ pub fn write_ico(path: &Path) -> std::io::Result<()> {
         img.resize(bmp_bytes as usize, 0);
         images.push(img);
     }
-    for img in images { ico.extend_from_slice(&img); }
+    for img in images {
+        ico.extend_from_slice(&img);
+    }
     fs::write(path, ico)
 }

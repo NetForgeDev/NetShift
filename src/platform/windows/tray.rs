@@ -123,9 +123,8 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
             }
             other => {
                 if let Some((_, name)) = profile_ids.iter().find(|(k, _)| k == other) {
-                    let _ = ipc::send_request(&ipc::IpcRequest::ApplyProfile {
-                        name: name.clone(),
-                    });
+                    let _ =
+                        ipc::send_request(&ipc::IpcRequest::ApplyProfile { name: name.clone() });
                 }
             }
         }

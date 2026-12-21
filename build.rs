@@ -44,7 +44,10 @@ fn main() {
             .set("ProductName", "NetShift")
             .set("CompanyName", "NetForgeDev")
             .set("LegalCopyright", "Copyright (c) 2026 NetForgeDev (GPL-3.0)")
-            .set("FileDescription", "NetShift Network Profile & Encrypted DNS Manager")
+            .set(
+                "FileDescription",
+                "NetShift Network Profile & Encrypted DNS Manager",
+            )
             .set_manifest(&manifest);
         res.compile().expect("failed to compile Windows resources");
     }

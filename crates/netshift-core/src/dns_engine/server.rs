@@ -6,13 +6,8 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
-use crate::domain::hosts::{
-    CompactBlocklist, GroupAction, HostAction, HostRule, RouteOverride, TerminalDecision,
-    find_matching_rule, resolve_domain_policy,
-};
-use crate::domain::profile::{DnsEndpoint, DnsEndpointKind, IpPriority, UpstreamStrategy};
 use super::cache::{CacheLookup, DnsCache, FlightAcquire, Singleflight};
 use super::codec::{
     DnsQuestion, build_block_response, build_query, build_servfail, build_static_response,
@@ -26,6 +21,11 @@ use super::upstream::{
     forward_doh_async, forward_doh_with_bootstrap_async, forward_doq_async, forward_dot_async,
     forward_udp_async, resolve_socket_addr_async,
 };
+use crate::domain::hosts::{
+    CompactBlocklist, GroupAction, HostAction, HostRule, RouteOverride, TerminalDecision,
+    find_matching_rule, resolve_domain_policy,
+};
+use crate::domain::profile::{DnsEndpoint, DnsEndpointKind, IpPriority, UpstreamStrategy};
 
 pub trait ProxyPidGuard: Send + Sync {
     fn is_proxy_sender(&self, peer: SocketAddr, is_tcp: bool, endpoints: &[DnsEndpoint]) -> bool;
@@ -74,6 +74,109 @@ type HealthMap = Mutex<HashMap<String, (u8, Option<Instant>)>>;
 type LatencyMap = Mutex<HashMap<String, f32>>;
 type FastestIpCache = Mutex<HashMap<(String, u16), (IpAddr, Instant)>>;
 
+const IPV6_PROBE_TARGETS: [Ipv6Addr; 2] = [
+    Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
+    Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888),
+];
+const IPV6_PROBE_HEALTHY_INTERVAL: Duration = Duration::from_secs(90);
+const IPV6_PROBE_RETRY_INTERVAL: Duration = Duration::from_secs(20);
+const IPV6_PROBE_TIMEOUT: Duration = Duration::from_millis(750);
+
+fn collect_ipv6_probe_targets(cfg: &EngineConfig) -> Vec<(IpAddr, u16, bool)> {
+    // Prefer profile/ISP IPv6 DNS targets first so intranet & domestic IPv6 work accurately
+    let mut out = Vec::with_capacity(4);
+    let mut push = |ip: Ipv6Addr, port: u16, is_udp: bool| {
+        if !ip.is_loopback() && !ip.is_unspecified() && out.len() < 4 {
+            let entry = (IpAddr::V6(ip), port, is_udp);
+            if !out.contains(&entry) {
+                out.push(entry);
+            }
+        }
+    };
+    for ep in cfg.endpoints.iter().filter(|e| e.enabled) {
+        match ep.kind {
+            DnsEndpointKind::Plain => {
+                for raw in [ep.target.trim(), ep.secondary.trim()] {
+                    if let Ok(v6) = raw.parse::<Ipv6Addr>() {
+                        push(v6, 53, true);
+                    }
+                }
+            }
+            DnsEndpointKind::DoH => {
+                if let Ok(v6) = ep.secondary.trim().parse::<Ipv6Addr>() {
+                    push(v6, 443, false);
+                }
+            }
+            DnsEndpointKind::DoT | DnsEndpointKind::DoQ => {
+                if let Ok(v6) = ep.secondary.trim().parse::<Ipv6Addr>() {
+                    push(v6, 853, false);
+                }
+            }
+            DnsEndpointKind::Proxy => {}
+        }
+    }
+    if let Some(IpAddr::V6(fb)) = cfg.fallback_dns {
+        push(fb, 53, true);
+    }
+    for ip in IPV6_PROBE_TARGETS {
+        push(ip, 443, false);
+    }
+    out
+}
+
+async fn probe_single_v6(ip: IpAddr, port: u16, is_udp: bool) -> bool {
+    let addr = SocketAddr::new(ip, port);
+    if is_udp {
+        let q = build_query(".", 2, 0x4E57);
+        forward_udp_async(addr, &q, 750).await.is_ok()
+    } else {
+        tokio::time::timeout(IPV6_PROBE_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .is_ok_and(|r| r.is_ok())
+    }
+}
+
+async fn probe_ipv6_reachable(targets: Vec<(IpAddr, u16, bool)>) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel(targets.len());
+    for (ip, port, is_udp) in targets {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            if probe_single_v6(ip, port, is_udp).await {
+                let _ = tx.send(()).await;
+            }
+        });
+    }
+    drop(tx);
+    if rx.recv().await.is_some() {
+        return true;
+    }
+    // Intranet / international blackout guard: if global IPv4 is ALSO unreachable,
+    // keep trusting OS IPv6 route state instead of falsely disabling IPv6.
+    let v4_global = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443);
+    let v4_ok = tokio::time::timeout(IPV6_PROBE_TIMEOUT, TcpStream::connect(v4_global))
+        .await
+        .is_ok_and(|r| r.is_ok());
+    !v4_ok
+}
+
+const fn companion_qtype(
+    pref: IpPriority,
+    qtype: u16,
+    has_v6: bool,
+) -> Option<(u16, &'static str)> {
+    if !has_v6 {
+        return None;
+    }
+    match (pref, qtype) {
+        (IpPriority::PreferV4, 28) => Some((1, "PREF-V4")),
+        (IpPriority::PreferV6, 1) => Some((28, "PREF-V6")),
+        _ => None,
+    }
+}
+
 struct SharedEngine {
     cfg: RwLock<Arc<EngineConfig>>,
     cache: DnsCache,
@@ -86,9 +189,17 @@ struct SharedEngine {
     ring_log: RingLog,
     file_logger: Option<ServiceFileLogger>,
     stats: EngineStats,
+    ipv6_reachable: AtomicBool,
+    ipv6_notify: Arc<Notify>,
     stop: AtomicBool,
     sem: Arc<Semaphore>,
     started_at: Instant,
+}
+
+impl SharedEngine {
+    fn effective_has_ipv6(&self, cfg: &EngineConfig) -> bool {
+        cfg.has_ipv6 && self.ipv6_reachable.load(Ordering::Relaxed)
+    }
 }
 
 pub struct LocalDnsServer {
@@ -158,16 +269,20 @@ fn url_host(raw: &str) -> Option<String> {
 
 fn is_transport_host(cfg: &EngineConfig, qname: &str) -> bool {
     let q = qname.to_ascii_lowercase();
-    cfg.endpoints.iter().filter(|e| e.enabled).any(|ep| match ep.kind {
-        DnsEndpointKind::Plain => false,
-        DnsEndpointKind::DoH => url_host(&ep.target).is_some_and(|h| h == q),
-        DnsEndpointKind::DoT | DnsEndpointKind::DoQ => parse_host_port(&ep.target, 853)
-            .is_ok_and(|(h, _)| h.eq_ignore_ascii_case(&q)),
-        DnsEndpointKind::Proxy => [url_host(&ep.target), url_host(&ep.secondary)]
-            .into_iter()
-            .flatten()
-            .any(|h| h == q),
-    })
+    cfg.endpoints
+        .iter()
+        .filter(|e| e.enabled)
+        .any(|ep| match ep.kind {
+            DnsEndpointKind::Plain => false,
+            DnsEndpointKind::DoH => url_host(&ep.target).is_some_and(|h| h == q),
+            DnsEndpointKind::DoT | DnsEndpointKind::DoQ => {
+                parse_host_port(&ep.target, 853).is_ok_and(|(h, _)| h.eq_ignore_ascii_case(&q))
+            }
+            DnsEndpointKind::Proxy => [url_host(&ep.target), url_host(&ep.secondary)]
+                .into_iter()
+                .flatten()
+                .any(|h| h == q),
+        })
 }
 
 fn ep_key(ep: &DnsEndpoint) -> String {
@@ -239,9 +354,12 @@ async fn resolve_direct_bypass_async(cfg: &EngineConfig, query: &[u8]) -> Result
             }
         }
     }
-    for ip in [cfg.fallback_dns, Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)))]
-        .into_iter()
-        .flatten()
+    for ip in [
+        cfg.fallback_dns,
+        Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))),
+    ]
+    .into_iter()
+    .flatten()
     {
         if !ip.is_loopback() && !cands.contains(&ip) {
             cands.push(ip);
@@ -300,7 +418,7 @@ async fn resolve_alias_targets_async(
     if q.qtype != 1 && q.qtype != 28 {
         return Ok(build_static_response(orig_query, q, &[], &[]));
     }
-    if q.qtype == 28 && !cfg.has_ipv6 {
+    if q.qtype == 28 && !shared.effective_has_ipv6(cfg) {
         return Ok(build_static_response(orig_query, q, &[], &[]));
     }
 
@@ -388,6 +506,40 @@ fn composed_route_tag(has_alias: bool, route: Option<&RouteOverride<'_>>) -> &'s
     }
 }
 
+async fn check_companion_family_async(
+    shared: &Arc<SharedEngine>,
+    cfg: &EngineConfig,
+    q: &DnsQuestion,
+    alt_qt: u16,
+    alias_targets: Option<&[String]>,
+    route: Option<&RouteOverride<'_>>,
+    skip_proxy: bool,
+) -> Option<String> {
+    let check_q = build_query(&q.qname, alt_qt, q.tx_id);
+    let res = if let Some(targets) = alias_targets {
+        let cq = DnsQuestion {
+            tx_id: q.tx_id,
+            qname: q.qname.clone(),
+            qtype: alt_qt,
+            qclass: q.qclass,
+            end_offset: check_q.len(),
+        };
+        resolve_alias_targets_async(
+            shared, cfg, targets, route, &check_q, &cq, skip_proxy,
+        )
+        .await
+    } else {
+        let mut ecs_buf = Vec::new();
+        let up_check = prepare_upstream_query(cfg, &check_q, &mut ecs_buf);
+        resolve_with_route_override(shared, cfg, route, up_check, skip_proxy).await
+    };
+    let resp = res.ok()?;
+    let has_family = extract_answer_ips(&resp)
+        .iter()
+        .any(|ip| (alt_qt == 1 && ip.is_ipv4()) || (alt_qt == 28 && ip.is_ipv6()));
+    has_family.then(|| format_answer_summary(&resp))
+}
+
 pub async fn query_endpoint_async(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<u8>, String> {
     let boot = ep.secondary.trim().parse::<IpAddr>().ok();
     match ep.kind {
@@ -420,7 +572,12 @@ pub async fn query_endpoint_async(ep: &DnsEndpoint, query: &[u8]) -> Result<Vec<
     }
 }
 
-fn cached_fastest_ip(shared: &SharedEngine, qname: &str, qtype: u16, ips: &[IpAddr]) -> Option<IpAddr> {
+fn cached_fastest_ip(
+    shared: &SharedEngine,
+    qname: &str,
+    qtype: u16,
+    ips: &[IpAddr],
+) -> Option<IpAddr> {
     let g = shared.fastest_cache.lock().ok()?;
     let (ip, ts) = g.get(&(qname.to_string(), qtype))?;
     (ts.elapsed() < Duration::from_secs(300) && ips.contains(ip)).then_some(*ip)
@@ -535,7 +692,8 @@ async fn domain_preferred_ip_summary(
         .cloned()
         .collect();
     let mut outcome = query_candidates_async(shared, cfg, candidates, up_q).await;
-    if outcome.is_err() && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled))
+    if outcome.is_err()
+        && (skip_proxy || cfg.endpoints.iter().all(|e| !e.enabled))
         && let Ok(r) = resolve_direct_bypass_async(cfg, &sub_q).await
     {
         outcome = Ok(("BYPASS", r));
@@ -700,9 +858,10 @@ async fn refresh_cache_background(
         .map(|g| g.clone())
         .unwrap_or_else(|e| e.into_inner().clone());
     let skip_proxy = skip_proxy_flag || compute_skip_proxy(&shared, &cfg, None, false, &q.qname);
-    let FlightAcquire::Leader(leader) = shared
-        .flight
-        .acquire((q.qname.clone(), q.qtype, skip_proxy))
+    let FlightAcquire::Leader(leader) =
+        shared
+            .flight
+            .acquire((q.qname.clone(), q.qtype, skip_proxy))
     else {
         return;
     };
@@ -758,6 +917,7 @@ async fn resolve_query_core(
 
     // 1. Composable Split-DNS Policy Pipeline (Terminal vs Alias + Route + IP Priority)
     let policy = resolve_domain_policy(&cfg.host_rules, &q.qname, cfg.ip_priority);
+    let has_v6 = shared.effective_has_ipv6(&cfg);
     let effective_ip_pref = policy.ip_priority;
     let skip_proxy_req = compute_skip_proxy(&shared, &cfg, peer, is_tcp, &q.qname);
 
@@ -791,35 +951,24 @@ async fn resolve_query_core(
 
     if policy.alias_targets.is_some() || policy.route.is_some() {
         shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
-        // Apply composed IP Priority on companion family before executing Alias/Route
-        if effective_ip_pref == IpPriority::PreferV4 && q.qtype == 28 && cfg.has_ipv6 {
-            let check_q = build_query(&q.qname, 1, q.tx_id);
-            let cq = DnsQuestion { tx_id: q.tx_id, qname: q.qname.clone(), qtype: 1, qclass: q.qclass, end_offset: check_q.len() };
-            let v4_res = if let Some(targets) = policy.alias_targets {
-                resolve_alias_targets_async(&shared, &cfg, targets, policy.route.as_ref(), &check_q, &cq, skip_proxy_req).await
-            } else {
-                resolve_with_route_override(&shared, &cfg, policy.route.as_ref(), &check_q, skip_proxy_req).await
-            };
-            if let Ok(r) = v4_res && extract_answer_ips(&r).iter().any(IpAddr::is_ipv4) {
-                let pkt = build_static_response(query, &q, &[], &[]);
-                let elapsed = ms();
-                shared.ring_log.push(q.qname, q.qtype, "PREF-V4", "OK", elapsed, format_answer_summary(&r));
-                return (pkt, "PREF-V4", "OK", elapsed);
-            }
-        } else if effective_ip_pref == IpPriority::PreferV6 && q.qtype == 1 && cfg.has_ipv6 {
-            let check_q = build_query(&q.qname, 28, q.tx_id);
-            let cq = DnsQuestion { tx_id: q.tx_id, qname: q.qname.clone(), qtype: 28, qclass: q.qclass, end_offset: check_q.len() };
-            let v6_res = if let Some(targets) = policy.alias_targets {
-                resolve_alias_targets_async(&shared, &cfg, targets, policy.route.as_ref(), &check_q, &cq, skip_proxy_req).await
-            } else {
-                resolve_with_route_override(&shared, &cfg, policy.route.as_ref(), &check_q, skip_proxy_req).await
-            };
-            if let Ok(r) = v6_res && extract_answer_ips(&r).iter().any(IpAddr::is_ipv6) {
-                let pkt = build_static_response(query, &q, &[], &[]);
-                let elapsed = ms();
-                shared.ring_log.push(q.qname, q.qtype, "PREF-V6", "OK", elapsed, format_answer_summary(&r));
-                return (pkt, "PREF-V6", "OK", elapsed);
-            }
+        if let Some((alt_qt, pref_tag)) = companion_qtype(effective_ip_pref, q.qtype, has_v6)
+            && let Some(ip_summary) = check_companion_family_async(
+                &shared,
+                &cfg,
+                &q,
+                alt_qt,
+                policy.alias_targets,
+                policy.route.as_ref(),
+                skip_proxy_req,
+            )
+            .await
+        {
+            let pkt = build_static_response(query, &q, &[], &[]);
+            let elapsed = ms();
+            shared
+                .ring_log
+                .push(q.qname, q.qtype, pref_tag, "OK", elapsed, ip_summary);
+            return (pkt, pref_tag, "OK", elapsed);
         }
 
         let route_tag = composed_route_tag(policy.alias_targets.is_some(), policy.route.as_ref());
@@ -889,6 +1038,42 @@ async fn resolve_query_core(
         .find(|(_, list)| list.contains_domain(&q.qname))
     {
         shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
+        let grp_route = match action {
+            GroupAction::Bypass => Some(RouteOverride::Bypass),
+            GroupAction::ForwardDns { server } => Some(RouteOverride::ForwardDns(server.as_str())),
+            GroupAction::ForwardProxy {
+                proxy_url,
+                upstream,
+            } => Some(RouteOverride::ForwardProxy {
+                proxy_url: proxy_url.as_str(),
+                upstream: upstream.as_str(),
+            }),
+            GroupAction::ResolveAlias { .. } | GroupAction::Block => None,
+        };
+        let grp_alias = match action {
+            GroupAction::ResolveAlias { targets } => Some(targets.as_slice()),
+            _ => None,
+        };
+        if !matches!(action, GroupAction::Block)
+            && let Some((alt_qt, pref_tag)) = companion_qtype(effective_ip_pref, q.qtype, has_v6)
+            && let Some(ip_summary) = check_companion_family_async(
+                &shared,
+                &cfg,
+                &q,
+                alt_qt,
+                grp_alias,
+                grp_route.as_ref(),
+                skip_proxy_req,
+            )
+            .await
+        {
+            let pkt = build_static_response(query, &q, &[], &[]);
+            let elapsed = ms();
+            shared
+                .ring_log
+                .push(q.qname, q.qtype, pref_tag, "OK", elapsed, ip_summary);
+            return (pkt, pref_tag, "OK", elapsed);
+        }
         let (route, res) = match action {
             GroupAction::Bypass => ("LIST-BYP", resolve_direct_bypass_async(&cfg, query).await),
             GroupAction::ForwardDns { server } => {
@@ -903,8 +1088,16 @@ async fn resolve_query_core(
             ),
             GroupAction::ResolveAlias { targets } => (
                 "LIST-ALIAS",
-                resolve_alias_targets_async(&shared, &cfg, targets, None, query, &q, skip_proxy_req)
-                    .await,
+                resolve_alias_targets_async(
+                    &shared,
+                    &cfg,
+                    targets,
+                    None,
+                    query,
+                    &q,
+                    skip_proxy_req,
+                )
+                .await,
             ),
             GroupAction::Block => ("ADBLOCK", Ok(build_block_response(query, &q))),
         };
@@ -946,49 +1139,42 @@ async fn resolve_query_core(
         return (pkt, "NO-HTTPS", "OK", elapsed);
     }
 
-    // 2b. IPv6 Auto-Guard when no IPv6 route exists
-    if q.qtype == 28 && !cfg.has_ipv6 {
+    // 2b. IPv6 Auto-Guard when OS lacks IPv6 or modem WAN IPv6 is unreachable
+    if q.qtype == 28 && !has_v6 {
         let pkt = build_static_response(query, &q, &[], &[]);
         let elapsed = ms();
-        shared
-            .ring_log
-            .push(q.qname, q.qtype, "NO-V6", "OK", elapsed, "IPv6 skipped".into());
+        shared.ring_log.push(
+            q.qname,
+            q.qtype,
+            "NO-V6",
+            "OK",
+            elapsed,
+            "IPv6 skipped".into(),
+        );
         return (pkt, "NO-V6", "OK", elapsed);
     }
 
-    // 2c. Smart IPv4/IPv6 Priority (logs the actual preferred IP, never hides the only available family!)
-    let skip_proxy_pref = compute_skip_proxy(&shared, &cfg, peer, is_tcp, &q.qname);
-    if effective_ip_pref == IpPriority::PreferV4
-        && q.qtype == 28
-        && cfg.has_ipv6
+    // 2c. Smart IPv4/IPv6 Priority (logs actual preferred IP; falls back cleanly if WAN v6 drops)
+    if let Some((alt_qt, pref_tag)) = companion_qtype(effective_ip_pref, q.qtype, has_v6)
         && let Some(ip_summary) =
-            domain_preferred_ip_summary(&shared, &cfg, &q.qname, 1, q.qclass, skip_proxy_pref).await
+            domain_preferred_ip_summary(&shared, &cfg, &q.qname, alt_qt, q.qclass, skip_proxy_req)
+                .await
     {
         let pkt = build_static_response(query, &q, &[], &[]);
         let elapsed = ms();
         shared
             .ring_log
-            .push(q.qname, q.qtype, "PREF-V4", "OK", elapsed, ip_summary);
-        return (pkt, "PREF-V4", "OK", elapsed);
-    }
-    if effective_ip_pref == IpPriority::PreferV6
-        && q.qtype == 1
-        && cfg.has_ipv6
-        && let Some(ip_summary) =
-            domain_preferred_ip_summary(&shared, &cfg, &q.qname, 28, q.qclass, skip_proxy_pref).await
-    {
-        let pkt = build_static_response(query, &q, &[], &[]);
-        let elapsed = ms();
-        shared
-            .ring_log
-            .push(q.qname, q.qtype, "PREF-V6", "OK", elapsed, ip_summary);
-        return (pkt, "PREF-V6", "OK", elapsed);
+            .push(q.qname, q.qtype, pref_tag, "OK", elapsed, ip_summary);
+        return (pkt, pref_tag, "OK", elapsed);
     }
 
     // 3. TTL Cache Lookup with Serve-Stale + Background Prefetch (RFC 8767)
     let cache_key = (q.qname.clone(), q.qtype, q.qclass);
     if !bypass_cache {
-        match shared.cache.get_with_stale(&cache_key, cfg.serve_stale_cache) {
+        match shared
+            .cache
+            .get_with_stale(&cache_key, cfg.serve_stale_cache)
+        {
             CacheLookup::Fresh(mut cached) => {
                 shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
                 rewrite_tx_id(&mut cached, q.tx_id);
@@ -1288,6 +1474,7 @@ impl LocalDnsServer {
         let (init_q, init_h, init_c, init_b) = cfg.initial_stats;
         let lan_targets = cfg.lan_bind_ips.clone();
         let max_logs = cfg.max_log_entries;
+        let init_v6 = cfg.has_ipv6;
         let ring_log = RingLog::default();
         ring_log.set_max_entries(max_logs);
         let shared = Arc::new(SharedEngine {
@@ -1307,9 +1494,37 @@ impl LocalDnsServer {
                 cache_hits: AtomicU64::new(init_c),
                 blocked_hits: AtomicU64::new(init_b),
             },
+            ipv6_reachable: AtomicBool::new(init_v6),
+            ipv6_notify: Arc::new(Notify::new()),
             stop: AtomicBool::new(false),
             sem: Arc::new(Semaphore::new(128)),
             started_at: Instant::now(),
+        });
+        // Adaptive WAN IPv6 reachability watcher (intranet & blackout safe)
+        let v6_sh = shared.clone();
+        rt.spawn(async move {
+            while !v6_sh.stop.load(Ordering::Relaxed) {
+                let (os_v6, targets) = v6_sh
+                    .cfg
+                    .read()
+                    .map(|g| (g.has_ipv6, collect_ipv6_probe_targets(&g)))
+                    .unwrap_or((false, Vec::new()));
+                let live_v6 = if os_v6 {
+                    probe_ipv6_reachable(targets).await
+                } else {
+                    false
+                };
+                v6_sh.ipv6_reachable.store(live_v6, Ordering::Relaxed);
+                let interval = if live_v6 {
+                    IPV6_PROBE_HEALTHY_INTERVAL
+                } else {
+                    IPV6_PROBE_RETRY_INTERVAL
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(interval) => {}
+                    _ = v6_sh.ipv6_notify.notified() => {}
+                }
+            }
         });
         spawn_async_udp(&rt, udp, shared.clone())?;
         spawn_async_tcp(&rt, tcp, shared.clone())?;
@@ -1358,9 +1573,13 @@ impl LocalDnsServer {
 
     pub fn update_config(&self, cfg: EngineConfig) {
         self.shared.ring_log.set_max_entries(cfg.max_log_entries);
+        if !cfg.has_ipv6 {
+            self.shared.ipv6_reachable.store(false, Ordering::Relaxed);
+        }
         if let Ok(mut w) = self.shared.cfg.write() {
             *w = Arc::new(cfg);
         }
+        self.shared.ipv6_notify.notify_one();
         self.shared.cache.clear();
         self.shared.flight.clear();
         if let Ok(mut f) = self.shared.fastest_cache.lock() {
@@ -1433,6 +1652,11 @@ impl LocalDnsServer {
         self.shared.ring_log.is_enabled()
     }
 
+    pub fn ipv6_reachable(&self) -> bool {
+        self.shared.cfg.read().is_ok_and(|g| g.has_ipv6)
+            && self.shared.ipv6_reachable.load(Ordering::Relaxed)
+    }
+
     /// Resolves a raw DNS packet directly in-process (used by Android VpnService TUN packet loop).
     pub async fn resolve_packet_async(&self, query: Vec<u8>) -> Vec<u8> {
         resolve_with_limit(self.shared.clone(), query, None, false).await
@@ -1479,6 +1703,7 @@ impl LocalDnsServer {
 impl Drop for LocalDnsServer {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.ipv6_notify.notify_waiters();
         if let Some(rt) = self.rt.take() {
             if tokio::runtime::Handle::try_current().is_ok() {
                 std::thread::spawn(move || {

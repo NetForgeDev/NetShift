@@ -90,7 +90,12 @@ fun HomeScreen(
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = when {
-                                    status.running -> "${status.activeProfile ?: "Hosts Only"} · ${status.boundAddr}"
+                                    status.running -> {
+                                        val v6Note = if (!status.ipv6Reachable && vm.settings.ipPriority == "prefer_v6") {
+                                            " · No WAN v6 (v4 fallback)"
+                                        } else ""
+                                        "${status.activeProfile ?: "Hosts Only"} · ${status.boundAddr}$v6Note"
+                                    }
                                     vm.useVpnService -> "Ready · Mode: VPN Intercept (${vm.selectedProfile.ifBlank { "Default" }})"
                                     else -> "Ready · Mode: Local Listener 127.0.0.1:${vm.localPort}"
                                 },

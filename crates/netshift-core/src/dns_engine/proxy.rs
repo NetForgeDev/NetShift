@@ -199,13 +199,16 @@ async fn connect_http_async(
         .map_err(|e| e.to_string())?;
     let _ = s.set_nodelay(true);
 
-    let mut req = format!("CONNECT {dst_host}:{dst_port} HTTP/1.1\r\nHost: {dst_host}:{dst_port}\r\n");
+    let mut req =
+        format!("CONNECT {dst_host}:{dst_port} HTTP/1.1\r\nHost: {dst_host}:{dst_port}\r\n");
     if let (Some(u), Some(p)) = (ep.user, ep.pass) {
         let tok = b64_encode(format!("{u}:{p}").as_bytes());
         req.push_str(&format!("Proxy-Authorization: Basic {tok}\r\n"));
     }
     req.push_str("\r\n");
-    s.write_all(req.as_bytes()).await.map_err(|e| e.to_string())?;
+    s.write_all(req.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
 
     let mut buf = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
@@ -219,7 +222,10 @@ async fn connect_http_async(
     let header = String::from_utf8_lossy(&buf);
     let first_line = header.lines().next().unwrap_or("");
     if !first_line.contains(" 200") {
-        return Err(format!("HTTP proxy rejected CONNECT: {}", first_line.trim()));
+        return Err(format!(
+            "HTTP proxy rejected CONNECT: {}",
+            first_line.trim()
+        ));
     }
     Ok(s)
 }
@@ -282,7 +288,10 @@ pub async fn forward_via_proxy_async(
         return forward_doh_async(up, query, Some(proxy_url)).await;
     }
     let (dst_host, dst_port) = parse_host_port(up, 53)?;
-    let key = (proxy_url.trim().to_string(), format!("{dst_host}:{dst_port}"));
+    let key = (
+        proxy_url.trim().to_string(),
+        format!("{dst_host}:{dst_port}"),
+    );
 
     if let Some(mut pooled) = take_pooled_tcp(&key)
         && let Ok(Ok(resp)) = tokio::time::timeout(Duration::from_millis(2500), async {

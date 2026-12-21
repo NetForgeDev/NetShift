@@ -1,11 +1,13 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 use crate::dns_engine::log::local_hm;
 use crate::domain::hosts::{
-    CompactBlocklist, GroupAction, domain_hash128, normalize_blocklist_url,
-    parse_blocklist_domains,
+    CompactBlocklist, GroupAction, domain_hash128, normalize_blocklist_url, parse_blocklist_domains,
 };
 
 use serde::{Deserialize, Serialize};
@@ -155,9 +157,10 @@ impl LearnedHistory {
                         "1.1.1.1",
                     ],
                 ),
-                DnsEndpointKind::DoH | DnsEndpointKind::DoT | DnsEndpointKind::DoQ => {
-                    (&self.dns4, &["1.1.1.1", "8.8.8.8", "9.9.9.9", "94.140.14.14"])
-                }
+                DnsEndpointKind::DoH | DnsEndpointKind::DoT | DnsEndpointKind::DoQ => (
+                    &self.dns4,
+                    &["1.1.1.1", "8.8.8.8", "9.9.9.9", "94.140.14.14"],
+                ),
                 DnsEndpointKind::Plain => (
                     &self.dns6,
                     &[
@@ -363,21 +366,26 @@ pub fn load_stats(config_path: &Path) -> PersistedStats {
         .unwrap_or_default()
 }
 
-pub fn save_stats(config_path: &Path, stats: &PersistedStats) -> Result<(), StorageError> {
-    let p = stats_path(config_path);
-    if let Some(parent) = p.parent()
+fn atomic_write_bytes(path: &Path, ext: &str, bytes: &[u8]) -> Result<(), StorageError> {
+    if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(stats)?;
-    let tmp = p.with_extension(format!("json.tmp.{}", std::process::id()));
-    fs::write(&tmp, json)?;
-    if let Err(err) = atomic_replace(&tmp, &p) {
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{ext}.tmp.{}.{seq}", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    if let Err(err) = atomic_replace(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(StorageError::Io(err));
     }
     Ok(())
+}
+
+pub fn save_stats(config_path: &Path, stats: &PersistedStats) -> Result<(), StorageError> {
+    let p = stats_path(config_path);
+    let json = serde_json::to_string_pretty(stats)?;
+    atomic_write_bytes(&p, "json", json.as_bytes())
 }
 
 pub fn record_profile_usage(config_path: &Path, profile_name: &str) {
@@ -583,16 +591,8 @@ fn atomic_replace(tmp_path: &Path, dst_path: &Path) -> Result<(), std::io::Error
         };
         use windows::core::PCWSTR;
 
-        let src: Vec<u16> = tmp_path
-            .as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-        let dst: Vec<u16> = dst_path
-            .as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
+        let src: Vec<u16> = tmp_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dst: Vec<u16> = dst_path.as_os_str().encode_wide().chain(Some(0)).collect();
         for attempt in 0..3 {
             let res = unsafe {
                 MoveFileExW(
@@ -619,19 +619,8 @@ fn atomic_replace(tmp_path: &Path, dst_path: &Path) -> Result<(), std::io::Error
 }
 
 pub fn save_store(path: &Path, store: &ProfileStore) -> Result<(), StorageError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
     let json = serde_json::to_string_pretty(store)?;
-    let tmp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    fs::write(&tmp_path, json)?;
-    if let Err(err) = atomic_replace(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(StorageError::Io(err));
-    }
-    Ok(())
+    atomic_write_bytes(path, "json", json.as_bytes())
 }
 
 pub fn save_emergency_snapshot(
@@ -642,16 +631,8 @@ pub fn save_emergency_snapshot(
     if p.exists() {
         return Ok(());
     }
-    if let Some(parent) = p.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
     let json = serde_json::to_string_pretty(snap)?;
-    let tmp = p.with_extension("json.tmp");
-    fs::write(&tmp, json)?;
-    atomic_replace(&tmp, &p)?;
-    Ok(())
+    atomic_write_bytes(&p, "json", json.as_bytes())
 }
 
 pub fn load_emergency_snapshot(config_path: &Path) -> Option<EmergencySnapshot> {
@@ -700,7 +681,8 @@ pub fn export_profile_json(profile: &NetworkProfile) -> Result<String, StorageEr
 }
 
 pub fn import_profile_json(raw: &str) -> Result<NetworkProfile, String> {
-    let parsed: NetworkProfile = serde_json::from_str(raw).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let parsed: NetworkProfile =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid JSON: {e}"))?;
     let normalized = parsed.normalized();
     normalized.validate().map_err(|e| e.to_string())?;
     Ok(normalized)
@@ -747,8 +729,8 @@ pub fn parse_portable_backup(
         .and_then(|v| v.as_str())
         .map(str::to_string);
     migrate_legacy_json(&mut val);
-    let mut store: ProfileStore = serde_json::from_value(val)
-        .map_err(|e| format!("Invalid NetShift backup format: {e}"))?;
+    let mut store: ProfileStore =
+        serde_json::from_value(val).map_err(|e| format!("Invalid NetShift backup format: {e}"))?;
 
     store.active_local_profile = None;
     store.active_local_adapter = None;
@@ -816,13 +798,13 @@ pub fn update_all_blocklists(
     config_path: &Path,
     enabled_only: bool,
 ) -> Result<(usize, usize), String> {
-    let mut store = load_store(config_path).map_err(|e| e.to_string())?;
-    let proxy = (!store.settings.app_proxy.trim().is_empty())
-        .then(|| store.settings.app_proxy.clone());
-    let mut updated = 0usize;
+    let snapshot = load_store(config_path).map_err(|e| e.to_string())?;
+    let proxy = (!snapshot.settings.app_proxy.trim().is_empty())
+        .then(|| snapshot.settings.app_proxy.clone());
+    let mut results = Vec::new();
     let mut attempted = 0usize;
 
-    for g in &mut store.rule_groups {
+    for g in &snapshot.rule_groups {
         if enabled_only && !g.enabled {
             continue;
         }
@@ -838,17 +820,30 @@ pub fn update_all_blocklists(
         if let Ok((url, count, stamp)) =
             fetch_and_store_blocklist(config_path, &gid, &g.source_url, proxy.as_deref())
         {
-            g.id = gid;
-            g.source_url = url;
-            g.rule_count = count;
-            g.last_updated = stamp;
-            g.rules.clear();
-            updated += 1;
+            results.push((gid, g.name.clone(), url, count, stamp));
         }
     }
 
-    store.settings.last_blocklist_auto_update_epoch = now_epoch_secs();
-    let _ = save_store(config_path, &store);
+    let updated = results.len();
+    // Re-read fresh config so edits made during downloads are preserved; only bump epoch on success
+    if attempted == 0 || updated > 0 {
+        let mut latest = load_store(config_path).unwrap_or(snapshot);
+        for (gid, gname, url, count, stamp) in results {
+            if let Some(g) = latest
+                .rule_groups
+                .iter_mut()
+                .find(|x| x.id == gid || (x.id.is_empty() && x.name == gname))
+            {
+                g.id = gid;
+                g.source_url = url;
+                g.rule_count = count;
+                g.last_updated = stamp;
+                g.rules.clear();
+            }
+        }
+        latest.settings.last_blocklist_auto_update_epoch = now_epoch_secs();
+        let _ = save_store(config_path, &latest);
+    }
     Ok((updated, attempted))
 }
 
@@ -924,18 +919,7 @@ pub fn save_blocklist_domains(
     domains: &[String],
 ) -> Result<(), StorageError> {
     let path = blocklist_file_path(config_path, id);
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("txt.tmp.{}", std::process::id()));
-    fs::write(&tmp, domains.join("\n"))?;
-    if let Err(err) = atomic_replace(&tmp, &path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(StorageError::Io(err));
-    }
-    Ok(())
+    atomic_write_bytes(&path, "txt", domains.join("\n").as_bytes())
 }
 
 pub fn delete_blocklist_file(config_path: &Path, id: &str) {

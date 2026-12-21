@@ -288,7 +288,8 @@ data class EngineStatusDto(
     val hostsHits: Long = 0,
     val cacheHits: Long = 0,
     val blockedHits: Long = 0,
-    val logEnabled: Boolean = false
+    val logEnabled: Boolean = false,
+    val ipv6Reachable: Boolean = false
 )
 
 data class LogEntryDto(

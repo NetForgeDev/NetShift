@@ -3,9 +3,9 @@ use std::io::Read;
 use std::process::Command;
 use std::time::Duration;
 
+use netshift_core::ureq;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use netshift_core::ureq;
 
 pub use crate::storage::build_http_agent;
 
@@ -68,7 +68,6 @@ fn find_expected_sha256(sums_text: &str, asset_name: &str) -> Option<String> {
     }
     None
 }
-
 
 pub fn check_latest_release(proxy_url: Option<&str>) -> Result<Option<ReleaseInfo>, String> {
     let agent = build_http_agent(proxy_url, 15)?;
@@ -139,7 +138,9 @@ pub fn check_latest_release(proxy_url: Option<&str>) -> Result<Option<ReleaseInf
         };
         gh.assets.iter().find(|a| {
             let n = a.name.to_ascii_lowercase();
-            n.contains("macos") && (n.contains(arch) || n.contains("universal")) && n.ends_with(".tar.gz")
+            n.contains("macos")
+                && (n.contains(arch) || n.contains("universal"))
+                && n.ends_with(".tar.gz")
         })
     } else {
         None
@@ -155,11 +156,14 @@ pub fn check_latest_release(proxy_url: Option<&str>) -> Result<Option<ReleaseInf
     }))
 }
 
-pub fn download_and_apply_update(info: &ReleaseInfo, proxy_url: Option<&str>) -> Result<(), String> {
+pub fn download_and_apply_update(
+    info: &ReleaseInfo,
+    proxy_url: Option<&str>,
+) -> Result<(), String> {
     let download_url = info
         .download_url
         .as_deref()
-        .ok_or("No downloadable Windows binary found for this release.")?;
+        .ok_or("No downloadable release package found for this platform.")?;
 
     let agent = build_http_agent(proxy_url, 120)?;
     let mut res = agent
@@ -175,27 +179,34 @@ pub fn download_and_apply_update(info: &ReleaseInfo, proxy_url: Option<&str>) ->
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
 
-    // Verify SHA-256 integrity BEFORE touching or executing anything
-    if let Some(sums_url) = &info.checksums_url
-        && !info.asset_name.is_empty()
-    {
-        let mut sres = agent
-            .get(sums_url)
-            .header("User-Agent", "NetShift-Updater")
-            .call()
-            .map_err(|e| format!("Failed to fetch SHA256SUMS.txt: {e}"))?;
-        let sums_text = sres
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("Invalid SHA256SUMS.txt: {e}"))?;
-        if let Some(expected) = find_expected_sha256(&sums_text, &info.asset_name) {
-            let actual = sha256_hex(&bytes);
-            if actual != expected {
-                return Err(format!(
-                    "SHA-256 verification failed! Expected {expected}, got {actual}"
-                ));
-            }
-        }
+    // Fail-closed SHA-256 verification BEFORE touching or executing anything
+    let sums_url = info
+        .checksums_url
+        .as_deref()
+        .ok_or("Release is missing SHA256SUMS.txt — update aborted for safety.")?;
+    if info.asset_name.is_empty() {
+        return Err("Missing release asset name — cannot verify SHA-256 checksum.".into());
+    }
+    let mut sres = agent
+        .get(sums_url)
+        .header("User-Agent", "NetShift-Updater")
+        .call()
+        .map_err(|e| format!("Failed to fetch SHA256SUMS.txt: {e}"))?;
+    let sums_text = sres
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Invalid SHA256SUMS.txt: {e}"))?;
+    let expected = find_expected_sha256(&sums_text, &info.asset_name).ok_or_else(|| {
+        format!(
+            "SHA-256 entry for '{}' not found in SHA256SUMS.txt.",
+            info.asset_name
+        )
+    })?;
+    let actual = sha256_hex(&bytes);
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 verification failed! Expected {expected}, got {actual}"
+        ));
     }
 
     let low_url = download_url.to_ascii_lowercase();
@@ -255,7 +266,9 @@ pub fn download_and_apply_update(info: &ReleaseInfo, proxy_url: Option<&str>) ->
     }
 
     // Release any running background worker cleanly before swapping the executable
-    let _ = crate::platform::os::ipc::send_request(&crate::platform::ipc_proto::IpcRequest::HandoffStop);
+    let _ = crate::platform::os::ipc::send_request(
+        &crate::platform::ipc_proto::IpcRequest::HandoffStop,
+    );
     std::thread::sleep(Duration::from_millis(250));
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

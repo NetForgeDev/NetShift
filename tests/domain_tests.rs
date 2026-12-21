@@ -1,6 +1,5 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use std::collections::HashSet;
 use netshift::domain::hosts::{
     CompactBlocklist, HostAction, HostRule, RuleGroup, collect_effective_rules, export_host_rules,
     find_matching_rule, is_domain_blocked, match_domain_specificity, parse_blocklist_domains,
@@ -15,6 +14,7 @@ use netshift::domain::profile::{
     ProfileMode, UpstreamStrategy, cidr_to_mask, mask_to_cidr, normalize_mac,
 };
 use netshift::storage::{BackgroundMode, ProfileStore, ThemePreset, migrate_legacy_json};
+use std::collections::HashSet;
 
 #[test]
 fn ecs_injection_and_adaptive_strategy_work() {
@@ -127,12 +127,30 @@ fn cidr_and_mac_helpers_work() {
 
 #[test]
 fn host_rule_specificity_and_blocklist_parsing() {
-    assert_eq!(match_domain_specificity("example.com", "example.com"), Some(4));
-    assert_eq!(match_domain_specificity("*.example.com", "api.example.com"), Some(3));
-    assert_eq!(match_domain_specificity("*.example.com", "example.com"), None);
-    assert_eq!(match_domain_specificity("**.example.com", "example.com"), Some(2));
-    assert_eq!(match_domain_specificity("**.example.com", "a.b.example.com"), Some(2));
-    assert_eq!(match_domain_specificity("~tracker", "my-tracker-cdn.net"), Some(1));
+    assert_eq!(
+        match_domain_specificity("example.com", "example.com"),
+        Some(4)
+    );
+    assert_eq!(
+        match_domain_specificity("*.example.com", "api.example.com"),
+        Some(3)
+    );
+    assert_eq!(
+        match_domain_specificity("*.example.com", "example.com"),
+        None
+    );
+    assert_eq!(
+        match_domain_specificity("**.example.com", "example.com"),
+        Some(2)
+    );
+    assert_eq!(
+        match_domain_specificity("**.example.com", "a.b.example.com"),
+        Some(2)
+    );
+    assert_eq!(
+        match_domain_specificity("~tracker", "my-tracker-cdn.net"),
+        Some(1)
+    );
 
     let rules = vec![
         HostRule {
@@ -151,7 +169,8 @@ fn host_rule_specificity_and_blocklist_parsing() {
     let hit = find_matching_rule(&rules, "ads.example.com").unwrap();
     assert_eq!(hit.action, HostAction::Block);
 
-    let parsed = parse_hosts_or_blocklist("||doubleclick.net^\n0.0.0.0 telemetry.test\n", "Blocklist");
+    let parsed =
+        parse_hosts_or_blocklist("||doubleclick.net^\n0.0.0.0 telemetry.test\n", "Blocklist");
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].action, HostAction::Block);
     assert_eq!(parsed[1].action, HostAction::Block);

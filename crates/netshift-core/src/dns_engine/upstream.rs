@@ -92,7 +92,10 @@ pub async fn read_tcp_dns_async(stream: &mut (impl AsyncRead + Unpin)) -> Result
         .map_err(|e| e.to_string())?;
     let len = u16::from_be_bytes(len_buf) as usize;
     let mut out = vec![0u8; len];
-    stream.read_exact(&mut out).await.map_err(|e| e.to_string())?;
+    stream
+        .read_exact(&mut out)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(out)
 }
 
@@ -102,7 +105,9 @@ pub async fn forward_tcp_async(
     timeout_ms: u64,
 ) -> Result<Vec<u8>, String> {
     tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        let mut tcp = TcpStream::connect(server).await.map_err(|e| e.to_string())?;
+        let mut tcp = TcpStream::connect(server)
+            .await
+            .map_err(|e| e.to_string())?;
         let _ = tcp.set_nodelay(true);
         write_tcp_dns_async(&mut tcp, query).await?;
         read_tcp_dns_async(&mut tcp).await
@@ -319,7 +324,11 @@ async fn read_http1_response(stream: &mut TlsStream<TcpStream>) -> Result<(Vec<u
         let mut decoded = Vec::new();
         let mut cursor = 0usize;
         loop {
-            while body[cursor..].windows(2).position(|w| w == b"\r\n").is_none() {
+            while body[cursor..]
+                .windows(2)
+                .position(|w| w == b"\r\n")
+                .is_none()
+            {
                 let n = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
                 if n == 0 {
                     return Err("Truncated chunked DoH response".into());
@@ -336,7 +345,25 @@ async fn read_http1_response(stream: &mut TlsStream<TcpStream>) -> Result<(Vec<u
                 .map_err(|_| "Invalid hex chunk size in DoH response")?;
             cursor += rel_end + 2;
             if size == 0 {
-                break;
+                // Drain trailing CRLF / optional trailers so HTTP/1.1 Keep-Alive stays aligned
+                let mut trailer_ok = false;
+                loop {
+                    if body[cursor..].starts_with(b"\r\n")
+                        || body[cursor..].windows(4).any(|w| w == b"\r\n\r\n")
+                    {
+                        trailer_ok = true;
+                        break;
+                    }
+                    if body.len() > cursor + 4096 {
+                        break;
+                    }
+                    let n = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                return Ok((decoded, keep_alive && trailer_ok));
             }
             while body.len() < cursor + size + 2 {
                 let n = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
@@ -351,7 +378,6 @@ async fn read_http1_response(stream: &mut TlsStream<TcpStream>) -> Result<(Vec<u
                 return Err("DoH body exceeded 64 KiB".into());
             }
         }
-        return Ok((decoded, keep_alive));
     }
 
     if let Some(len) = content_length {
@@ -419,9 +445,11 @@ pub async fn forward_doh_with_bootstrap_async(
     );
 
     if let Some(mut pooled) = take_tls(&DOH_POOL, &pool_key)
-        && let Ok(Ok((body, keep_alive))) =
-            tokio::time::timeout(Duration::from_secs(3), send_doh_http1(&mut pooled, &parsed, query))
-                .await
+        && let Ok(Ok((body, keep_alive))) = tokio::time::timeout(
+            Duration::from_secs(3),
+            send_doh_http1(&mut pooled, &parsed, query),
+        )
+        .await
     {
         if keep_alive {
             put_tls(&DOH_POOL, pool_key, pooled);
@@ -430,10 +458,12 @@ pub async fn forward_doh_with_bootstrap_async(
     }
 
     let mut tls = connect_tls(parsed.host, parsed.port, bootstrap, proxy_url).await?;
-    let (body, keep_alive) =
-        tokio::time::timeout(Duration::from_secs(3), send_doh_http1(&mut tls, &parsed, query))
-            .await
-            .map_err(|_| "DoH request timeout")??;
+    let (body, keep_alive) = tokio::time::timeout(
+        Duration::from_secs(3),
+        send_doh_http1(&mut tls, &parsed, query),
+    )
+    .await
+    .map_err(|_| "DoH request timeout")??;
     if keep_alive {
         put_tls(&DOH_POOL, pool_key, tls);
     }

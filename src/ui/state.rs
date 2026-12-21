@@ -114,9 +114,8 @@ impl AppState {
             .profiles
             .iter()
             .filter(|p| {
-                let same =
-                    resolve_target_adapter(&p.target, self.default_adapter.as_deref())
-                        == Some(adapter);
+                let same = resolve_target_adapter(&p.target, self.default_adapter.as_deref())
+                    == Some(adapter);
                 same && ((is_local
                     && self.store.active_local_profile.as_deref() == Some(p.name.as_str()))
                     || matches_profile(p, state))
@@ -182,7 +181,12 @@ pub fn profile_summary(p: &NetworkProfile) -> String {
         if ep.secondary.is_empty() {
             parts.push(format!("[{}] {}", ep.kind.tag(), ep.target));
         } else {
-            parts.push(format!("[{}] {} ({})", ep.kind.tag(), ep.target, ep.secondary));
+            parts.push(format!(
+                "[{}] {} ({})",
+                ep.kind.tag(),
+                ep.target,
+                ep.secondary
+            ));
         }
     }
     if enabled.len() > 2 {
@@ -351,10 +355,30 @@ pub fn sync_palette(app: &AppWindow, st: &AppState, query: &str) {
         }
     }
     let builtins = [
-        ("cmd:flush", "Flush Windows DNS Cache", "Clear system resolver cache", "ACTION"),
-        ("cmd:reset", "Reset Active Adapter to DHCP", "Restore automatic IP & DNS", "ACTION"),
-        ("cmd:bench", "Benchmark All Profiles", "Measure real protocol RTT latency", "TOOL"),
-        ("cmd:refresh", "Refresh Network Snapshot", "Re-scan Win32 adapters & ARP table", "TOOL"),
+        (
+            "cmd:flush",
+            "Flush Windows DNS Cache",
+            "Clear system resolver cache",
+            "ACTION",
+        ),
+        (
+            "cmd:reset",
+            "Reset Active Adapter to DHCP",
+            "Restore automatic IP & DNS",
+            "ACTION",
+        ),
+        (
+            "cmd:bench",
+            "Benchmark All Profiles",
+            "Measure real protocol RTT latency",
+            "TOOL",
+        ),
+        (
+            "cmd:refresh",
+            "Refresh Network Snapshot",
+            "Re-scan Win32 adapters & ARP table",
+            "TOOL",
+        ),
     ];
     for (id, title, sub, badge) in builtins {
         if q.is_empty()
@@ -397,7 +421,13 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
         .rule_groups
         .iter()
         .filter(|g| g.enabled)
-        .map(|g| if g.rule_count > 0 { g.rule_count } else { g.rules.len() })
+        .map(|g| {
+            if g.rule_count > 0 {
+                g.rule_count
+            } else {
+                g.rules.len()
+            }
+        })
         .sum();
     let bl_badge = if !st.store.settings.adblock_enabled {
         "OFF".into()
@@ -409,18 +439,24 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     app.set_blocklists_count_badge(bl_badge.into());
     app.set_blocklists_total_label(format!("{total_blocked} domains active").into());
 
-
-    let mut adp_opts: Vec<SharedString> = vec![
-        st.default_adapter
-            .as_ref()
-            .map_or_else(|| "Auto (Physical)".into(), |n| format!("Auto ({n})").into()),
-    ];
-    adp_opts.extend(st.adapters.iter().map(|a| SharedString::from(a.name.as_str())));
+    let mut adp_opts: Vec<SharedString> = vec![st.default_adapter.as_ref().map_or_else(
+        || "Auto (Physical)".into(),
+        |n| format!("Auto ({n})").into(),
+    )];
+    adp_opts.extend(
+        st.adapters
+            .iter()
+            .map(|a| SharedString::from(a.name.as_str())),
+    );
     app.set_adapter_names(ModelRc::new(VecModel::from(adp_opts)));
     app.set_selected_adapter_idx(st.selected_adapter_idx as i32);
 
     let mut route_opts: Vec<SharedString> = vec!["Automatic (Windows Default)".into()];
-    route_opts.extend(st.adapters.iter().map(|a| SharedString::from(a.name.as_str())));
+    route_opts.extend(
+        st.adapters
+            .iter()
+            .map(|a| SharedString::from(a.name.as_str())),
+    );
     let route_idx = st
         .default_metric_adapter
         .as_ref()
@@ -481,19 +517,16 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
                 .join(", ")
         };
         app.set_dns_text(dns_str.into());
-        app.set_ipv6_text(
-            s.ipv6
-                .map_or_else(
-                    || "None".into(),
-                    |ip| format!("{ip}/{}", s.prefix6.unwrap_or(64)),
-                )
-                .into(),
-        );
+        app.set_ipv6_text(format_ipv6_display(s, &st.engine_status).into());
         app.set_mac_text(s.mac_address.clone().unwrap_or_else(|| "—".into()).into());
         app.set_gateway_mac_text(s.gateway_mac.clone().unwrap_or_else(|| "—".into()).into());
     }
 
-    let q = app.get_profile_search().to_string().trim().to_ascii_lowercase();
+    let q = app
+        .get_profile_search()
+        .to_string()
+        .trim()
+        .to_ascii_lowercase();
     let mode_f = app.get_profile_filter();
     let mut visible: Vec<&NetworkProfile> = st
         .store
@@ -530,12 +563,7 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     ranked.sort_by_key(|(idx, p)| {
         let is_act = active_names.iter().any(|n| n == &p.name);
         let uses = stats.profile_usage.get(&p.name).copied().unwrap_or(0);
-        (
-            !is_act,
-            !p.pinned,
-            std::cmp::Reverse(uses),
-            *idx,
-        )
+        (!is_act, !p.pinned, std::cmp::Reverse(uses), *idx)
     });
     let has_pinned = st.store.profiles.iter().any(|p| p.pinned);
     let quick_src: Vec<&NetworkProfile> = ranked
@@ -572,7 +600,9 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
                     proxy_url,
                     upstream,
                 } => ("PROXY", format!("{proxy_url} -> {upstream}")),
-                HostAction::ResolveAlias { targets } => ("ALIAS", format!("-> {}", targets.join(", "))),
+                HostAction::ResolveAlias { targets } => {
+                    ("ALIAS", format!("-> {}", targets.join(", ")))
+                }
                 HostAction::PreferIp { priority } => ("IP-PREF", priority.label().into()),
                 HostAction::Bypass => ("BYPASS", "Direct System DNS".into()),
             };
@@ -653,6 +683,18 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     sync_filtered_logs(app, st);
 }
 
+fn format_ipv6_display(s: &AdapterState, eng: &EngineStatusDto) -> String {
+    let Some(ip) = s.ipv6 else {
+        return "None".into();
+    };
+    let pfx = s.prefix6.unwrap_or(64);
+    if eng.running && !eng.ipv6_reachable {
+        format!("{ip}/{pfx} (No WAN v6)")
+    } else {
+        format!("{ip}/{pfx}")
+    }
+}
+
 /// Lightweight update path used by the periodic IPC poller so idle GUI stays at ~0% CPU.
 pub fn sync_live_telemetry(app: &AppWindow, st: &AppState) {
     let eng = &st.engine_status;
@@ -674,10 +716,20 @@ pub fn sync_live_telemetry(app: &AppWindow, st: &AppState) {
     }
 
     let (queries, hosts_hits, cache_hits, blocked_hits) = if eng.running {
-        (eng.queries, eng.hosts_hits, eng.cache_hits, eng.blocked_hits)
+        (
+            eng.queries,
+            eng.hosts_hits,
+            eng.cache_hits,
+            eng.blocked_hits,
+        )
     } else {
         let ps = load_stats(&st.config_path);
-        (ps.total_queries, ps.hosts_hits, ps.cache_hits, ps.blocked_hits)
+        (
+            ps.total_queries,
+            ps.hosts_hits,
+            ps.cache_hits,
+            ps.blocked_hits,
+        )
     };
     app.set_stat_queries(queries.to_string().into());
     let hit_pct = (cache_hits * 100).checked_div(queries).unwrap_or(0);
@@ -697,6 +749,9 @@ pub fn sync_live_telemetry(app: &AppWindow, st: &AppState) {
         "Ready (activate local DNS profile)".into()
     };
     app.set_lan_dns_status(lan_lbl.into());
+    if let Some(s) = st.selected_adapter() {
+        app.set_ipv6_text(format_ipv6_display(s, eng).into());
+    }
 }
 
 pub fn refresh_snapshot_async(weak: Weak<AppWindow>, state: Arc<Mutex<AppState>>) {
@@ -782,7 +837,8 @@ pub fn trigger_apply_profile(weak: Weak<AppWindow>, state: Arc<Mutex<AppState>>,
 
         let res: Result<String, String> = if needs_local || ipc::is_daemon_alive() {
             match ensure_daemon_running(mode) {
-                Ok(()) => match ipc::send_request(&IpcRequest::ApplyProfile { name: name.clone() }) {
+                Ok(()) => match ipc::send_request(&IpcRequest::ApplyProfile { name: name.clone() })
+                {
                     Ok(IpcResponse::Ok { message }) => Ok(message),
                     Ok(IpcResponse::Error { message }) => Err(message),
                     Err(e) => Err(e),

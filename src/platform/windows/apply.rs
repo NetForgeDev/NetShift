@@ -3,9 +3,7 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
-use windows::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FreeLibrary, NO_ERROR,
-};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FreeLibrary, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_IPV6,
     DNS_SETTING_NAMESERVER, GetInterfaceInfo, GetIpInterfaceEntry, IP_INTERFACE_INFO,
@@ -16,11 +14,11 @@ use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{GUID, PCSTR, PCWSTR, PWSTR};
 
+use super::inspect::{WinAdapterInfo, list_adapters_with_luids};
 use crate::domain::matcher::{AdapterKind, classify_adapter, is_local_engine_dns};
 use crate::domain::profile::{DnsEndpointKind, DnsPair, NetworkProfile, ProfileMode};
 use crate::platform::{AdapterSnapshot, PlatformError};
 use crate::storage::{clear_emergency_snapshot, load_emergency_snapshot};
-use super::inspect::{WinAdapterInfo, list_adapters_with_luids};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -100,14 +98,22 @@ pub fn apply_dns(
     dns6: DnsPair<Ipv6Addr>,
 ) -> Result<(), PlatformError> {
     let info = find_adapter(adapter_name)?;
-    let guid =
-        parse_guid(&info.guid).ok_or_else(|| PlatformError::AdapterNotFound(adapter_name.into()))?;
+    let guid = parse_guid(&info.guid)
+        .ok_or_else(|| PlatformError::AdapterNotFound(adapter_name.into()))?;
     if !dns4.is_empty() {
-        let list: Vec<String> = dns4.servers().into_iter().map(|ip| ip.to_string()).collect();
+        let list: Vec<String> = dns4
+            .servers()
+            .into_iter()
+            .map(|ip| ip.to_string())
+            .collect();
         apply_dns_family(guid, &list, false)?;
     }
     if !dns6.is_empty() {
-        let list: Vec<String> = dns6.servers().into_iter().map(|ip| ip.to_string()).collect();
+        let list: Vec<String> = dns6
+            .servers()
+            .into_iter()
+            .map(|ip| ip.to_string())
+            .collect();
         apply_dns_family(guid, &list, true)?;
     }
     Ok(())
@@ -295,9 +301,23 @@ pub fn reset_adapter(
         let iface_arg = format!("interface={target_adapter}");
         // Only invoke netsh ipv4 source=dhcp when adapter is currently static (netsh returns exit code 1 if already DHCP)
         if !info.state.dhcp_enabled {
-            run_netsh(&["interface", "ipv4", "set", "address", &name_arg, "source=dhcp"])?;
+            run_netsh(&[
+                "interface",
+                "ipv4",
+                "set",
+                "address",
+                &name_arg,
+                "source=dhcp",
+            ])?;
         }
-        let _ = run_netsh(&["interface", "ipv6", "set", "address", &iface_arg, "source=dhcp"]);
+        let _ = run_netsh(&[
+            "interface",
+            "ipv6",
+            "set",
+            "address",
+            &iface_arg,
+            "source=dhcp",
+        ]);
         let _ = run_netsh(&[
             "interface",
             "ipv6",
@@ -306,7 +326,14 @@ pub fn reset_adapter(
             &iface_arg,
             "routerdiscovery=enabled",
         ]);
-        let _ = run_netsh(&["interface", "ipv6", "delete", "route", "prefix=::/0", &iface_arg]);
+        let _ = run_netsh(&[
+            "interface",
+            "ipv6",
+            "delete",
+            "route",
+            "prefix=::/0",
+            &iface_arg,
+        ]);
     }
     Ok(())
 }
@@ -361,7 +388,11 @@ pub fn restore_snapshot(snapshot: &AdapterSnapshot) -> Result<(), PlatformError>
     let s = &snapshot.previous_state;
     let keep_v4_dns = s.dns4_static && !s.dns4.iter().copied().any(is_local_engine_dns);
     let keep_v6_dns = s.dns6_static && !s.dns6.iter().any(|ip| ip.is_loopback());
-    reset_adapter(&snapshot.adapter_name, s.dhcp_enabled, !keep_v4_dns && !keep_v6_dns)?;
+    reset_adapter(
+        &snapshot.adapter_name,
+        s.dhcp_enabled,
+        !keep_v4_dns && !keep_v6_dns,
+    )?;
     if !s.dhcp_enabled {
         let profile = NetworkProfile {
             name: "__snapshot".into(),

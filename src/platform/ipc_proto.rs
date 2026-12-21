@@ -14,6 +14,8 @@ pub struct EngineStatusDto {
     pub blocked_hits: u64,
     pub log_enabled: bool,
     pub uptime_secs: u64,
+    #[serde(default)]
+    pub ipv6_reachable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,12 +45,23 @@ pub enum IpcRequest {
     Ping,
     GetStatus,
     GetLogs,
-    SetLogEnabled { enabled: bool },
+    SetLogEnabled {
+        enabled: bool,
+    },
     ClearLogs,
     ReloadConfig,
-    ApplyProfile { name: String },
-    ResetAdapter { adapter: String, reset_ip: bool, reset_dns: bool },
-    Lookup { domain: String, qtype: u16 },
+    ApplyProfile {
+        name: String,
+    },
+    ResetAdapter {
+        adapter: String,
+        reset_ip: bool,
+        reset_dns: bool,
+    },
+    Lookup {
+        domain: String,
+        qtype: u16,
+    },
     FlushDns,
     ResetStats,
     HandoffStop,

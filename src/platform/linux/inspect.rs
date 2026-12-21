@@ -164,7 +164,8 @@ pub fn list_adapters_with_luids() -> Result<Vec<LinuxAdapterInfo>, PlatformError
         let mut dhcp_enabled = true;
 
         for a in &iface.addr_info {
-            if a.family == "inet" && ipv4.is_none()
+            if a.family == "inet"
+                && ipv4.is_none()
                 && let Ok(v4) = a.local.parse::<Ipv4Addr>()
                 && !is_virtual_or_tun_ip(v4)
             {
@@ -186,8 +187,11 @@ pub fn list_adapters_with_luids() -> Result<Vec<LinuxAdapterInfo>, PlatformError
             .find(|r| r.dev == iface.ifname && (r.dst == "default" || r.dst.is_empty()));
         let gateway = r4.and_then(|r| r.gateway.parse::<Ipv4Addr>().ok());
         let metric = r4.and_then(|r| r.metric);
-        let gateway_mac = gateway
-            .and_then(|gw| arp_map.get(&(iface.ifname.clone(), gw.to_string())).cloned());
+        let gateway_mac = gateway.and_then(|gw| {
+            arp_map
+                .get(&(iface.ifname.clone(), gw.to_string()))
+                .cloned()
+        });
 
         let gateway6 = routes6
             .iter()

@@ -197,6 +197,7 @@ struct AndroidStatusDto {
     cache_hits: u64,
     blocked_hits: u64,
     log_enabled: bool,
+    ipv6_reachable: bool,
 }
 
 #[derive(Serialize)]
@@ -312,7 +313,10 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_attachTunFd(
     };
     st.tun_worker = None;
     let Some(srv) = st.server.clone() else {
-        return to_jstring(&mut env, &err_json("Local DNS server must be started first"));
+        return to_jstring(
+            &mut env,
+            &err_json("Local DNS server must be started first"),
+        );
     };
     match TunWorker::start(tun_fd, srv) {
         Ok(worker) => {
@@ -391,6 +395,7 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_getStatusJson(
             cache_hits,
             blocked_hits,
             log_enabled: srv.is_log_enabled(),
+            ipv6_reachable: srv.ipv6_reachable(),
         }
     } else {
         let ps = load_stats(&st.config_path);
@@ -404,6 +409,7 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_getStatusJson(
             cache_hits: ps.cache_hits,
             blocked_hits: ps.blocked_hits,
             log_enabled: false,
+            ipv6_reachable: false,
         }
     };
     let json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".into());
@@ -572,7 +578,11 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_getEndpointSugges
     };
     let q = jstr_to_string(&mut env, &query);
     let items = state_lock()
-        .map(|st| st.store.learned.endpoint_suggestions(kind, secondary != 0, &q))
+        .map(|st| {
+            st.store
+                .learned
+                .endpoint_suggestions(kind, secondary != 0, &q)
+        })
         .unwrap_or_default();
     let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
     to_jstring(&mut env, &json)
@@ -960,7 +970,9 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_checkLatestReleas
             let name = a.get("name")?.as_str()?;
             let url = a.get("browser_download_url")?.as_str()?;
             (name.to_ascii_lowercase().ends_with(".apk")
-                && name.to_ascii_lowercase().contains(&needle.to_ascii_lowercase()))
+                && name
+                    .to_ascii_lowercase()
+                    .contains(&needle.to_ascii_lowercase()))
             .then(|| url.to_string())
         })
     };

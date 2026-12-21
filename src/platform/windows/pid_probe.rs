@@ -12,63 +12,29 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PWSTR;
 
-fn query_tcp_table(family: u32, class: TCP_TABLE_CLASS) -> Vec<u8> {
+fn alloc_and_query_table(mut call: impl FnMut(*mut u8, &mut u32) -> u32) -> Vec<u32> {
     let mut size = 8192u32;
-    let mut buf = vec![0u8; size as usize];
-    let mut ret = unsafe {
-        GetExtendedTcpTable(
-            Some(buf.as_mut_ptr().cast()),
-            &mut size,
-            false,
-            family,
-            class,
-            0,
-        )
-    };
+    let mut buf = vec![0u32; (size as usize).div_ceil(4)];
+    let mut ret = call(buf.as_mut_ptr().cast(), &mut size);
     if ret == ERROR_INSUFFICIENT_BUFFER.0 {
-        buf.resize(size as usize, 0);
-        ret = unsafe {
-            GetExtendedTcpTable(
-                Some(buf.as_mut_ptr().cast()),
-                &mut size,
-                false,
-                family,
-                class,
-                0,
-            )
-        };
+        buf.resize((size as usize).div_ceil(4), 0);
+        ret = call(buf.as_mut_ptr().cast(), &mut size);
     }
     if ret == NO_ERROR.0 { buf } else { Vec::new() }
 }
 
-fn query_udp_table(family: u32) -> Vec<u8> {
-    let mut size = 8192u32;
-    let mut buf = vec![0u8; size as usize];
-    let mut ret = unsafe {
-        GetExtendedUdpTable(
-            Some(buf.as_mut_ptr().cast()),
-            &mut size,
-            false,
-            family,
-            UDP_TABLE_OWNER_PID,
-            0,
-        )
-    };
-    if ret == ERROR_INSUFFICIENT_BUFFER.0 {
-        buf.resize(size as usize, 0);
-        ret = unsafe {
-            GetExtendedUdpTable(
-                Some(buf.as_mut_ptr().cast()),
-                &mut size,
-                false,
-                family,
-                UDP_TABLE_OWNER_PID,
-                0,
-            )
-        };
-    }
-    if ret == NO_ERROR.0 { buf } else { Vec::new() }
+fn query_tcp_table(family: u32, class: TCP_TABLE_CLASS) -> Vec<u32> {
+    alloc_and_query_table(|ptr, sz| unsafe {
+        GetExtendedTcpTable(Some(ptr.cast()), sz, false, family, class, 0)
+    })
 }
+
+fn query_udp_table(family: u32) -> Vec<u32> {
+    alloc_and_query_table(|ptr, sz| unsafe {
+        GetExtendedUdpTable(Some(ptr.cast()), sz, false, family, UDP_TABLE_OWNER_PID, 0)
+    })
+}
+
 
 pub fn find_tcp_listener_pids(port: u16) -> Vec<u32> {
     let mut pids = Vec::new();
@@ -187,17 +153,8 @@ pub fn is_vpn_or_proxy_pid(pid: u32, proxy_pids: &[u32]) -> bool {
         return false;
     };
     [
-        "throne",
-        "sing-box",
-        "xray",
-        "v2ray",
-        "clash",
-        "mihomo",
-        "nekoray",
-        "nekobox",
-        "hiddify",
-        "v2rayn",
-        "flclash",
+        "throne", "sing-box", "xray", "v2ray", "clash", "mihomo", "nekoray", "nekobox", "hiddify",
+        "v2rayn", "flclash",
     ]
     .iter()
     .any(|k| name.contains(k))

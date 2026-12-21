@@ -86,20 +86,23 @@ impl TunWorker {
                 pfds[0].revents = 0;
                 pfds[1].revents = 0;
                 let rc = unsafe { posix::poll(pfds.as_mut_ptr(), 2, -1) };
-                if rc <= 0 || (pfds[1].revents & posix::POLLIN) != 0 || stop_bg.load(Ordering::Relaxed) {
+                if rc < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
+                }
+                if rc == 0
+                    || (pfds[1].revents & posix::POLLIN) != 0
+                    || stop_bg.load(Ordering::Relaxed)
+                {
                     break;
                 }
                 if (pfds[0].revents & posix::POLLIN) == 0 {
                     continue;
                 }
 
-                let n = unsafe {
-                    posix::read(
-                        duped_tun,
-                        buf.as_mut_ptr().cast(),
-                        buf.len(),
-                    )
-                };
+                let n = unsafe { posix::read(duped_tun, buf.as_mut_ptr().cast(), buf.len()) };
                 if n <= 0 {
                     if n < 0 {
                         let err = std::io::Error::last_os_error();

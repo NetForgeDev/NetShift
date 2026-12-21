@@ -18,6 +18,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -267,30 +273,62 @@ private fun ProfileEditorSheet(
     var newTarget by remember { mutableStateOf("") }
     var newSecondary by remember { mutableStateOf("") }
     var errText by remember { mutableStateOf<String?>(null) }
+    var editingId by remember { mutableStateOf<Long?>(null) }
+    val scope = rememberCoroutineScope()
 
     val spacingPx = with(LocalDensity.current) { 6.dp.toPx() }
     val initRowStepPx = with(LocalDensity.current) { 64.dp.toPx() }
     var rowStepPx by remember { mutableFloatStateOf(initRowStepPx) }
     val editorScroll = rememberScrollState()
+    // Block nested downward scroll/fling from leaking to ModalBottomSheet drag-to-dismiss
+    val blockSheetDrag = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset = available
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                available
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = p.bgSurface,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        dragHandle = null,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .nestedScroll(blockSheetDrag)
                 .verticalScroll(editorScroll, enabled = draggingId == null)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                if (initial == null) "New Profile" else "Edit: ${initial.name}",
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = p.textPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    if (initial == null) "New Profile" else "Edit: ${initial.name}",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = p.textPrimary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                IconButton(modifier = Modifier.size(34.dp), onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, "Close", tint = p.textMuted)
+                }
+            }
             NsTextInput(
                 value = name,
                 onValueChange = { name = it },
@@ -356,6 +394,7 @@ private fun ProfileEditorSheet(
                 dnsList.forEachIndexed { idx, item ->
                     key(item.id) {
                         val isDragging = draggingId == item.id
+                        val isEditing = editingId == item.id
                         val currentIdx by rememberUpdatedState(idx)
                         val currentList by rememberUpdatedState(dnsList)
 
@@ -372,9 +411,12 @@ private fun ProfileEditorSheet(
                                     }
                                 },
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isDragging) p.bgActive else p.bgElevated
+                                containerColor = if (isDragging || isEditing) p.bgActive else p.bgElevated
                             ),
-                            border = BorderStroke(if (isDragging) 1.5.dp else 1.dp, if (isDragging) p.primary else p.border),
+                            border = BorderStroke(
+                                if (isDragging || isEditing) 1.5.dp else 1.dp,
+                                if (isDragging || isEditing) p.primary else p.border
+                            ),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                         Row(
@@ -434,7 +476,35 @@ private fun ProfileEditorSheet(
                                     Text(item.ep.secondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            IconButton(modifier = Modifier.size(32.dp), onClick = { dnsList = dnsList.filterNot { it.id == item.id } }) {
+                            IconButton(
+                                modifier = Modifier.size(32.dp),
+                                onClick = {
+                                    editingId = item.id
+                                    newKind = item.ep.kind
+                                    newTarget = item.ep.target
+                                    newSecondary = item.ep.secondary
+                                    errText = null
+                                    scope.launch { editorScroll.animateScrollTo(editorScroll.maxValue) }
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    "Edit endpoint",
+                                    tint = if (isEditing) p.primary else p.textMuted,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            IconButton(
+                                modifier = Modifier.size(32.dp),
+                                onClick = {
+                                    if (editingId == item.id) {
+                                        editingId = null
+                                        newTarget = ""
+                                        newSecondary = ""
+                                    }
+                                    dnsList = dnsList.filterNot { it.id == item.id }
+                                }
+                            ) {
                                 Icon(Icons.Rounded.Close, null, tint = p.danger, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -515,24 +585,51 @@ private fun ProfileEditorSheet(
                     }
                 }
             }
-            OutlinedButton(
-                onClick = {
-                    if (newTarget.isBlank() && newSecondary.isBlank()) {
-                        errText = "Enter a DNS endpoint target first"
-                    } else {
-                        val id = nextId
-                        nextId += 1L
-                        dnsList = dnsList + DraggableEndpoint(id, DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim()))
-                        newTarget = ""
-                        newSecondary = ""
-                        errText = null
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        if (newTarget.isBlank() && newSecondary.isBlank()) {
+                            errText = "Enter a DNS endpoint target first"
+                        } else {
+                            val targetEditId = editingId
+                            if (targetEditId != null) {
+                                dnsList = dnsList.map { d ->
+                                    if (d.id == targetEditId) {
+                                        d.copy(ep = DnsEndpointDto(d.ep.enabled, newKind, newTarget.trim(), newSecondary.trim()))
+                                    } else d
+                                }
+                                editingId = null
+                            } else {
+                                val id = nextId
+                                nextId += 1L
+                                dnsList = dnsList + DraggableEndpoint(
+                                    id,
+                                    DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim())
+                                )
+                            }
+                            newTarget = ""
+                            newSecondary = ""
+                            errText = null
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(if (editingId != null) Icons.Rounded.Check else Icons.Rounded.Add, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (editingId != null) "Update DNS Endpoint" else "Add DNS Endpoint to Chain")
+                }
+                if (editingId != null) {
+                    OutlinedButton(
+                        onClick = {
+                            editingId = null
+                            newTarget = ""
+                            newSecondary = ""
+                            errText = null
+                        }
+                    ) {
+                        Text("Cancel")
                     }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.Add, null)
-                Spacer(Modifier.width(6.dp))
-                Text("Add DNS Endpoint to Chain")
+                }
             }
 
             errText?.let { Text(it, color = p.danger, fontSize = 12.sp) }
@@ -543,8 +640,14 @@ private fun ProfileEditorSheet(
                     onClick = {
                         val finalName = name.trim()
                         val rawEndpoints = dnsList.map { it.ep }
-                        val finalList = if (newTarget.isNotBlank()) {
-                            rawEndpoints + DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim())
+                        val pendingEditId = editingId
+                        val finalList = if (newTarget.isNotBlank() || newSecondary.isNotBlank()) {
+                            val draft = DnsEndpointDto(true, newKind, newTarget.trim(), newSecondary.trim())
+                            if (pendingEditId != null) {
+                                dnsList.map { d -> if (d.id == pendingEditId) draft.copy(enabled = d.ep.enabled) else d.ep }
+                            } else {
+                                rawEndpoints + draft
+                            }
                         } else rawEndpoints
                         if (finalName.isEmpty()) {
                             errText = "Profile name cannot be empty"

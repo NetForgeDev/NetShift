@@ -89,7 +89,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(e) = engine {
                     println!(
                         "Engine: {} running={} bind={}:53 queries={} cache_hits={} hosts={} blocked={}",
-                        e.host_mode, e.running, e.bound_ip, e.queries, e.cache_hits, e.hosts_hits, e.blocked_hits
+                        e.host_mode,
+                        e.running,
+                        e.bound_ip,
+                        e.queries,
+                        e.cache_hits,
+                        e.hosts_hits,
+                        e.blocked_hits
                     );
                 }
                 for a in adapters {
@@ -109,9 +115,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Some("apply" | "switch") => {
-            let name = args
-                .get(1)
-                .ok_or("Usage: netshift switch <profile-name>")?;
+            let name = args.get(1).ok_or("Usage: netshift switch <profile-name>")?;
             if ipc::is_daemon_alive() {
                 match ipc::send_request(&IpcRequest::ApplyProfile { name: name.clone() })? {
                     IpcResponse::Ok { message } => println!("{message}"),
@@ -133,9 +137,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Some("reset") => {
-            let adp = args
-                .get(1)
-                .ok_or("Usage: netshift reset <adapter-name>")?;
+            let adp = args.get(1).ok_or("Usage: netshift reset <adapter-name>")?;
             if ipc::is_daemon_alive() {
                 match ipc::send_request(&IpcRequest::ResetAdapter {
                     adapter: adp.clone(),
@@ -239,7 +241,10 @@ fn acquire_single_instance(mutex_name: &str, focus_existing: bool) -> Option<Sin
 struct SingleInstanceGuard;
 
 #[cfg(not(windows))]
-fn acquire_single_instance(_mutex_name: &str, _focus_existing: bool) -> Option<SingleInstanceGuard> {
+fn acquire_single_instance(
+    _mutex_name: &str,
+    _focus_existing: bool,
+) -> Option<SingleInstanceGuard> {
     Some(SingleInstanceGuard)
 }
 

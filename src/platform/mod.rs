@@ -5,26 +5,26 @@ pub mod unix_ipc;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod unix_monitor;
 
-#[cfg(windows)]
-pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
-
 #[cfg(windows)]
-pub use windows as os;
+pub mod windows;
+
 #[cfg(target_os = "linux")]
 pub use linux as os;
 #[cfg(target_os = "macos")]
 pub use macos as os;
-
 #[cfg(windows)]
-pub use windows::WindowsBackend as CurrentBackend;
+pub use windows as os;
+
 #[cfg(target_os = "linux")]
 pub use linux::LinuxBackend as CurrentBackend;
 #[cfg(target_os = "macos")]
 pub use macos::MacOsBackend as CurrentBackend;
+#[cfg(windows)]
+pub use windows::WindowsBackend as CurrentBackend;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 

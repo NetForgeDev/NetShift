@@ -397,7 +397,11 @@ pub fn is_poisoned_ip(ip: IpAddr, patterns: &[String]) -> bool {
             continue;
         }
         if let Some((net_str, pfx_str)) = p.split_once('/') {
-            match (net_str.trim().parse::<IpAddr>(), ip, pfx_str.trim().parse::<u32>()) {
+            match (
+                net_str.trim().parse::<IpAddr>(),
+                ip,
+                pfx_str.trim().parse::<u32>(),
+            ) {
                 (Ok(IpAddr::V4(net)), IpAddr::V4(v4), Ok(pfx)) if pfx <= 32 => {
                     let mask = if pfx == 0 { 0 } else { u32::MAX << (32 - pfx) };
                     if (u32::from(v4) & mask) == (u32::from(net) & mask) {
@@ -405,7 +409,11 @@ pub fn is_poisoned_ip(ip: IpAddr, patterns: &[String]) -> bool {
                     }
                 }
                 (Ok(IpAddr::V6(net)), IpAddr::V6(v6), Ok(pfx)) if pfx <= 128 => {
-                    let mask = if pfx == 0 { 0 } else { u128::MAX << (128 - pfx) };
+                    let mask = if pfx == 0 {
+                        0
+                    } else {
+                        u128::MAX << (128 - pfx)
+                    };
                     if (u128::from(v6) & mask) == (u128::from(net) & mask) {
                         return true;
                     }

@@ -36,7 +36,9 @@ pub fn open_network_connections() -> Result<(), PlatformError> {
     if Command::new("nm-connection-editor").spawn().is_ok() {
         return Ok(());
     }
-    Command::new("gnome-control-center").arg("network").spawn()?;
+    Command::new("gnome-control-center")
+        .arg("network")
+        .spawn()?;
     Ok(())
 }
 

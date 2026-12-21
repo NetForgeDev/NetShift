@@ -164,7 +164,8 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
             hostsHits = o.optLong("hosts_hits", 0),
             cacheHits = o.optLong("cache_hits", 0),
             blockedHits = o.optLong("blocked_hits", 0),
-            logEnabled = o.optBoolean("log_enabled", false)
+            logEnabled = o.optBoolean("log_enabled", false),
+            ipv6Reachable = o.optBoolean("ipv6_reachable", false)
         )
     }
 
@@ -562,14 +563,32 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
                     if (enabledGroups.isEmpty()) {
                         showToast("Portable backup restored")
                     } else {
-                        showToast("Backup restored · syncing ${enabledGroups.size} list(s)...")
-                        enabledGroups.forEach { g ->
-                            fetchOrUpdateGroup(g.id, g.name, g.sourceUrl, g.actionJson())
-                        }
+                        syncGroupsSequentially(enabledGroups, "Backup restored")
                     }
                 } else {
                     showToast(res.optString("error", "Restore failed"))
                 }
+            }
+        }
+    }
+
+    private fun syncGroupsSequentially(groups: List<RuleGroupDto>, toastPrefix: String) {
+        if (groups.isEmpty()) return
+        busy = true
+        showToast("$toastPrefix · syncing ${groups.size} list(s)...")
+        viewModelScope.launch(Dispatchers.IO) {
+            var synced = 0
+            groups.forEach { g ->
+                val res = JSONObject(
+                    NativeBridge.fetchBlocklist(g.id, g.name, g.sourceUrl, g.actionJson().toString())
+                )
+                if (res.optBoolean("ok", false)) synced += 1
+            }
+            val fresh = NativeBridge.getStoreJson()
+            withContext(Dispatchers.Main) {
+                busy = false
+                parseStore(fresh)
+                showToast("Synced $synced of ${groups.size} list(s)")
             }
         }
     }
@@ -592,7 +611,7 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     updateVersion = null
                     updateDownloadUrl = null
-                    updateInfoText = "You are on the latest version (v${res.optString("current", "2.6.2")})."
+                    updateInfoText = "You are on the latest version (v${res.optString("current", "2.9.0")})."
                 }
             }
         }

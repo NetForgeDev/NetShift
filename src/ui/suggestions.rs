@@ -34,7 +34,12 @@ pub fn suggestions_for(
     let (learned_slice, defaults): (&[String], &[&str]) = match field {
         SuggestField::Mask4 => (
             &learned.subnets,
-            &["255.255.255.0", "255.255.0.0", "255.255.255.128", "255.0.0.0"],
+            &[
+                "255.255.255.0",
+                "255.255.0.0",
+                "255.255.255.128",
+                "255.0.0.0",
+            ],
         ),
         SuggestField::Gw4 => (
             &learned.gateways,
@@ -45,7 +50,14 @@ pub fn suggestions_for(
         SuggestField::DnsTarget => match kind {
             DnsEndpointKind::Plain => (
                 &learned.dns4,
-                &["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "94.140.14.14"],
+                &[
+                    "1.1.1.1",
+                    "1.0.0.1",
+                    "8.8.8.8",
+                    "8.8.4.4",
+                    "9.9.9.9",
+                    "94.140.14.14",
+                ],
             ),
             DnsEndpointKind::DoH => (
                 &learned.doh_urls,
@@ -85,9 +97,10 @@ pub fn suggestions_for(
                     "1.1.1.1:53",
                 ],
             ),
-            DnsEndpointKind::DoH | DnsEndpointKind::DoT | DnsEndpointKind::DoQ => {
-                (&learned.dns4, &["1.1.1.1", "8.8.8.8", "9.9.9.9", "94.140.14.14"])
-            }
+            DnsEndpointKind::DoH | DnsEndpointKind::DoT | DnsEndpointKind::DoQ => (
+                &learned.dns4,
+                &["1.1.1.1", "8.8.8.8", "9.9.9.9", "94.140.14.14"],
+            ),
             DnsEndpointKind::Plain => (
                 &learned.dns6,
                 &[

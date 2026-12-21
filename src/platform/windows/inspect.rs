@@ -68,13 +68,13 @@ fn format_mac(bytes: &[u8]) -> Option<String> {
 fn read_arp_table() -> HashMap<(u32, Ipv4Addr), String> {
     let mut map = HashMap::new();
     let mut size = 8192u32;
-    let mut buf = vec![0u8; size as usize];
+    let mut buf = vec![0u32; (size as usize).div_ceil(4)];
     let mut ret = unsafe { GetIpNetTable(Some(buf.as_mut_ptr().cast()), &mut size, false) };
     if ret == ERROR_INSUFFICIENT_BUFFER.0 {
-        buf.resize(size as usize, 0);
+        buf.resize((size as usize).div_ceil(4), 0);
         ret = unsafe { GetIpNetTable(Some(buf.as_mut_ptr().cast()), &mut size, false) };
     }
-    if ret != NO_ERROR.0 || buf.len() < size_of::<MIB_IPNETTABLE>() {
+    if ret != NO_ERROR.0 || (size as usize) < size_of::<MIB_IPNETTABLE>() {
         return map;
     }
     let tbl = unsafe { &*buf.as_ptr().cast::<MIB_IPNETTABLE>() };

@@ -27,10 +27,26 @@ pub fn target_for_profile(p: &NetworkProfile) -> Option<ProfileBenchTarget> {
         .next()
         .cloned()
         .map(BenchTargetKind::Endpoint)
-        .or_else(|| p.ipv4.gateway.map(|ip| BenchTargetKind::Host(IpAddr::V4(ip))))
-        .or_else(|| p.ipv6.gateway.map(|ip| BenchTargetKind::Host(IpAddr::V6(ip))))
-        .or_else(|| p.ipv4.address.map(|ip| BenchTargetKind::Host(IpAddr::V4(ip))))
-        .or_else(|| p.ipv6.address.map(|ip| BenchTargetKind::Host(IpAddr::V6(ip))))?;
+        .or_else(|| {
+            p.ipv4
+                .gateway
+                .map(|ip| BenchTargetKind::Host(IpAddr::V4(ip)))
+        })
+        .or_else(|| {
+            p.ipv6
+                .gateway
+                .map(|ip| BenchTargetKind::Host(IpAddr::V6(ip)))
+        })
+        .or_else(|| {
+            p.ipv4
+                .address
+                .map(|ip| BenchTargetKind::Host(IpAddr::V4(ip)))
+        })
+        .or_else(|| {
+            p.ipv6
+                .address
+                .map(|ip| BenchTargetKind::Host(IpAddr::V6(ip)))
+        })?;
     Some(ProfileBenchTarget {
         profile_name: p.name.clone(),
         kind,
@@ -134,10 +150,7 @@ fn measure_ping_series(ip: Ipv4Addr, count: usize) -> (Option<u32>, Option<u32>,
     }
     let avg = (samples.iter().sum::<u32>()) / samples.len() as u32;
     let jitter = if samples.len() >= 2 {
-        let diffs: u32 = samples
-            .windows(2)
-            .map(|w| w[0].abs_diff(w[1]))
-            .sum();
+        let diffs: u32 = samples.windows(2).map(|w| w[0].abs_diff(w[1])).sum();
         diffs / (samples.len() as u32 - 1)
     } else {
         0
@@ -198,13 +211,11 @@ pub fn run_network_quality_test(
             rt.block_on(async {
                 let q = build_query("o-o.myaddr.l.google.com", 16, 0x4E54);
                 let ep = DnsEndpoint::plain(IpAddr::V4(dns_ip));
-                let resp = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    query_endpoint_async(&ep, &q),
-                )
-                .await
-                .ok()?
-                .ok()?;
+                let resp =
+                    tokio::time::timeout(Duration::from_secs(2), query_endpoint_async(&ep, &q))
+                        .await
+                        .ok()?
+                        .ok()?;
                 let txts = extract_txt_strings(&resp);
                 txts.into_iter().next()
             })
@@ -275,17 +286,17 @@ pub fn detect_public_ecs_subnet(adapter_ip: Option<Ipv4Addr>) -> Result<String, 
             rt.block_on(async {
                 let q = build_query("myip.opendns.com", 1, 0x4E55);
                 let ep = DnsEndpoint::plain(IpAddr::V4(Ipv4Addr::new(208, 67, 222, 222)));
-                let resp = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    query_endpoint_async(&ep, &q),
-                )
-                .await
-                .ok()?
-                .ok()?;
-                extract_answer_ips(&resp).into_iter().find_map(|ip| match ip {
-                    IpAddr::V4(v4) if is_public_routable_v4(v4) => Some(v4),
-                    _ => None,
-                })
+                let resp =
+                    tokio::time::timeout(Duration::from_secs(3), query_endpoint_async(&ep, &q))
+                        .await
+                        .ok()?
+                        .ok()?;
+                extract_answer_ips(&resp)
+                    .into_iter()
+                    .find_map(|ip| match ip {
+                        IpAddr::V4(v4) if is_public_routable_v4(v4) => Some(v4),
+                        _ => None,
+                    })
             })
         })
         .or_else(|| adapter_ip.filter(|ip| is_public_routable_v4(*ip)));

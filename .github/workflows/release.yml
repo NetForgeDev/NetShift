@@ -92,7 +92,7 @@ jobs:
           cp target/release/NetShift linux_pkg/NetShift
           chmod +x linux_pkg/NetShift
           cp LICENSE README.md linux_pkg/
-          tar -czf NetShift-Linux-x86_64.tar.gz -C linux_pkg .
+          tar -czf NetShift-Linux-x86_64.tar.gz -C linux_pkg NetShift LICENSE README.md
 
       - uses: actions/upload-artifact@v7
         with:
@@ -125,7 +125,7 @@ jobs:
           cp target/x86_64-apple-darwin/release/NetShift mac_x64/NetShift
           chmod +x mac_x64/NetShift
           cp LICENSE README.md mac_x64/
-          tar -czf NetShift-macOS-x86_64.tar.gz -C mac_x64 .
+          tar -czf NetShift-macOS-x86_64.tar.gz -C mac_x64 NetShift LICENSE README.md
 
       - uses: actions/upload-artifact@v7
         with:
@@ -153,7 +153,7 @@ jobs:
           cp target/aarch64-apple-darwin/release/NetShift mac_arm64/NetShift
           chmod +x mac_arm64/NetShift
           cp LICENSE README.md mac_arm64/
-          tar -czf NetShift-macOS-arm64.tar.gz -C mac_arm64 .
+          tar -czf NetShift-macOS-arm64.tar.gz -C mac_arm64 NetShift LICENSE README.md
 
       - uses: actions/upload-artifact@v7
         with:

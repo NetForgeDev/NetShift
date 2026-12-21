@@ -3,8 +3,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-pub use crate::platform::ServiceStatusInfo;
 use crate::platform::PlatformError;
+pub use crate::platform::ServiceStatusInfo;
 
 pub const SERVICE_LABEL: &str = "dev.netforge.netshift";
 const PLIST_PATH: &str = "/Library/LaunchDaemons/dev.netforge.netshift.plist";

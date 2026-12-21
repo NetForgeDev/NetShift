@@ -63,13 +63,7 @@ fn spawn_registry_watcher(tx: mpsc::Sender<()>) -> (usize, Option<std::thread::J
         let handles = [HANDLE(stop_raw as *mut c_void), reg_ev];
         loop {
             if unsafe {
-                RegNotifyChangeKeyValue(
-                    hkey,
-                    true,
-                    REG_NOTIFY_CHANGE_LAST_SET,
-                    Some(reg_ev),
-                    true,
-                )
+                RegNotifyChangeKeyValue(hkey, true, REG_NOTIFY_CHANGE_LAST_SET, Some(reg_ev), true)
             } != ERROR_SUCCESS
             {
                 break;

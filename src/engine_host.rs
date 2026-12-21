@@ -6,10 +6,6 @@ use std::time::Duration;
 
 use crate::dns_engine::log::{ServiceFileLogger, service_log_path};
 use crate::dns_engine::server::{EngineConfig, LocalDnsServer, ProxyPidGuard};
-#[cfg(windows)]
-use std::net::SocketAddr;
-#[cfg(windows)]
-use std::time::Instant;
 use crate::domain::hosts::{CompactBlocklist, collect_effective_rules};
 use crate::domain::matcher::{
     AdapterKind, AdapterState, classify_adapter, find_auto_triggered_profile, is_local_engine_dns,
@@ -24,12 +20,16 @@ use crate::platform::os::ipc::run_ipc_server;
 use crate::platform::os::monitor::NetworkMonitor;
 use crate::platform::os::{apply, extras, inspect, tray};
 use crate::platform::{CurrentBackend, NetworkBackend};
-pub use crate::storage::{fetch_and_store_blocklist, run_due_blocklist_updates};
 use crate::storage::{
     EmergencySnapshot, ProfileStore, clear_emergency_snapshot, default_config_path,
     load_all_enabled_blocked_domains, load_enabled_routing_groups, load_stats, load_store,
     record_profile_usage, save_emergency_snapshot, save_stats, save_store,
 };
+pub use crate::storage::{fetch_and_store_blocklist, run_due_blocklist_updates};
+#[cfg(windows)]
+use std::net::SocketAddr;
+#[cfg(windows)]
+use std::time::Instant;
 
 #[cfg(windows)]
 struct WinProxyPidGuard {
@@ -71,9 +71,9 @@ impl ProxyPidGuard for WinProxyPidGuard {
                         .next()
                         .and_then(|s| s.trim_end_matches('/').parse::<u16>().ok())
                     {
-                        pids.extend(
-                            crate::platform::windows::pid_probe::find_tcp_listener_pids(port),
-                        );
+                        pids.extend(crate::platform::windows::pid_probe::find_tcp_listener_pids(
+                            port,
+                        ));
                     }
                 }
                 *g = (Instant::now(), pids);
@@ -97,17 +97,16 @@ fn platform_pid_guard() -> Option<Arc<dyn ProxyPidGuard>> {
     }
 }
 
-
-
-
-
 pub fn physical_lan_ipv4s(adapters: &[AdapterState]) -> Vec<Ipv4Addr> {
     let mut ips = Vec::new();
     for a in adapters {
         if !a.is_up {
             continue;
         }
-        if matches!(classify_adapter(&a.name), AdapterKind::Vpn | AdapterKind::Virtual) {
+        if matches!(
+            classify_adapter(&a.name),
+            AdapterKind::Vpn | AdapterKind::Virtual
+        ) {
             continue;
         }
         if let Some(ip) = a.ipv4
@@ -250,10 +249,16 @@ impl HostState {
         } else {
             Vec::new()
         };
+        let bind_ip: Ipv4Addr = self
+            .store
+            .settings
+            .local_dns_ip
+            .parse()
+            .unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
         let needs_rebind = self
             .server
             .as_ref()
-            .is_some_and(|srv| srv.bound_lan_ips != desired_lan);
+            .is_some_and(|srv| srv.bound_ip != bind_ip || srv.bound_lan_ips != desired_lan);
         if needs_rebind {
             self.persist_live_stats();
             self.server = None;
@@ -267,12 +272,6 @@ impl HostState {
         if self.store.settings.allow_lan_dns {
             apply::set_lan_dns_firewall(true);
         }
-        let bind_ip: Ipv4Addr = self
-            .store
-            .settings
-            .local_dns_ip
-            .parse()
-            .unwrap_or(Ipv4Addr::new(127, 53, 53, 1));
         #[cfg(target_os = "macos")]
         apply::ensure_loopback_alias(bind_ip);
         let srv = LocalDnsServer::start_with_logger(bind_ip, cfg, Some(self.logger.clone()))?;
@@ -306,7 +305,8 @@ impl HostState {
                     .profiles
                     .iter()
                     .filter(|cand| {
-                        resolve_target_adapter(&cand.target, def.as_deref()) == Some(target.as_str())
+                        resolve_target_adapter(&cand.target, def.as_deref())
+                            == Some(target.as_str())
                             && ((is_local
                                 && self.store.active_local_profile.as_deref()
                                     == Some(cand.name.as_str()))
@@ -383,7 +383,12 @@ impl HostState {
         ))
     }
 
-    fn reset_adapter(&mut self, adapter: &str, reset_ip: bool, reset_dns: bool) -> Result<String, String> {
+    fn reset_adapter(
+        &mut self,
+        adapter: &str,
+        reset_ip: bool,
+        reset_dns: bool,
+    ) -> Result<String, String> {
         if reset_dns {
             self.persist_live_stats();
             self.server = None;
@@ -414,6 +419,7 @@ impl HostState {
                 blocked_hits,
                 log_enabled: srv.is_log_enabled(),
                 uptime_secs: srv.uptime_secs(),
+                ipv6_reachable: srv.ipv6_reachable(),
             }
         } else {
             let ps = load_stats(&self.config_path);
@@ -434,10 +440,7 @@ impl HostState {
     }
 }
 
-pub fn reset_profile_direct(
-    config_path: &Path,
-    profile_name: &str,
-) -> Result<String, String> {
+pub fn reset_profile_direct(config_path: &Path, profile_name: &str) -> Result<String, String> {
     let mut store = load_store(config_path).map_err(|e| e.to_string())?;
     let profile = store
         .profiles
@@ -652,13 +655,16 @@ pub fn run_headless_engine(
             let new_v6 = system_has_ipv6(&new_adapters);
 
             let ips_or_gw_changed = new_adapters.iter().any(|cur| {
-                prev_adapters.iter().find(|o| o.name == cur.name).is_none_or(|old| {
-                    old.ipv4 != cur.ipv4
-                        || old.gateway != cur.gateway
-                        || old.ipv6 != cur.ipv6
-                        || old.gateway6 != cur.gateway6
-                        || old.is_up != cur.is_up
-                })
+                prev_adapters
+                    .iter()
+                    .find(|o| o.name == cur.name)
+                    .is_none_or(|old| {
+                        old.ipv4 != cur.ipv4
+                            || old.gateway != cur.gateway
+                            || old.ipv6 != cur.ipv6
+                            || old.gateway6 != cur.gateway6
+                            || old.is_up != cur.is_up
+                    })
             });
 
             if let Ok(mut st) = mon_state.lock() {
@@ -686,7 +692,11 @@ pub fn run_headless_engine(
                     } else {
                         Vec::new()
                     };
-                    if st.server.as_ref().is_some_and(|s| s.bound_lan_ips != lan_ips) {
+                    if st
+                        .server
+                        .as_ref()
+                        .is_some_and(|s| s.bound_lan_ips != lan_ips)
+                    {
                         let _ = st.ensure_server_matches_store(new_v6, &new_adapters);
                     } else {
                         let cfg = build_engine_cfg(&st.config_path, &st.store, new_v6, lan_ips);

@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :---: |
-| `2.0.x` | ✅ Active |
-| `1.x` | ❌ Superseded by `2.0.x` |
+| `2.8.x` | ✅ Active |
+| `<= 2.7.x` | ❌ Superseded by `2.8.x` |
 
 ## Integrity & Privacy Guarantees
 

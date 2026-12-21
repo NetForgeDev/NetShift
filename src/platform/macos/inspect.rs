@@ -80,7 +80,15 @@ fn arp_mac_for_ip(ip: Ipv4Addr) -> Option<String> {
     None
 }
 
-fn parse_ifconfig(dev: &str) -> (bool, Option<String>, Option<Ipv6Addr>, Option<u8>, Option<u64>) {
+fn parse_ifconfig(
+    dev: &str,
+) -> (
+    bool,
+    Option<String>,
+    Option<Ipv6Addr>,
+    Option<u8>,
+    Option<u64>,
+) {
     let Some(raw) = run_str("ifconfig", &[dev]) else {
         return (false, None, None, None, None);
     };

@@ -44,11 +44,11 @@
   - ۳ استراتژی مسیریابی: **Ordered Failover** (با Circuit Breaker خودکار)، **Parallel Fastest Race** (مسابقه همزمان ۲ سرور برتر) و **Round-Robin**.
   - کش هوشمند **LRU TTL** + **Singleflight** (تجمیع کوئری‌های همزمان تکراری)، Fallback خودکار UDP→TCP، محافظت در برابر **Poison / Filter IP** (IPv4 و IPv6) و جابه‌جایی هوشمند سریع‌ترین IP به جایگاه اول.
 - **قوانین Hosts، Split-DNS و لیست‌های مسدودسازی (Blocklists):**
-  - پشتیبانی از ۵ اکشن: `Static IP`، `Block` (`0.0.0.0`/`::`/`NXDOMAIN`)، `Custom DNS`، `Proxy` و `Bypass` با تطبیق دقیق (`*.`، `**.` و `~keyword`).
+  - پشتیبانی از ۷ اکشن ترکیب‌پذیر: `Static IP`، `Block` (`0.0.0.0`/`::`/`NXDOMAIN`)، `Custom DNS`، `Proxy`، `Bypass`، `ResolveAlias` و `IP Priority` با تطبیق دقیق (`*.`، `**.` و `~keyword`).
   - **بخش اختصاصی Adblock & Blocklists (موتور `O(1)` در حافظه):** افزودن لیست‌های آماده جهانی (OISD، StevenBlack، AdGuard، HaGeZi) یا لینک/فایل دلخواه با پشتیبانی از فرمت‌های `/etc/hosts`، Adblock (`||domain^` و استثنای `@@||`)، Wildcard، `dnsmasq` و `RPZ` — بدون هیچ‌گونه دستکاری فایل `hosts` ویندوز.
 - **تغییر خودکار هوشمند (Auto-Switch):** سوییچ خودکار پروفایل بر اساس **Wi-Fi SSID**، **اتصال آداپتور** یا **Gateway MAC Address** (کارآمد حتی روی کابل LAN).
 - **معماری فوق‌سبک پس‌زمینه با Named Pipe IPC:** با بستن پنجره، کل حافظه رابط کاربری آزاد می‌شود و فقط **Tray Worker (~۴ مگابایت رم با منوی سوییچ سریع)** یا **Windows Service (`NetShiftDns`)** در پس‌زمینه فعال می‌ماند و هنگام باز کردن مجدد برنامه، آمار زنده و **DNS Inspector** (همراه با افزودن قانون `Block` / `Bypass` با ۱ کلیک و ابزار داخلی `Lookup`) بلافاصله در دسترس است.
-- **رابط کاربری مدرن و ابزارهای حرفه‌ای:** طراحی Fluent Design 2 با ۴ تم (`Fluent Dark`، `Fluent Light`، `Midnight`، `Nord`)، **Command Palette (`Ctrl+K`)**، بنچمارک واقعی پروتکل‌ها (DoH/DoT/DoQ/Proxy)، بازیابی ایمن `Emergency Snapshot`، و آپدیتر خودکار با **تایید هش SHA-256**.
+- **رابط کاربری مدرن و ابزارهای حرفه‌ای:** طراحی Fluent Design 2 با ۵ تم (`Fluent Dark`، `True Dark` AMOLED، `Fluent Light`، `Midnight`، `Nord`)، **Command Palette (`Ctrl+K`)**، بنچمارک واقعی پروتکل‌ها (DoH/DoT/DoQ/Proxy)، بازیابی ایمن `Emergency Snapshot`، و آپدیتر خودکار با **تایید هش SHA-256**.
 
 ---
 

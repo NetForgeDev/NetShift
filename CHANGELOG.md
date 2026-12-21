@@ -2,6 +2,25 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.9.0] - 2026-12-21
+
+### Added
+- **Adaptive WAN IPv6 Reachability Probe (Intranet & Blackout Safe):** Dynamically verifies live IPv6 reachability when modem/router upstream sources change (prefers profile/ISP IPv6 DNS targets first, then global IPv6; guards against false disables during enterprise intranet or international internet blackouts by checking global IPv4 reachability). Automatically falls back from `Prefer IPv6` to IPv4 and displays `(No WAN v6)` / `No WAN v6 (v4 fallback)` on Desktop and Android. Uses adaptive `90s` healthy / `20s` retry intervals for minimal CPU, RAM, and packet overhead.
+- **Android DNS Endpoint Editing:** Added an inline `Edit` button on every DNS chain row inside the Android Profile Editor (with active row highlight, `Update DNS Endpoint` / `Cancel` buttons, and safe preservation of the endpoint's enabled state).
+
+### Fixed
+- **Android Profile Editor Accidental Dismiss on Scroll:** Locked `ModalBottomSheet` dismissal to the explicit Close/Cancel buttons (`confirmValueChange` + `NestedScrollConnection` consuming residual scroll/fling) so scrolling inside the editor never closes it.
+- **Android Sequential Backup List Sync:** Synced enabled blocklists sequentially after restoring a backup so concurrent fetches no longer race on `busy` state.
+- **Fail-Closed Updater & Clean Unix Archive Packaging:** Required `SHA256SUMS.txt` and a matching asset entry before applying updates, fixed Linux/macOS `.tar.gz` packaging to omit `./` prefixes so self-update extraction matches cleanly, and made missing-package errors platform-neutral.
+- **DoH Chunked HTTP/1.1 Keep-Alive Alignment:** Drained trailing CRLF/trailers after zero-length chunks so pooled DoH connections remain reusable.
+- **Composable `IP Priority` Consistency:** Applied `Prefer IPv4`/`Prefer IPv6` on Split-DNS Routing Groups and injected ECS on alias/route companion probes via a shared `companion_qtype` / `check_companion_family_async` helper.
+- **Live `Local Bind IP` Rebind:** Rebound the local DNS server immediately when changing `Local Bind IP` in Settings (not only when LAN bind IPs change).
+- **Atomic File Writes & Race-Safe Blocklist Updates:** Extracted `atomic_write_bytes` using PID + monotonic sequence temp filenames, avoided overwriting concurrent config edits during long blocklist downloads, and only updated the auto-update timestamp when at least one list succeeded.
+- **Reliability & Safety Hardening:** Handled `EINTR` in Android `tun_loop.rs` `poll()`, switched Windows `GetIpNetTable` / `GetExtendedTcpTable` / `GetExtendedUdpTable` buffers to 4-byte aligned `Vec<u32>` via a shared helper, stopped `init_win_timer` once the window icon is applied, and fixed the non-block list toast wording.
+
+### Changed
+- **Documentation Alignment:** Synced `AGENTS.md`, `README.md`, `README.fa.md`, `CONTRIBUTING.md`, and `SECURITY.md` with v2.9.0 architecture, 5 themes, and 7 composable Split-DNS rule actions.
+
 ## [2.8.1] - 2026-12-20
 
 ### Fixed (Desktop)

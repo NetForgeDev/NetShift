@@ -37,13 +37,11 @@ use crate::platform::os::monitor::NetworkMonitor;
 use crate::platform::os::{apply, extras, inspect, ipc, service};
 use crate::platform::{CurrentBackend, NetworkBackend};
 use crate::storage::{
-    BackgroundMode, ThemePreset, blocklist_file_path, default_config_path,
-    delete_blocklist_file, export_backup_json, export_profile_json, import_global_presets,
-    load_stats, load_store, parse_portable_backup, sanitize_group_id, save_stats, save_store,
+    BackgroundMode, ThemePreset, blocklist_file_path, default_config_path, delete_blocklist_file,
+    export_backup_json, export_profile_json, import_global_presets, load_stats, load_store,
+    parse_portable_backup, sanitize_group_id, save_stats, save_store,
 };
-use crate::updater::{
-    CURRENT_VERSION, REPO_URL, check_latest_release, download_and_apply_update,
-};
+use crate::updater::{CURRENT_VERSION, REPO_URL, check_latest_release, download_and_apply_update};
 
 const fn dns_kind_from_idx(idx: i32) -> DnsEndpointKind {
     match idx {
@@ -117,15 +115,22 @@ fn open_confirm(
     }
 }
 
-fn open_editor_for(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>, existing: Option<String>) {
+fn open_editor_for(
+    weak: &Weak<AppWindow>,
+    st_arc: &Arc<Mutex<AppState>>,
+    existing: Option<String>,
+) {
     let Some(app) = weak.upgrade() else { return };
     let Ok(mut st) = st_arc.lock() else { return };
-    let mut opts: Vec<SharedString> = vec![
-        st.default_adapter
-            .as_ref()
-            .map_or_else(|| "Auto (Physical)".into(), |n| format!("Auto ({n})").into()),
-    ];
-    opts.extend(st.adapters.iter().map(|a| SharedString::from(a.name.as_str())));
+    let mut opts: Vec<SharedString> = vec![st.default_adapter.as_ref().map_or_else(
+        || "Auto (Physical)".into(),
+        |n| format!("Auto ({n})").into(),
+    )];
+    opts.extend(
+        st.adapters
+            .iter()
+            .map(|a| SharedString::from(a.name.as_str())),
+    );
     app.set_ed_adapter_options(ModelRc::new(VecModel::from(opts)));
 
     st.ed_editing_dns_idx = None;
@@ -150,7 +155,11 @@ fn open_editor_for(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>, existi
                 .map_or(0, |i| i + 1),
         };
         app.set_ed_adapter_idx(adp_idx as i32);
-        app.set_ed_mode_idx(if p.mode == ProfileMode::StaticIpAndDns { 1 } else { 0 });
+        app.set_ed_mode_idx(if p.mode == ProfileMode::StaticIpAndDns {
+            1
+        } else {
+            0
+        });
         app.set_ed_strategy_idx(match p.strategy {
             UpstreamStrategy::Failover => 0,
             UpstreamStrategy::Parallel => 1,
@@ -177,12 +186,42 @@ fn open_editor_for(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>, existi
         }
         app.set_ed_use_local(p.use_local_engine);
         app.set_ed_pinned(p.pinned);
-        app.set_ed_ip4(p.ipv4.address.map_or(String::new(), |v| v.to_string()).into());
-        app.set_ed_mask4(p.ipv4.subnet_mask.map_or(String::new(), |v| v.to_string()).into());
-        app.set_ed_gw4(p.ipv4.gateway.map_or(String::new(), |v| v.to_string()).into());
-        app.set_ed_ip6(p.ipv6.address.map_or(String::new(), |v| v.to_string()).into());
-        app.set_ed_prefix6(p.ipv6.prefix_length.map_or(String::new(), |v| v.to_string()).into());
-        app.set_ed_gw6(p.ipv6.gateway.map_or(String::new(), |v| v.to_string()).into());
+        app.set_ed_ip4(
+            p.ipv4
+                .address
+                .map_or(String::new(), |v| v.to_string())
+                .into(),
+        );
+        app.set_ed_mask4(
+            p.ipv4
+                .subnet_mask
+                .map_or(String::new(), |v| v.to_string())
+                .into(),
+        );
+        app.set_ed_gw4(
+            p.ipv4
+                .gateway
+                .map_or(String::new(), |v| v.to_string())
+                .into(),
+        );
+        app.set_ed_ip6(
+            p.ipv6
+                .address
+                .map_or(String::new(), |v| v.to_string())
+                .into(),
+        );
+        app.set_ed_prefix6(
+            p.ipv6
+                .prefix_length
+                .map_or(String::new(), |v| v.to_string())
+                .into(),
+        );
+        app.set_ed_gw6(
+            p.ipv6
+                .gateway
+                .map_or(String::new(), |v| v.to_string())
+                .into(),
+        );
     } else {
         st.ed_original_name = None;
         st.ed_dns_list.clear();
@@ -244,7 +283,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     app.global::<PlatformInput>()
         .on_ctrl_key(|| extras::active_ctrl_shortcut_key().into());
     let icon_rgba = crate::ui::icon::render_rgba(32);
-    let icon_buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&icon_rgba, 32, 32);
+    let icon_buf =
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&icon_rgba, 32, 32);
     app.set_app_icon(slint::Image::from_rgba8(icon_buf));
 
     // Center the window BEFORE showing it so it opens directly centered with zero startup flash
@@ -253,17 +293,14 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         .set_position(slint::PhysicalPosition::new(cx, cy));
 
     // Retry applying native Win32 .ico via PID + title matched HWND for up to 10s on slow cold boots
-    let init_win_timer = Timer::default();
+    let init_win_timer = Rc::new(Timer::default());
     {
+        let timer_ref = init_win_timer.clone();
         let attempts = std::sync::atomic::AtomicU8::new(0);
-        let done = std::sync::atomic::AtomicBool::new(false);
         init_win_timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
-            if done.load(std::sync::atomic::Ordering::Relaxed) {
-                return;
-            }
             let n = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if extras::apply_window_icon("NetShift") || n >= 100 {
-                done.store(true, std::sync::atomic::Ordering::Relaxed);
+                timer_ref.stop();
             }
         });
     }
@@ -330,7 +367,12 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         let (auto_upd, app_proxy) = state
             .lock()
             .ok()
-            .map(|s| (s.store.settings.auto_check_updates, s.store.settings.app_proxy.clone()))
+            .map(|s| {
+                (
+                    s.store.settings.auto_check_updates,
+                    s.store.settings.app_proxy.clone(),
+                )
+            })
             .unwrap_or((false, String::new()));
         if auto_upd {
             let weak = app.as_weak();
@@ -345,7 +387,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             app.set_update_available(true);
                             app.set_update_version_label(info.version.clone().into());
                             app.set_update_status_text(
-                                format!("New verified release v{} is available!", info.version).into(),
+                                format!("New verified release v{} is available!", info.version)
+                                    .into(),
                             );
                             if let Ok(mut st) = st_arc.lock() {
                                 st.latest_release = Some(info);
@@ -401,91 +444,101 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 app.window().request_redraw();
 
                 let w2 = weak.clone();
-                settle_ref.start(TimerMode::SingleShot, Duration::from_millis(55), move || {
-                    if let Some(app) = w2.upgrade() {
-                        app.set_repaint_toggle(true);
-                        app.window().request_redraw();
-                    }
-                });
+                settle_ref.start(
+                    TimerMode::SingleShot,
+                    Duration::from_millis(55),
+                    move || {
+                        if let Some(app) = w2.upgrade() {
+                            app.set_repaint_toggle(true);
+                            app.window().request_redraw();
+                        }
+                    },
+                );
             }
         });
     }
     {
         let weak = app.as_weak();
         let st_arc = state.clone();
-        tick_timer.start(TimerMode::Repeated, Duration::from_millis(1200), move || {
-            let Some(app) = weak.upgrade() else { return };
-            let revert_snap = if let Ok(mut st) = st_arc.lock() {
-                if let Some((_, secs)) = &mut st.pending_rollback {
-                    if *secs <= 1 {
-                        app.set_rollback_active(false);
-                        st.pending_rollback.take().map(|(s, _)| s)
+        tick_timer.start(
+            TimerMode::Repeated,
+            Duration::from_millis(1200),
+            move || {
+                let Some(app) = weak.upgrade() else { return };
+                let revert_snap = if let Ok(mut st) = st_arc.lock() {
+                    if let Some((_, secs)) = &mut st.pending_rollback {
+                        if *secs <= 1 {
+                            app.set_rollback_active(false);
+                            st.pending_rollback.take().map(|(s, _)| s)
+                        } else {
+                            *secs -= 1;
+                            app.set_rollback_secs(*secs as i32);
+                            None
+                        }
                     } else {
-                        *secs -= 1;
-                        app.set_rollback_secs(*secs as i32);
                         None
                     }
                 } else {
                     None
+                };
+                if let Some(snap) = revert_snap {
+                    let w2 = weak.clone();
+                    let s2 = st_arc.clone();
+                    std::thread::spawn(move || {
+                        let res = CurrentBackend.restore_snapshot(&snap);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            match res {
+                                Ok(()) => {
+                                    show_toast(&w2, &s2, 2, "Reverted previous network config")
+                                }
+                                Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
+                            }
+                            refresh_snapshot_async(w2, s2);
+                        });
+                    });
                 }
-            } else {
-                None
-            };
-            if let Some(snap) = revert_snap {
+
+                let want_logs = app.get_active_tab() == 4 && !app.get_log_paused();
                 let w2 = weak.clone();
                 let s2 = st_arc.clone();
                 std::thread::spawn(move || {
-                    let res = CurrentBackend.restore_snapshot(&snap);
-                    let _ = slint::invoke_from_event_loop(move || {
-                        match res {
-                            Ok(()) => show_toast(&w2, &s2, 2, "Reverted previous network config"),
-                            Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
+                    let status = match ipc::send_request(&IpcRequest::GetStatus) {
+                        Ok(IpcResponse::Status(s)) => s,
+                        _ => EngineStatusDto::default(),
+                    };
+                    let logs = if want_logs && status.running && status.log_enabled {
+                        match ipc::send_request(&IpcRequest::GetLogs) {
+                            Ok(IpcResponse::Logs { entries }) => Some(entries),
+                            _ => None,
                         }
-                        refresh_snapshot_async(w2, s2);
+                    } else {
+                        None
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Ok(mut st) = s2.lock() else { return };
+                        let status_changed = st.engine_status != status;
+                        let logs_changed = logs.as_ref().is_some_and(|l| *l != st.raw_logs);
+                        if !status_changed && !logs_changed {
+                            return;
+                        }
+                        if status_changed {
+                            st.engine_status = status;
+                        }
+                        if let Some(entries) = logs {
+                            st.raw_logs = entries;
+                        }
+                        if let Some(app) = w2.upgrade() {
+                            if status_changed {
+                                sync_live_telemetry(&app, &st);
+                            }
+                            if logs_changed {
+                                sync_filtered_logs(&app, &st);
+                            }
+                        }
                     });
                 });
-            }
-
-            let want_logs = app.get_active_tab() == 4 && !app.get_log_paused();
-            let w2 = weak.clone();
-            let s2 = st_arc.clone();
-            std::thread::spawn(move || {
-                let status = match ipc::send_request(&IpcRequest::GetStatus) {
-                    Ok(IpcResponse::Status(s)) => s,
-                    _ => EngineStatusDto::default(),
-                };
-                let logs = if want_logs && status.running && status.log_enabled {
-                    match ipc::send_request(&IpcRequest::GetLogs) {
-                        Ok(IpcResponse::Logs { entries }) => Some(entries),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Ok(mut st) = s2.lock() else { return };
-                    let status_changed = st.engine_status != status;
-                    let logs_changed = logs.as_ref().is_some_and(|l| *l != st.raw_logs);
-                    if !status_changed && !logs_changed {
-                        return;
-                    }
-                    if status_changed {
-                        st.engine_status = status;
-                    }
-                    if let Some(entries) = logs {
-                        st.raw_logs = entries;
-                    }
-                    if let Some(app) = w2.upgrade() {
-                        if status_changed {
-                            sync_live_telemetry(&app, &st);
-                        }
-                        if logs_changed {
-                            sync_filtered_logs(&app, &st);
-                        }
-                    }
-                });
-            });
-        });
+            },
+        );
     }
 
     wire_overview_and_confirm_callbacks(&app, &state);
@@ -500,11 +553,15 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         app.on_jump_to_updates(move || {
             let w2 = weak.clone();
             // Trigger scroll after Slint mounts & lays out SettingsView
-            timer_ref.start(TimerMode::SingleShot, Duration::from_millis(55), move || {
-                if let Some(app) = w2.upgrade() {
-                    app.set_settings_scroll_seq(app.get_settings_scroll_seq() + 1);
-                }
-            });
+            timer_ref.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(55),
+                move || {
+                    if let Some(app) = w2.upgrade() {
+                        app.set_settings_scroll_seq(app.get_settings_scroll_seq() + 1);
+                    }
+                },
+            );
         });
     }
 
@@ -546,19 +603,21 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                 .ok()
                 .map(|st| {
                     let running = st.engine_status.running;
-                    let act = st
-                        .engine_status
-                        .active_profile
-                        .clone()
-                        .or_else(|| {
-                            st.selected_adapter()
-                                .and_then(|a| st.active_names_for(&a.name).into_iter().next())
-                        });
+                    let act = st.engine_status.active_profile.clone().or_else(|| {
+                        st.selected_adapter()
+                            .and_then(|a| st.active_names_for(&a.name).into_iter().next())
+                    });
                     let fb = st
                         .store
                         .active_local_profile
                         .clone()
-                        .or_else(|| st.store.profiles.iter().find(|p| p.pinned).map(|p| p.name.clone()))
+                        .or_else(|| {
+                            st.store
+                                .profiles
+                                .iter()
+                                .find(|p| p.pinned)
+                                .map(|p| p.name.clone())
+                        })
                         .or_else(|| st.store.profiles.first().map(|p| p.name.clone()));
                     (running, act, fb)
                 })
@@ -802,7 +861,10 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
             if let Some(app) = weak.upgrade() {
                 app.set_confirm_open(false);
             }
-            let act = st_arc.lock().ok().and_then(|mut s| s.pending_confirm.take());
+            let act = st_arc
+                .lock()
+                .ok()
+                .and_then(|mut s| s.pending_confirm.take());
             let Some(act) = act else { return };
             match act {
                 PendingConfirm::FlushDns => {
@@ -965,7 +1027,9 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                     });
                 }
                 PendingConfirm::RestoreBackup(restored) => {
-                    let missing_jobs: Vec<(usize, String, String)> = if let Ok(mut st) = st_arc.lock() {
+                    let missing_jobs: Vec<(usize, String, String)> = if let Ok(mut st) =
+                        st_arc.lock()
+                    {
                         let active_p = st.store.active_local_profile.clone();
                         let active_a = st.store.active_local_adapter.clone();
                         st.store = *restored;
@@ -1010,7 +1074,10 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                             &weak,
                             &st_arc,
                             0,
-                            format!("Backup restored · syncing {} missing list(s)...", missing_jobs.len()),
+                            format!(
+                                "Backup restored · syncing {} missing list(s)...",
+                                missing_jobs.len()
+                            ),
                         );
                         let w2 = weak.clone();
                         let s2 = st_arc.clone();
@@ -1379,7 +1446,9 @@ fn wire_profile_and_editor_callbacks(app: &AppWindow, state: &Arc<Mutex<AppState
                 && let Some(p) = st.store.profiles.iter().find(|x| &x.name == orig)
                 && let Ok(json) = export_profile_json(p)
             {
-                let out_path = st.config_path.with_file_name(format!("{}.profile.json", p.name));
+                let out_path = st
+                    .config_path
+                    .with_file_name(format!("{}.profile.json", p.name));
                 match std::fs::write(&out_path, json) {
                     Ok(()) => show_toast(
                         &weak,
@@ -1507,7 +1576,9 @@ fn save_editor_profile(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>) {
             i if i > 0 => st
                 .adapters
                 .get((i - 1) as usize)
-                .map_or(AdapterTarget::Auto, |a| AdapterTarget::Named(a.name.clone())),
+                .map_or(AdapterTarget::Auto, |a| {
+                    AdapterTarget::Named(a.name.clone())
+                }),
             _ => AdapterTarget::Auto,
         };
         let trigger_val = app.get_ed_trigger_target().trim().to_string();
@@ -1568,7 +1639,12 @@ fn save_editor_profile(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>) {
                 .any(|x| x.name.eq_ignore_ascii_case(&profile.name))
         {
             drop(st);
-            return show_toast(weak, st_arc, 2, format!("'{}' already exists", profile.name));
+            return show_toast(
+                weak,
+                st_arc,
+                2,
+                format!("'{}' already exists", profile.name),
+            );
         }
 
         let was_active = orig
@@ -1799,7 +1875,8 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
         let st_arc = state.clone();
         app.on_test_host_match(move |dom| {
             if let (Ok(st), Some(app)) = (st_arc.lock(), weak.upgrade()) {
-                let effective = collect_effective_rules(&st.store.host_rules, &st.store.rule_groups);
+                let effective =
+                    collect_effective_rules(&st.store.host_rules, &st.store.rule_groups);
                 let policy =
                     resolve_domain_policy(&effective, dom.trim(), st.store.settings.ip_priority);
                 app.set_host_test_result(format_policy_summary(&policy).into());
@@ -1855,7 +1932,12 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                 .ok()
                 .is_some_and(|st| st.store.rule_groups.iter().any(|g| g.id == preset.id));
             if already {
-                return show_toast(&weak, &st_arc, 0, format!("'{}' is already subscribed", preset.name));
+                return show_toast(
+                    &weak,
+                    &st_arc,
+                    0,
+                    format!("'{}' is already subscribed", preset.name),
+                );
             }
             let (cfg_path, app_proxy) = st_arc
                 .lock()
@@ -1864,7 +1946,12 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
             if let Some(app) = weak.upgrade() {
                 app.set_blocklists_busy(true);
             }
-            show_toast(&weak, &st_arc, 0, format!("Downloading '{}'...", preset.name));
+            show_toast(
+                &weak,
+                &st_arc,
+                0,
+                format!("Downloading '{}'...", preset.name),
+            );
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
@@ -1920,7 +2007,12 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                 2 => {
                     let srv = app.get_host_new_group_action_target().trim().to_string();
                     if srv.is_empty() {
-                        return show_toast(&weak, &st_arc, 2, "Enter a custom DNS server for this list");
+                        return show_toast(
+                            &weak,
+                            &st_arc,
+                            2,
+                            "Enter a custom DNS server for this list",
+                        );
                     }
                     GroupAction::ForwardDns { server: srv }
                 }
@@ -1928,7 +2020,12 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                     let p = app.get_host_new_group_action_target().trim().to_string();
                     let u = app.get_host_new_group_action_secondary().trim().to_string();
                     if p.is_empty() || u.is_empty() {
-                        return show_toast(&weak, &st_arc, 2, "Enter both Proxy URL and Upstream DNS");
+                        return show_toast(
+                            &weak,
+                            &st_arc,
+                            2,
+                            "Enter both Proxy URL and Upstream DNS",
+                        );
                     }
                     GroupAction::ForwardProxy {
                         proxy_url: p,
@@ -1943,7 +2040,12 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                         .filter(|s| !s.is_empty())
                         .collect();
                     if targets.is_empty() {
-                        return show_toast(&weak, &st_arc, 2, "Enter at least one target CDN/mirror domain");
+                        return show_toast(
+                            &weak,
+                            &st_arc,
+                            2,
+                            "Enter at least one target CDN/mirror domain",
+                        );
                     }
                     GroupAction::ResolveAlias { targets }
                 }
@@ -1996,7 +2098,11 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                                 }
                             })
                             .unwrap_or_else(|| sanitize_group_id(&gname));
-                        (st.config_path.clone(), st.store.settings.app_proxy.clone(), id)
+                        (
+                            st.config_path.clone(),
+                            st.store.settings.app_proxy.clone(),
+                            id,
+                        )
                     }
                     Err(_) => return,
                 };
@@ -2007,8 +2113,12 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                 let w2 = weak.clone();
                 let s2 = st_arc.clone();
                 std::thread::spawn(move || {
-                    let res =
-                        fetch_and_store_blocklist(&cfg_path, &gid, &gurl, non_empty_proxy(&app_proxy));
+                    let res = fetch_and_store_blocklist(
+                        &cfg_path,
+                        &gid,
+                        &gurl,
+                        non_empty_proxy(&app_proxy),
+                    );
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(app) = w2.upgrade() {
                             app.set_blocklists_busy(false);
@@ -2035,7 +2145,12 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                                     }
                                 }
                                 notify_engine_reload();
-                                show_toast(&w2, &s2, 1, format!("Saved '{gname}' ({count} domains)"));
+                                show_toast(
+                                    &w2,
+                                    &s2,
+                                    1,
+                                    format!("Saved '{gname}' ({count} domains)"),
+                                );
                             }
                             Err(e) => show_toast(&w2, &s2, 3, format!("Fetch failed: {e}")),
                         }
@@ -2060,12 +2175,8 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
-                let res = fetch_and_store_blocklist(
-                    &cfg_path,
-                    &gid,
-                    &gurl,
-                    non_empty_proxy(&app_proxy),
-                );
+                let res =
+                    fetch_and_store_blocklist(&cfg_path, &gid, &gurl, non_empty_proxy(&app_proxy));
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = w2.upgrade() {
                         app.set_blocklists_busy(false);
@@ -2091,12 +2202,7 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                                 }
                             }
                             notify_engine_reload();
-                            show_toast(
-                                &w2,
-                                &s2,
-                                1,
-                                format!("Added '{gname}' ({count} blocked domains)"),
-                            );
+                            show_toast(&w2, &s2, 1, format!("Added '{gname}' ({count} domains)"));
                         }
                         Err(e) => show_toast(&w2, &s2, 3, format!("Fetch failed: {e}")),
                     }
@@ -2134,12 +2240,8 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
-                let res = fetch_and_store_blocklist(
-                    &cfg_path,
-                    &gid,
-                    &gurl,
-                    non_empty_proxy(&app_proxy),
-                );
+                let res =
+                    fetch_and_store_blocklist(&cfg_path, &gid, &gurl, non_empty_proxy(&app_proxy));
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = w2.upgrade() {
                         app.set_blocklists_busy(false);
@@ -2435,9 +2537,8 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                     )),
                     _ => {
                         let ep = DnsEndpoint::plain(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)));
-                        direct_lookup_sync(&ep, &domain, qtype).map(|(ms, ans)| {
-                            (format!("DIRECT 1.1.1.1 · {ms}ms"), ans.join(", "))
-                        })
+                        direct_lookup_sync(&ep, &domain, qtype)
+                            .map(|(ms, ans)| (format!("DIRECT 1.1.1.1 · {ms}ms"), ans.join(", ")))
                     }
                 };
                 let _ = slint::invoke_from_event_loop(move || {
@@ -2539,7 +2640,12 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
                 let _ = st.save();
             }
             notify_engine_reload();
-            show_toast(&weak, &st_arc, 1, format!("Live log buffer set to {cap} queries"));
+            show_toast(
+                &weak,
+                &st_arc,
+                1,
+                format!("Live log buffer set to {cap} queries"),
+            );
         });
     }
     {
@@ -2614,10 +2720,11 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
             let s2 = st_arc.clone();
             show_toast(&weak, &st_arc, 0, "Detecting public IPv4 /24 subnet...");
             std::thread::spawn(move || {
-                let local_pub = s2.lock().ok().and_then(|st| {
-                st.selected_adapter().and_then(|a| a.ipv4)
-            });
-            let res = detect_public_ecs_subnet(local_pub);
+                let local_pub = s2
+                    .lock()
+                    .ok()
+                    .and_then(|st| st.selected_adapter().and_then(|a| a.ipv4));
+                let res = detect_public_ecs_subnet(local_pub);
                 let _ = slint::invoke_from_event_loop(move || match res {
                     Ok(cidr) => {
                         if let Some(app) = w2.upgrade() {
@@ -2720,7 +2827,8 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
             std::thread::spawn(move || {
                 if autostart {
                     let _ = extras::set_gui_autostart(new_mode == BackgroundMode::TrayWorker);
-                    let _ = service::set_service_autostart(new_mode == BackgroundMode::WindowsService);
+                    let _ =
+                        service::set_service_autostart(new_mode == BackgroundMode::WindowsService);
                 }
                 let msg = match new_mode {
                     BackgroundMode::WindowsService => {
@@ -2799,7 +2907,12 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
         app.on_ip_priority_changed(move |idx| {
             let pref = IpPriority::from_index(idx);
             update_setting_and_reload(&st_arc, true, |s| s.ip_priority = pref);
-            show_toast(&weak, &st_arc, 1, format!("IP priority set to {}", pref.label()));
+            show_toast(
+                &weak,
+                &st_arc,
+                1,
+                format!("IP priority set to {}", pref.label()),
+            );
         });
     }
     {
@@ -3038,10 +3151,13 @@ fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
             let Some(dest) = extras::pick_save_json_file("netshift-backup.json") else {
                 return;
             };
-            let res = st_arc.lock().map_err(|_| "State lock error".to_string()).and_then(|st| {
-                let json = export_backup_json(&st.store).map_err(|e| e.to_string())?;
-                std::fs::write(&dest, json).map_err(|e| e.to_string())
-            });
+            let res = st_arc
+                .lock()
+                .map_err(|_| "State lock error".to_string())
+                .and_then(|st| {
+                    let json = export_backup_json(&st.store).map_err(|e| e.to_string())?;
+                    std::fs::write(&dest, json).map_err(|e| e.to_string())
+                });
             match res {
                 Ok(()) => show_toast(
                     &weak,

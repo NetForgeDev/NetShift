@@ -3,8 +3,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-pub use crate::platform::ServiceStatusInfo;
 use crate::platform::PlatformError;
+pub use crate::platform::ServiceStatusInfo;
 
 pub const SERVICE_NAME: &str = "netshift-dns.service";
 const UNIT_PATH: &str = "/etc/systemd/system/netshift-dns.service";
@@ -27,7 +27,9 @@ pub fn install_and_start(autostart: bool) -> Result<(), PlatformError> {
     fs::write(UNIT_PATH, unit).map_err(|_| PlatformError::ElevationRequired)?;
     let _ = Command::new("systemctl").args(["daemon-reload"]).status();
     if autostart {
-        let _ = Command::new("systemctl").args(["enable", SERVICE_NAME]).status();
+        let _ = Command::new("systemctl")
+            .args(["enable", SERVICE_NAME])
+            .status();
     }
     let st = Command::new("systemctl")
         .args(["restart", SERVICE_NAME])

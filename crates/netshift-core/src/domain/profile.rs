@@ -432,5 +432,11 @@ pub fn mask_to_cidr(mask: Ipv4Addr) -> Option<u8> {
 }
 
 pub fn cidr_to_mask(cidr: u8) -> Option<Ipv4Addr> {
-    (cidr <= 32).then(|| Ipv4Addr::from(if cidr == 0 { 0 } else { u32::MAX << (32 - cidr) }))
+    (cidr <= 32).then(|| {
+        Ipv4Addr::from(if cidr == 0 {
+            0
+        } else {
+            u32::MAX << (32 - cidr)
+        })
+    })
 }

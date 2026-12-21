@@ -2,11 +2,11 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::process::Command;
 
+use super::inspect::list_adapters_with_luids;
 use crate::domain::matcher::is_local_engine_dns;
 use crate::domain::profile::{DnsPair, NetworkProfile, ProfileMode, mask_to_cidr};
 use crate::platform::{AdapterSnapshot, PlatformError};
 use crate::storage::{clear_emergency_snapshot, load_emergency_snapshot};
-use super::inspect::list_adapters_with_luids;
 
 fn run_cmd(prog: &str, args: &[&str]) -> Result<String, PlatformError> {
     let out = Command::new(prog).args(args).output()?;

@@ -1,8 +1,8 @@
 use std::sync::mpsc;
 
+use super::inspect;
 use crate::platform::PlatformError;
 use crate::platform::unix_monitor::PollingMonitor;
-use super::inspect;
 
 pub struct NetworkMonitor(#[allow(dead_code)] PollingMonitor);
 

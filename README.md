@@ -60,12 +60,12 @@ Most desktop networking utilities either bundle heavy runtimes (Electron / WebVi
 
 ### 🛡️ Split-DNS, Hosts & Blocklist Rule Groups
 - **Expressive Domain Matching:** Exact domains, `*.subdomains`, `**.apex-and-subdomains`, and `~keyword` matching with deterministic specificity ordering.
-- **5 Rule Actions:** `Static IP(s)`, `Block` (`0.0.0.0` / `::` / `NXDOMAIN`), `Custom DNS Server` (IP or DoH), `SOCKS5 / HTTP Proxy`, and `Bypass` (direct system DNS).
+- **7 Composable Rule Actions:** `Static IP(s)`, `Block` (`0.0.0.0` / `::` / `NXDOMAIN`), `Custom DNS Server` (IP or DoH), `SOCKS5 / HTTP Proxy`, `Bypass` (direct system DNS), `ResolveAlias` (`alias://`), and `IP Priority` (`prefer://v4|v6|auto`).
 - **Dedicated Adblock & Blocklists Tab (`O(1)` Engine):** Subscribe to built-in global presets (OISD, StevenBlack, AdGuard, HaGeZi) or any custom URL/file supporting `/etc/hosts`, Adblock (`||domain^` + `@@||` exceptions), wildcards, `dnsmasq`, and `RPZ` — runs 100% in memory without ever modifying Windows' `hosts` file.
 - **Multi-line Bulk Editor & Live Match Tester.**
 
 ### 🔍 DNS Inspector, Diagnostics & Power-User UX
-- **Fluent Design 2 + Linear UI:** Built with **Slint** featuring 4 curated themes (`Fluent Dark`, `Fluent Light`, `Midnight Blue`, `Nord Slate`), vector SVG icons, slide-over profile editor drawer, and **`Ctrl+K` Command Palette**.
+- **Fluent Design 2 + Linear UI:** Built with **Slint** featuring 5 curated themes (`Fluent Dark`, `True Dark` AMOLED, `Fluent Light`, `Midnight Blue`, `Nord Slate`), vector SVG icons, slide-over profile editor drawer, and **`Ctrl+K` Command Palette**.
 - **Live DNS Inspector:** Opt-in zero-overhead traffic table with instant filtering and **1-click `Block` / `Bypass`** rule creation right from any live query row.
 - **Built-in DNS Lookup (`dig`) & Protocol Benchmarker:** Measure real end-to-end RTT latency across **DoH, DoT, DoQ, Proxy, and Plain UDP** concurrently.
 - **Decoupled Low-RAM Architecture:** Closing the window unloads the GUI completely while either the **Lightweight Tray Worker** (with profile quick-switch menu) or the **Windows Service (`NetShiftDns`)** keeps running seamlessly—connected to GUI & CLI via **Windows Named Pipe IPC**.
@@ -109,7 +109,7 @@ Download **`NetShift-Windows-Portable.zip`**, extract it anywhere, and run `NetS
 - **Linux (`x86_64`):** Download `NetShift-Linux-x86_64.tar.gz`, extract, and run `./NetShift` (uses `NetworkManager` / `systemd-resolved` / `systemd`).
 - **macOS (`arm64` / `x86_64`):** Download `NetShift-macOS-arm64.tar.gz` or `NetShift-macOS-x86_64.tar.gz`, extract, and run `./NetShift` (uses `networksetup` / `launchd` and automatically binds the `lo0` loopback alias).
 
-### Option 4: Build from Source
+### Option 5: Build from Source
 Requires **Rust 1.88+** on Windows 10/11, Linux (`libfontconfig1-dev libxkbcommon-dev`), or macOS:
 
 ```powershell

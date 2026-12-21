@@ -2,8 +2,8 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use serde::{Deserialize, Serialize};
 use super::profile::IpPriority;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -62,9 +62,16 @@ pub enum GroupAction {
     #[default]
     Block,
     Bypass,
-    ForwardDns { server: String },
-    ForwardProxy { proxy_url: String, upstream: String },
-    ResolveAlias { targets: Vec<String> },
+    ForwardDns {
+        server: String,
+    },
+    ForwardProxy {
+        proxy_url: String,
+        upstream: String,
+    },
+    ResolveAlias {
+        targets: Vec<String>,
+    },
 }
 
 impl GroupAction {
@@ -134,7 +141,8 @@ pub fn normalize_domain(raw: &str) -> String {
 
 /// Upgrades legacy/deprecated preset blocklist URLs to their current canonical locations.
 pub fn normalize_blocklist_url(raw: &str) -> &str {
-    if raw.contains("cdn.jsdelivr.net/gh/hagezi/dns-blocklists") && raw.ends_with("domains/light.txt")
+    if raw.contains("cdn.jsdelivr.net/gh/hagezi/dns-blocklists")
+        && raw.ends_with("domains/light.txt")
     {
         "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
     } else {
@@ -253,7 +261,10 @@ pub fn resolve_domain_policy<'a>(
         rev: Reverse<usize>,
         val: T,
     ) {
-        if slot.as_ref().is_none_or(|(s, r, _)| (score, rev) > (*s, *r)) {
+        if slot
+            .as_ref()
+            .is_none_or(|(s, r, _)| (score, rev) > (*s, *r))
+        {
             *slot = Some((score, rev, val));
         }
     }
@@ -267,7 +278,9 @@ pub fn resolve_domain_policy<'a>(
         };
         let rev = Reverse(idx);
         match &rule.action {
-            HostAction::Block => update_best(&mut best_terminal, score, rev, TerminalDecision::Block),
+            HostAction::Block => {
+                update_best(&mut best_terminal, score, rev, TerminalDecision::Block)
+            }
             HostAction::StaticIps { ipv4, ipv6 } => update_best(
                 &mut best_terminal,
                 score,
@@ -278,9 +291,12 @@ pub fn resolve_domain_policy<'a>(
                 update_best(&mut best_alias, score, rev, targets.as_slice())
             }
             HostAction::Bypass => update_best(&mut best_route, score, rev, RouteOverride::Bypass),
-            HostAction::ForwardDns { server } => {
-                update_best(&mut best_route, score, rev, RouteOverride::ForwardDns(server))
-            }
+            HostAction::ForwardDns { server } => update_best(
+                &mut best_route,
+                score,
+                rev,
+                RouteOverride::ForwardDns(server),
+            ),
             HostAction::ForwardProxy {
                 proxy_url,
                 upstream,
@@ -306,8 +322,10 @@ pub fn resolve_domain_policy<'a>(
         .max(best_route.as_ref().map_or(0, |(s, _, _)| *s));
     let terminal = best_terminal.and_then(|(s, _, t)| (s >= max_non_terminal_score).then_some(t));
 
-    let matched_any =
-        terminal.is_some() || best_alias.is_some() || best_route.is_some() || best_ip_pref.is_some();
+    let matched_any = terminal.is_some()
+        || best_alias.is_some()
+        || best_route.is_some()
+        || best_ip_pref.is_some();
 
     ResolvedDomainPolicy {
         terminal,

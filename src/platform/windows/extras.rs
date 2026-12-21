@@ -3,27 +3,26 @@ use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::OnceLock;
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::NetworkManagement::WiFi::{
     WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanEnumInterfaces,
     WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, wlan_interface_state_connected,
     wlan_intf_opcode_current_connection,
 };
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::{
-    SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
-};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
-use windows::core::PWSTR;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Gdi::InvalidateRect;
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Shell::{
+    SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GCLP_HICON, GCLP_HICONSM, GetForegroundWindow, GetSystemMetrics,
     GetWindowTextW, GetWindowThreadProcessId, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
@@ -31,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetClassLongPtrW, WM_SETICON,
 };
 use windows::core::BOOL;
+use windows::core::PWSTR;
 
 unsafe extern "system" fn find_own_hwnd_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let target = unsafe { &mut *(lparam.0 as *mut (u32, Option<HWND>)) };
@@ -52,7 +52,12 @@ unsafe extern "system" fn find_own_hwnd_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
 fn find_own_window(fallback_title: &str) -> Option<HWND> {
     let mut state: (u32, Option<HWND>) = (unsafe { GetCurrentProcessId() }, None);
-    let _ = unsafe { EnumWindows(Some(find_own_hwnd_cb), LPARAM(&mut state as *mut _ as isize)) };
+    let _ = unsafe {
+        EnumWindows(
+            Some(find_own_hwnd_cb),
+            LPARAM(&mut state as *mut _ as isize),
+        )
+    };
     if state.1.is_some() {
         return state.1;
     }
@@ -182,7 +187,11 @@ pub fn open_adapter_settings(adapter_name: &str) -> Result<(), PlatformError> {
 pub fn relaunch_as_admin() -> Result<(), PlatformError> {
     let exe = std::env::current_exe()?;
     let verb: Vec<u16> = "runas".encode_utf16().chain(Some(0)).collect();
-    let file: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    let file: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let h = unsafe {
         ShellExecuteW(
             None,
@@ -230,9 +239,16 @@ pub fn apply_window_icon(window_title: &str) -> bool {
     // winresource embeds the main application icon at resource ID 1
     let res_id = PCWSTR(std::ptr::without_provenance::<u16>(1));
     let mut applied = false;
-    if let Ok(h_small) =
-        unsafe { LoadImageW(Some(hinst.into()), res_id, IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR) }
-    {
+    if let Ok(h_small) = unsafe {
+        LoadImageW(
+            Some(hinst.into()),
+            res_id,
+            IMAGE_ICON,
+            16,
+            16,
+            LR_DEFAULTCOLOR,
+        )
+    } {
         unsafe {
             SetClassLongPtrW(hwnd, GCLP_HICONSM, h_small.0 as isize);
             SendMessageW(
@@ -244,9 +260,16 @@ pub fn apply_window_icon(window_title: &str) -> bool {
         }
         applied = true;
     }
-    if let Ok(h_big) =
-        unsafe { LoadImageW(Some(hinst.into()), res_id, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR) }
-    {
+    if let Ok(h_big) = unsafe {
+        LoadImageW(
+            Some(hinst.into()),
+            res_id,
+            IMAGE_ICON,
+            32,
+            32,
+            LR_DEFAULTCOLOR,
+        )
+    } {
         unsafe {
             SetClassLongPtrW(hwnd, GCLP_HICON, h_big.0 as isize);
             SendMessageW(
@@ -340,7 +363,10 @@ pub fn pick_save_json_file(default_name: &str) -> Option<std::path::PathBuf> {
         ..Default::default()
     };
     if unsafe { GetSaveFileNameW(&mut ofn).as_bool() } {
-        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let len = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
         let path = String::from_utf16_lossy(&file_buf[..len]);
         return (!path.is_empty()).then(|| std::path::PathBuf::from(path));
     }
@@ -364,7 +390,10 @@ pub fn pick_open_json_file() -> Option<std::path::PathBuf> {
         ..Default::default()
     };
     if unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
-        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let len = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
         let path = String::from_utf16_lossy(&file_buf[..len]);
         return (!path.is_empty()).then(|| std::path::PathBuf::from(path));
     }
@@ -424,16 +453,7 @@ pub fn set_gui_autostart(enabled: bool) -> Result<(), PlatformError> {
         let cmd = format!("\"{}\" --autostart", exe.display());
         Command::new("schtasks")
             .args([
-                "/Create",
-                "/TN",
-                "NetShift",
-                "/TR",
-                &cmd,
-                "/SC",
-                "ONLOGON",
-                "/RL",
-                "HIGHEST",
-                "/F",
+                "/Create", "/TN", "NetShift", "/TR", &cmd, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F",
             ])
             .creation_flags(CREATE_NO_WINDOW)
             .output()?

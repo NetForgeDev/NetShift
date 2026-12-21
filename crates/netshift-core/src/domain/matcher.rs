@@ -156,19 +156,26 @@ pub fn matches_profile(profile: &NetworkProfile, state: &AdapterState) -> bool {
             let v4_match = state.dns4_static
                 && dns4.primary.is_some_and(|d1| {
                     state.dns4.first() == Some(&d1)
-                        && dns4.secondary.is_none_or(|d2| state.dns4.get(1) == Some(&d2))
+                        && dns4
+                            .secondary
+                            .is_none_or(|d2| state.dns4.get(1) == Some(&d2))
                 });
             let v6_match = state.dns6_static
                 && dns6.primary.is_some_and(|d1| {
                     state.dns6.first() == Some(&d1)
-                        && dns6.secondary.is_none_or(|d2| state.dns6.get(1) == Some(&d2))
+                        && dns6
+                            .secondary
+                            .is_none_or(|d2| state.dns6.get(1) == Some(&d2))
                 });
             v4_match || v6_match
         }
         ProfileMode::StaticIpAndDns => {
             let v4_match = profile.ipv4.address.is_some_and(|ip| {
                 state.ipv4 == Some(ip)
-                    && profile.ipv4.gateway.is_none_or(|gw| state.gateway == Some(gw))
+                    && profile
+                        .ipv4
+                        .gateway
+                        .is_none_or(|gw| state.gateway == Some(gw))
             });
             let v6_match = profile.ipv6.address.is_some_and(|ip| {
                 state.ipv6 == Some(ip)

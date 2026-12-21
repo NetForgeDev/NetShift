@@ -112,7 +112,10 @@ pub fn pick_save_json_file(default_name: &str) -> Option<PathBuf> {
     let script = format!(
         "POSIX path of (choose file name with prompt \"Export NetShift Backup\" default name \"{default_name}\")"
     );
-    let out = Command::new("osascript").args(["-e", &script]).output().ok()?;
+    let out = Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -121,8 +124,12 @@ pub fn pick_save_json_file(default_name: &str) -> Option<PathBuf> {
 }
 
 pub fn pick_open_json_file() -> Option<PathBuf> {
-    let script = "POSIX path of (choose file with prompt \"Restore NetShift Backup\" of type {\"json\"})";
-    let out = Command::new("osascript").args(["-e", script]).output().ok()?;
+    let script =
+        "POSIX path of (choose file with prompt \"Restore NetShift Backup\" of type {\"json\"})";
+    let out = Command::new("osascript")
+        .args(["-e", script])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
