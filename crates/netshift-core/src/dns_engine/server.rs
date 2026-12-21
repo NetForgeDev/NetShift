@@ -524,10 +524,7 @@ async fn check_companion_family_async(
             qclass: q.qclass,
             end_offset: check_q.len(),
         };
-        resolve_alias_targets_async(
-            shared, cfg, targets, route, &check_q, &cq, skip_proxy,
-        )
-        .await
+        resolve_alias_targets_async(shared, cfg, targets, route, &check_q, &cq, skip_proxy).await
     } else {
         let mut ecs_buf = Vec::new();
         let up_check = prepare_upstream_query(cfg, &check_q, &mut ecs_buf);

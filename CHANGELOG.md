@@ -2,6 +2,11 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.9.1] - 2026-12-21
+
+### Fixed (Android)
+- **Profile Editor Status Bar Overlap:** Added `Modifier.statusBarsPadding()` to the `ModalBottomSheet` in `ProfileEditorSheet` (needed in Material 3 edge-to-edge mode when `dragHandle = null`) so the title and close button always sit cleanly below the Android status bar.
+
 ## [2.9.0] - 2026-12-21
 
 ### Added

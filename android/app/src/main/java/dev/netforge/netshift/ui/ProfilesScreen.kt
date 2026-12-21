@@ -296,6 +296,7 @@ private fun ProfileEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         containerColor = p.bgSurface,
         dragHandle = null,
         sheetState = rememberModalBottomSheetState(

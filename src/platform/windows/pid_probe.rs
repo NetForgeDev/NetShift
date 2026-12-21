@@ -35,7 +35,6 @@ fn query_udp_table(family: u32) -> Vec<u32> {
     })
 }
 
-
 pub fn find_tcp_listener_pids(port: u16) -> Vec<u32> {
     let mut pids = Vec::new();
 
