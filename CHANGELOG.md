@@ -2,6 +2,12 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.9.2] - 2026-12-21
+
+### Fixed
+- **Desktop Flush Scroll Viewports:** Moved top and bottom spacing/padding inside `ScrollView` containers across `Overview`, `Profiles`, `Split-DNS & Hosts`, `Adblock & Lists`, and `Settings` (matching Android v2.7.3) so cards scroll cleanly up to headers and flush to the bottom edge of the window without dead clipping gaps (preserving bottom padding in `DNS Inspector` and the Profile Editor footer).
+- **Android Profile Sort Scroll Jump:** Attached an explicit `rememberLazyListState()` and scrolled back to item `0` when toggling `Sort` / `Ping ↑` (or after a benchmark completes while sorted by ping) so Compose no longer anchors the old first key and jumps to the bottom of the list.
+
 ## [2.9.1] - 2026-12-21
 
 ### Fixed (Android)

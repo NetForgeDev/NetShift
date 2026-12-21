@@ -611,7 +611,7 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     updateVersion = null
                     updateDownloadUrl = null
-                    updateInfoText = "You are on the latest version (v${res.optString("current", "2.9.1")})."
+                    updateInfoText = "You are on the latest version (v${res.optString("current", "2.9.2")})."
                 }
             }
         }

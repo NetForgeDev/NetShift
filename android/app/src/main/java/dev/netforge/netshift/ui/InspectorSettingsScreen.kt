@@ -418,7 +418,7 @@ private fun SettingsTab(
                         }
                     }
                     HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-                    Text("NetShift Android v2.9.1 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("NetShift Android v2.9.2 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     Text("Shared Pure-Async Rust Core + Jetpack Compose Material 3", color = p.textMuted, fontSize = 11.5.sp)
                     OutlinedButton(
                         onClick = { uriHandler.openUri("https://github.com/NetForgeDev/NetShift") },

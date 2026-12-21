@@ -57,7 +57,7 @@ export component SettingsView inherits VerticalLayout {
     callback install-update();
     callback open-repo();
 
-    spacing: 12px;
+    spacing: 0px;
 
     Text {
         text: "Settings & Engine Configuration";
@@ -72,7 +72,9 @@ export component SettingsView inherits VerticalLayout {
         VerticalLayout {
             alignment: start;
             spacing: 12px;
+            padding-top: 12px;
             padding-right: 10px;
+            padding-bottom: 16px;
 
             // 1. Appearance
             NsCard {

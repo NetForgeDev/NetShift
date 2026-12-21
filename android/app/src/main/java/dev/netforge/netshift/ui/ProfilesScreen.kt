@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +47,18 @@ fun ProfilesScreen(
     var editingOriginal by remember { mutableStateOf<String?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var deleteConfirmName by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+    var lastSortState by remember { mutableStateOf(sortByPing) }
+    var wasBenching by remember { mutableStateOf(vm.benching) }
+    // Keep viewport at the top when sorting reorders keys (LazyColumn otherwise anchors the old first key)
+    LaunchedEffect(sortByPing, vm.benching) {
+        val benchFinished = wasBenching && !vm.benching
+        wasBenching = vm.benching
+        if (lastSortState != sortByPing || (sortByPing && benchFinished)) {
+            lastSortState = sortByPing
+            listState.scrollToItem(0)
+        }
+    }
 
     val filtered = remember(vm.profiles, search, sortByPing, vm.latencies) {
         val q = search.trim().lowercase()
@@ -118,6 +131,7 @@ fun ProfilesScreen(
             }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp)

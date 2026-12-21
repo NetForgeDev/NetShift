@@ -43,7 +43,7 @@ export component OverviewView inherits VerticalLayout {
     callback open-adapter-settings();
     callback open-network-connections();
 
-    spacing: 14px;
+    spacing: 0px;
 
     HorizontalLayout {
         spacing: 10px;
@@ -108,7 +108,9 @@ export component OverviewView inherits VerticalLayout {
         VerticalLayout {
             alignment: start;
             spacing: 14px;
+            padding-top: 14px;
             padding-right: 10px;
+            padding-bottom: 16px;
 
             NsCard {
                 highlighted: root.adapter-has-active-profile;
