@@ -19,6 +19,15 @@ pub fn wake_and_quit_tray() {
     }
 }
 
+const WM_APP_SYNC: u32 = 0x8001;
+
+pub fn notify_tray_sync() {
+    let tid = TRAY_THREAD_ID.load(Ordering::Relaxed);
+    if tid != 0 {
+        let _ = unsafe { PostThreadMessageW(tid, WM_APP_SYNC, WPARAM(0), LPARAM(0)) };
+    }
+}
+
 use super::{extras, ipc};
 use crate::storage::{default_config_path, load_store};
 
@@ -39,12 +48,14 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
 
     let switch_sub = Submenu::new("Quick Switch Profile", true);
     let mut profile_ids: Vec<(String, String)> = Vec::new();
+    let mut check_items: Vec<(String, CheckMenuItem)> = Vec::new();
     for (idx, prof) in store.profiles.iter().enumerate() {
         let id = format!("prof:{idx}");
         let is_active = prof.name == active_name;
         let item = CheckMenuItem::with_id(&id, &prof.name, true, is_active, None);
         let _ = switch_sub.append(&item);
         profile_ids.push((id, prof.name.clone()));
+        check_items.push((prof.name.clone(), item));
     }
     if !profile_ids.is_empty() {
         let _ = menu.append(&switch_sub);
@@ -66,19 +77,21 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
         &quit,
     ]);
 
-    let tooltip = if active_name.is_empty() {
-        "NetShift — Local DNS Engine Active".to_string()
-    } else {
-        format!("NetShift — {active_name}")
+    let format_tooltip = |name: &str| {
+        if name.is_empty() {
+            "NetShift — Local DNS Engine Active".to_string()
+        } else {
+            format!("NetShift — {name}")
+        }
     };
     let mut builder = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_tooltip(tooltip);
+        .with_tooltip(format_tooltip(&active_name));
     if let Some(icon) = make_icon() {
         builder = builder.with_icon(icon);
     }
-    let Ok(_tray) = builder.build() else {
+    let Ok(tray) = builder.build() else {
         return;
     };
 
@@ -148,6 +161,17 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
                 stop.store(true, Ordering::Relaxed);
                 let _ = ipc::send_request(&ipc::IpcRequest::Shutdown);
                 break;
+            }
+            if msg.message == WM_APP_SYNC {
+                let latest_active = load_store(&default_config_path())
+                    .ok()
+                    .and_then(|s| s.active_local_profile)
+                    .unwrap_or_default();
+                for (name, item) in &check_items {
+                    item.set_checked(name == &latest_active);
+                }
+                let _ = tray.set_tooltip(Some(format_tooltip(&latest_active)));
+                continue;
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);

@@ -61,17 +61,64 @@ object ServiceHelper {
             .build()
     }
 
+    private fun linkPropsHaveIpv6(lp: LinkProperties?): Boolean {
+        return lp?.linkAddresses?.any { la ->
+            val addr = la.address
+            addr is Inet6Address && !addr.isLinkLocalAddress && !addr.isLoopbackAddress
+        } ?: false
+    }
+
     fun hasActiveIpv6Route(ctx: Context): Boolean {
         return try {
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val net = cm.activeNetwork ?: return false
-            val lp: LinkProperties = cm.getLinkProperties(net) ?: return false
-            lp.linkAddresses.any { la ->
-                val addr = la.address
-                addr is Inet6Address && !addr.isLinkLocalAddress && !addr.isLoopbackAddress
-            }
+            linkPropsHaveIpv6(cm.getLinkProperties(net))
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    fun registerNetworkCallback(ctx: Context): ConnectivityManager.NetworkCallback? {
+        return try {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java)
+            var lastV6 = hasActiveIpv6Route(ctx)
+            var lastNetId: Long? = null
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    val v6 = hasActiveIpv6Route(ctx)
+                    val netId = network.networkHandle
+                    if (lastNetId != netId || lastV6 != v6) {
+                        lastNetId = netId
+                        lastV6 = v6
+                        NativeBridge.onNetworkChange(v6)
+                    }
+                }
+
+                override fun onLinkPropertiesChanged(
+                    network: android.net.Network,
+                    lp: LinkProperties
+                ) {
+                    val v6 = linkPropsHaveIpv6(lp)
+                    val netId = network.networkHandle
+                    if (lastNetId != netId || lastV6 != v6) {
+                        lastNetId = netId
+                        lastV6 = v6
+                        NativeBridge.onNetworkChange(v6)
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            cb
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun unregisterNetworkCallback(ctx: Context, cb: ConnectivityManager.NetworkCallback?) {
+        if (cb == null) return
+        try {
+            ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
         }
     }
 

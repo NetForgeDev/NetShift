@@ -375,6 +375,32 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_reloadConfig(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_onNetworkChange(
+    mut env: JNIEnv,
+    _cls: JClass,
+    has_ipv6: jboolean,
+) -> jstring {
+    let v6 = has_ipv6 != 0;
+    let mut st = match state_lock() {
+        Ok(g) => g,
+        Err(e) => return to_jstring(&mut env, &err_json(&e)),
+    };
+    st.has_ipv6 = v6;
+    if let Some(srv) = &st.server {
+        let active_name = st
+            .active_profile
+            .clone()
+            .or_else(|| st.store.active_local_profile.clone());
+        let prof = active_name
+            .as_deref()
+            .and_then(|n| st.store.profiles.iter().find(|p| p.name == n));
+        let cfg = build_android_engine_cfg(&st.config_path, &st.store, prof, st.has_ipv6);
+        srv.on_network_change(cfg);
+    }
+    to_jstring(&mut env, &ok_json("Network state refreshed"))
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_getStatusJson(
     mut env: JNIEnv,
     _cls: JClass,

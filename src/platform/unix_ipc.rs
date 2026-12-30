@@ -62,6 +62,7 @@ pub fn is_daemon_alive() -> bool {
 pub async fn run_ipc_server<F, Fut>(
     handler: Arc<F>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    stop_notify: Arc<tokio::sync::Notify>,
 ) -> Result<(), String>
 where
     F: Fn(IpcRequest) -> Fut + Send + Sync + 'static,
@@ -85,13 +86,13 @@ where
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
+        let notified = stop_notify.notified();
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
         let accept_res = tokio::select! {
             r = listener.accept() => Some(r),
-            _ = async {
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-            } => None,
+            _ = notified => None,
         };
         let Some(Ok((mut stream, _))) = accept_res else {
             continue;

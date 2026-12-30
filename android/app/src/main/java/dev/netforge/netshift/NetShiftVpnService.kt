@@ -11,6 +11,7 @@ class NetShiftVpnService : VpnService() {
     }
 
     private var tunPfd: ParcelFileDescriptor? = null
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ServiceHelper.ACTION_STOP) {
@@ -28,6 +29,9 @@ class NetShiftVpnService : VpnService() {
         // Start core DNS server & establish DNS-only TUN interface
         NativeBridge.startLocalListener(profile, port, hasV6)
         establishTun(hasV6)
+        if (networkCallback == null) {
+            networkCallback = ServiceHelper.registerNetworkCallback(this)
+        }
 
         val label = if (profile.isBlank()) "Hosts / Adblock" else profile
         val notif = ServiceHelper.buildNotification(
@@ -85,6 +89,8 @@ class NetShiftVpnService : VpnService() {
 
     fun forceStopNow() {
         activeInstance = null
+        ServiceHelper.unregisterNetworkCallback(this, networkCallback)
+        networkCallback = null
         // 1. Detach & close Rust's duped TUN FD synchronously first
         NativeBridge.stopEngine()
         // 2. Close Android's original ParcelFileDescriptor so kernel tears down tun0 immediately

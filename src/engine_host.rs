@@ -517,6 +517,16 @@ pub fn run_headless_engine(
     stop: Arc<AtomicBool>,
     clear_saved_on_stop: Arc<AtomicBool>,
 ) {
+    let stop_notify = Arc::new(tokio::sync::Notify::new());
+    run_headless_engine_with_notify(host_mode, stop, stop_notify, clear_saved_on_stop);
+}
+
+pub fn run_headless_engine_with_notify(
+    host_mode: &str,
+    stop: Arc<AtomicBool>,
+    stop_notify: Arc<tokio::sync::Notify>,
+    clear_saved_on_stop: Arc<AtomicBool>,
+) {
     let cfg_path = default_config_path();
     // Emergency panic hook: guarantee dangling 127.53.53.x DNS is restored even on unexpected panic
     let panic_cfg = cfg_path.clone();
@@ -776,11 +786,13 @@ pub fn run_headless_engine(
 
     let ipc_state = state.clone();
     let ipc_stop = stop.clone();
+    let ipc_notify = stop_notify.clone();
     let ipc_clear = clear_saved_on_stop.clone();
     let ipc_skip_cleanup = skip_adapter_cleanup.clone();
     let handler = Arc::new(move |req: IpcRequest| {
         let st_arc = ipc_state.clone();
         let stop_arc = ipc_stop.clone();
+        let notify_arc = ipc_notify.clone();
         let clear_arc = ipc_clear.clone();
         let skip_arc = ipc_skip_cleanup.clone();
         async move {
@@ -852,6 +864,7 @@ pub fn run_headless_engine(
                     skip_arc.store(true, Ordering::Relaxed);
                     clear_arc.store(false, Ordering::Relaxed);
                     stop_arc.store(true, Ordering::Relaxed);
+                    notify_arc.notify_waiters();
                     if is_tray_worker {
                         tray::wake_and_quit_tray();
                     }
@@ -863,6 +876,7 @@ pub fn run_headless_engine(
                     // Cleanly restore adapter DNS on exit while keeping active_local_profile so reopening NetShift resumes automatically
                     clear_arc.store(false, Ordering::Relaxed);
                     stop_arc.store(true, Ordering::Relaxed);
+                    notify_arc.notify_waiters();
                     if is_tray_worker {
                         tray::wake_and_quit_tray();
                     }
@@ -882,11 +896,16 @@ pub fn run_headless_engine(
                                 g.store = s;
                                 match g.ensure_server_matches_store(has_v6, &adapters) {
                                     Ok(_) => {
-                                        if is_tray_worker && g.server.is_none() {
-                                            skip_arc.store(true, Ordering::Relaxed);
-                                            clear_arc.store(false, Ordering::Relaxed);
-                                            stop_arc.store(true, Ordering::Relaxed);
-                                            tray::wake_and_quit_tray();
+                                        if is_tray_worker {
+                                            if g.server.is_none() {
+                                                skip_arc.store(true, Ordering::Relaxed);
+                                                clear_arc.store(false, Ordering::Relaxed);
+                                                stop_arc.store(true, Ordering::Relaxed);
+                                                notify_arc.notify_waiters();
+                                                tray::wake_and_quit_tray();
+                                            } else {
+                                                tray::notify_tray_sync();
+                                            }
                                         }
                                         IpcResponse::Ok {
                                             message: "Engine configuration reloaded".into(),
@@ -905,11 +924,16 @@ pub fn run_headless_engine(
                         match g.apply_profile_by_name(&name) {
                             Ok(message) => {
                                 // If switched to Plain DNS / Native DoH, exit Tray Worker cleanly
-                                if is_tray_worker && g.server.is_none() {
-                                    skip_arc.store(true, Ordering::Relaxed);
-                                    clear_arc.store(false, Ordering::Relaxed);
-                                    stop_arc.store(true, Ordering::Relaxed);
-                                    tray::wake_and_quit_tray();
+                                if is_tray_worker {
+                                    if g.server.is_none() {
+                                        skip_arc.store(true, Ordering::Relaxed);
+                                        clear_arc.store(false, Ordering::Relaxed);
+                                        stop_arc.store(true, Ordering::Relaxed);
+                                        notify_arc.notify_waiters();
+                                        tray::wake_and_quit_tray();
+                                    } else {
+                                        tray::notify_tray_sync();
+                                    }
                                 }
                                 IpcResponse::Ok { message }
                             }
@@ -923,11 +947,16 @@ pub fn run_headless_engine(
                     } => {
                         let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
                         let res = g.reset_adapter(&adapter, reset_ip, reset_dns);
-                        if is_tray_worker && g.server.is_none() {
-                            skip_arc.store(true, Ordering::Relaxed);
-                            clear_arc.store(false, Ordering::Relaxed);
-                            stop_arc.store(true, Ordering::Relaxed);
-                            tray::wake_and_quit_tray();
+                        if is_tray_worker {
+                            if g.server.is_none() {
+                                skip_arc.store(true, Ordering::Relaxed);
+                                clear_arc.store(false, Ordering::Relaxed);
+                                stop_arc.store(true, Ordering::Relaxed);
+                                notify_arc.notify_waiters();
+                                tray::wake_and_quit_tray();
+                            } else {
+                                tray::notify_tray_sync();
+                            }
                         }
                         match res {
                             Ok(message) => IpcResponse::Ok { message },
@@ -977,7 +1006,7 @@ pub fn run_headless_engine(
         }
     });
 
-    if let Err(e) = ipc_rt.block_on(run_ipc_server(handler, stop.clone())) {
+    if let Err(e) = ipc_rt.block_on(run_ipc_server(handler, stop.clone(), stop_notify)) {
         logger.log_error("IPC", &e);
     }
 

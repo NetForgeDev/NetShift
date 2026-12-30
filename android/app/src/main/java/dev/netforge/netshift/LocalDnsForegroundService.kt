@@ -10,10 +10,13 @@ import android.os.IBinder
  */
 class LocalDnsForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ServiceHelper.ACTION_STOP) {
             NativeBridge.stopEngine()
+            ServiceHelper.unregisterNetworkCallback(this, networkCallback)
+            networkCallback = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             ServiceHelper.requestTileRefresh(this)
@@ -27,6 +30,9 @@ class LocalDnsForegroundService : Service() {
         val hasV6 = ServiceHelper.hasActiveIpv6Route(this)
 
         NativeBridge.startLocalListener(profile, port, hasV6)
+        if (networkCallback == null) {
+            networkCallback = ServiceHelper.registerNetworkCallback(this)
+        }
         val label = if (profile.isBlank()) "Hosts / Adblock" else profile
         val notif = ServiceHelper.buildNotification(
             this,
@@ -41,6 +47,8 @@ class LocalDnsForegroundService : Service() {
 
     override fun onDestroy() {
         NativeBridge.stopEngine()
+        ServiceHelper.unregisterNetworkCallback(this, networkCallback)
+        networkCallback = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         ServiceHelper.requestTileRefresh(this)
         super.onDestroy()

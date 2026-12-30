@@ -11,6 +11,7 @@ object NativeBridge {
     external fun detachTunFd(): String
     external fun stopEngine(): String
     external fun reloadConfig(): String
+    external fun onNetworkChange(hasIpv6: Boolean): String
     external fun getStatusJson(): String
     external fun getLogsJson(): String
     external fun setLogEnabled(enabled: Boolean): String

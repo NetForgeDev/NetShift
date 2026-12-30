@@ -764,18 +764,16 @@ async fn query_candidates_async(
     }
 
     if cfg.strategy == UpstreamStrategy::Parallel && healthy.len() >= 2 {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
-        let top2 = healthy[..2].to_vec();
-        for ep in top2 {
+        let mut join_set = tokio::task::JoinSet::new();
+        for ep in healthy[..2].iter().cloned() {
             let q = query.to_vec();
             let poison = cfg.poison_ips.clone();
             let sh = shared.clone();
-            let tx = tx.clone();
-            tokio::spawn(async move {
+            join_set.spawn(async move {
                 let ek = ep_key(&ep);
                 let tag = ep.kind.tag();
                 let t0 = Instant::now();
-                let res = match query_endpoint_async(&ep, &q).await {
+                match query_endpoint_async(&ep, &q).await {
                     Ok(resp) => match validate_upstream_response(resp, &poison, tag) {
                         Ok(ok) => {
                             mark_ok(&sh, &ek);
@@ -788,16 +786,18 @@ async fn query_candidates_async(
                         mark_fail(&sh, ek);
                         Err((tag, e))
                     }
-                };
-                let _ = tx.send(res).await;
+                }
             });
         }
-        drop(tx);
         let mut last_err = None;
-        while let Some(res) = rx.recv().await {
-            match res {
-                Ok(hit) => return Ok(hit),
-                Err(e) => last_err = Some(e),
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(Ok(hit)) => {
+                    join_set.abort_all();
+                    return Ok(hit);
+                }
+                Ok(Err(e)) => last_err = Some(e),
+                Err(_) => {}
             }
         }
         for ep in healthy.into_iter().skip(2) {

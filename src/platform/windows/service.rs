@@ -146,13 +146,19 @@ define_windows_service!(ffi_service_main, service_main);
 
 fn service_main(_args: Vec<OsString>) {
     let stop = Arc::new(AtomicBool::new(false));
+    let stop_notify = Arc::new(tokio::sync::Notify::new());
     let clear_saved_on_stop = Arc::new(AtomicBool::new(false));
-    let (stop_ctrl, clear_ctrl) = (stop.clone(), clear_saved_on_stop.clone());
+    let (stop_ctrl, notify_ctrl, clear_ctrl) = (
+        stop.clone(),
+        stop_notify.clone(),
+        clear_saved_on_stop.clone(),
+    );
     let Ok(status_h) = service_control_handler::register(SERVICE_NAME, move |ctrl| match ctrl {
         ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown => {
             // Restore adapter DNS cleanly on stop/shutdown while preserving active_local_profile for next start/boot
             clear_ctrl.store(false, Ordering::Relaxed);
             stop_ctrl.store(true, Ordering::Relaxed);
+            notify_ctrl.notify_waiters();
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -176,7 +182,12 @@ fn service_main(_args: Vec<OsString>) {
     };
     set_state(ServiceState::Running);
 
-    crate::engine_host::run_headless_engine("service", stop, clear_saved_on_stop);
+    crate::engine_host::run_headless_engine_with_notify(
+        "service",
+        stop,
+        stop_notify,
+        clear_saved_on_stop,
+    );
 
     set_state(ServiceState::Stopped);
 }
