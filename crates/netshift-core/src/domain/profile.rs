@@ -38,6 +38,24 @@ impl UpstreamStrategy {
             Self::Adaptive => "Adaptive (Live EWMA)",
         }
     }
+
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::Parallel,
+            2 => Self::LoadBalance,
+            3 => Self::Adaptive,
+            _ => Self::Failover,
+        }
+    }
+
+    pub const fn to_index(self) -> i32 {
+        match self {
+            Self::Failover => 0,
+            Self::Parallel => 1,
+            Self::LoadBalance => 2,
+            Self::Adaptive => 3,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -151,6 +169,26 @@ impl DnsEndpointKind {
             Self::DoT => "DoT",
             Self::DoQ => "DoQ",
             Self::Proxy => "PROXY",
+        }
+    }
+
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::DoH,
+            2 => Self::DoT,
+            3 => Self::DoQ,
+            4 => Self::Proxy,
+            _ => Self::Plain,
+        }
+    }
+
+    pub const fn to_index(self) -> i32 {
+        match self {
+            Self::Plain => 0,
+            Self::DoH => 1,
+            Self::DoT => 2,
+            Self::DoQ => 3,
+            Self::Proxy => 4,
         }
     }
 }

@@ -357,7 +357,7 @@ pub fn sync_palette(app: &AppWindow, st: &AppState, query: &str) {
     let builtins = [
         (
             "cmd:flush",
-            "Flush Windows DNS Cache",
+            "Flush System DNS Cache",
             "Clear system resolver cache",
             "ACTION",
         ),
@@ -451,7 +451,7 @@ pub fn sync_all_ui(app: &AppWindow, st: &AppState) {
     app.set_adapter_names(ModelRc::new(VecModel::from(adp_opts)));
     app.set_selected_adapter_idx(st.selected_adapter_idx as i32);
 
-    let mut route_opts: Vec<SharedString> = vec!["Automatic (Windows Default)".into()];
+    let mut route_opts: Vec<SharedString> = vec!["Automatic (OS Default)".into()];
     route_opts.extend(
         st.adapters
             .iter()

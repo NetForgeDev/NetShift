@@ -43,16 +43,6 @@ use crate::storage::{
 };
 use crate::updater::{CURRENT_VERSION, REPO_URL, check_latest_release, download_and_apply_update};
 
-const fn dns_kind_from_idx(idx: i32) -> DnsEndpointKind {
-    match idx {
-        1 => DnsEndpointKind::DoH,
-        2 => DnsEndpointKind::DoT,
-        3 => DnsEndpointKind::DoQ,
-        4 => DnsEndpointKind::Proxy,
-        _ => DnsEndpointKind::Plain,
-    }
-}
-
 fn non_empty_proxy(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then_some(trimmed)
@@ -85,7 +75,7 @@ fn update_editor_suggestions(app: &AppWindow, st: &AppState, field_idx: i32, que
         app.set_ed_suggestions(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         return;
     };
-    let kind = dns_kind_from_idx(app.get_ed_new_kind_idx());
+    let kind = DnsEndpointKind::from_index(app.get_ed_new_kind_idx());
     let items: Vec<SharedString> = suggestions_for(field, query, kind, &st.store.learned)
         .into_iter()
         .map(SharedString::from)
@@ -160,12 +150,7 @@ fn open_editor_for(
         } else {
             0
         });
-        app.set_ed_strategy_idx(match p.strategy {
-            UpstreamStrategy::Failover => 0,
-            UpstreamStrategy::Parallel => 1,
-            UpstreamStrategy::LoadBalance => 2,
-            UpstreamStrategy::Adaptive => 3,
-        });
+        app.set_ed_strategy_idx(p.strategy.to_index());
         match &p.auto_trigger {
             AutoTrigger::Manual => {
                 app.set_ed_trigger_idx(0);
@@ -1336,7 +1321,7 @@ fn wire_profile_and_editor_callbacks(app: &AppWindow, state: &Arc<Mutex<AppState
         let st_arc = state.clone();
         app.on_editor_add_dns(move || {
             let Some(app) = weak.upgrade() else { return };
-            let kind = dns_kind_from_idx(app.get_ed_new_kind_idx());
+            let kind = DnsEndpointKind::from_index(app.get_ed_new_kind_idx());
             let ep = DnsEndpoint {
                 enabled: true,
                 kind,
@@ -1369,13 +1354,7 @@ fn wire_profile_and_editor_callbacks(app: &AppWindow, state: &Arc<Mutex<AppState
                 && let Some(ep) = st.ed_dns_list.get(i).cloned()
             {
                 st.ed_editing_dns_idx = Some(i);
-                app.set_ed_new_kind_idx(match ep.kind {
-                    DnsEndpointKind::Plain => 0,
-                    DnsEndpointKind::DoH => 1,
-                    DnsEndpointKind::DoT => 2,
-                    DnsEndpointKind::DoQ => 3,
-                    DnsEndpointKind::Proxy => 4,
-                });
+                app.set_ed_new_kind_idx(ep.kind.to_index());
                 app.set_ed_new_target(ep.target.into());
                 app.set_ed_new_secondary(ep.secondary.into());
                 sync_editor_dns(&app, &st);
@@ -1559,7 +1538,7 @@ fn save_editor_profile(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>) {
         let Ok(mut st) = st_arc.lock() else { return };
         let mut dns_list = st.ed_dns_list.clone();
         if !app.get_ed_new_target().trim().is_empty() {
-            let kind = dns_kind_from_idx(app.get_ed_new_kind_idx());
+            let kind = DnsEndpointKind::from_index(app.get_ed_new_kind_idx());
             let ep = DnsEndpoint {
                 enabled: true,
                 kind,
@@ -1623,12 +1602,7 @@ fn save_editor_profile(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>) {
                 gateway: gw6,
             },
             dns_list,
-            strategy: match app.get_ed_strategy_idx() {
-                1 => UpstreamStrategy::Parallel,
-                2 => UpstreamStrategy::LoadBalance,
-                3 => UpstreamStrategy::Adaptive,
-                _ => UpstreamStrategy::Failover,
-            },
+            strategy: UpstreamStrategy::from_index(app.get_ed_strategy_idx()),
             use_local_engine: app.get_ed_use_local(),
             auto_trigger,
             pinned: app.get_ed_pinned(),

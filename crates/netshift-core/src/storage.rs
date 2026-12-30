@@ -709,6 +709,19 @@ pub const fn current_os_tag() -> &'static str {
     }
 }
 
+/// Parses a semver tag like `v2.9.2` or `2.9.2-rc1` into `(major, minor, patch)`.
+pub fn parse_semver(raw: &str) -> (u64, u64, u64) {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean
+        .split('.')
+        .filter_map(|p| p.split('-').next()?.parse::<u64>().ok());
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
 /// Serializes a clean, cross-OS portable backup JSON (stripping transient runtime bindings).
 pub fn export_backup_json(store: &ProfileStore) -> Result<String, StorageError> {
     let mut clean = store.clone();

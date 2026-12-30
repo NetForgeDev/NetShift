@@ -900,18 +900,6 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_importBackupJson(
     to_jstring(&mut env, &ok_json("Portable backup restored"))
 }
 
-fn parse_semver(raw: &str) -> (u64, u64, u64) {
-    let clean = raw.trim().trim_start_matches(['v', 'V']);
-    let mut parts = clean
-        .split('.')
-        .filter_map(|p| p.split('-').next()?.parse::<u64>().ok());
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
-}
-
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_checkLatestRelease(
     mut env: JNIEnv,
@@ -950,7 +938,7 @@ pub extern "system" fn Java_dev_netforge_netshift_NativeBridge_checkLatestReleas
         .unwrap_or("https://github.com/NetForgeDev/NetShift/releases");
     let current = env!("CARGO_PKG_VERSION");
 
-    if parse_semver(tag) <= parse_semver(current) {
+    if netshift_core::storage::parse_semver(tag) <= netshift_core::storage::parse_semver(current) {
         let out = serde_json::json!({
             "ok": true,
             "available": false,

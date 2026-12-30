@@ -7,7 +7,7 @@ use netshift_core::ureq;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-pub use crate::storage::build_http_agent;
+pub use crate::storage::{build_http_agent, parse_semver};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = "https://github.com/NetForgeDev/NetShift";
@@ -37,18 +37,6 @@ struct GhRelease {
     body: String,
     #[serde(default)]
     assets: Vec<GhAsset>,
-}
-
-fn parse_semver(raw: &str) -> (u64, u64, u64) {
-    let clean = raw.trim().trim_start_matches(['v', 'V']);
-    let mut parts = clean
-        .split('.')
-        .filter_map(|p| p.split('-').next()?.parse::<u64>().ok());
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -291,4 +279,35 @@ pub fn download_and_apply_update(
     }
     Command::new(&exe).spawn().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_manifest_lookup_handles_binary_prefix_and_case() {
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sums = format!(
+            "deadbeef  short.exe\n{hash}  *NetShift-Windows-Setup.exe\n{hash}  NetShift-Linux-x86_64.tar.gz\n"
+        );
+        assert_eq!(
+            find_expected_sha256(&sums, "netshift-windows-setup.exe").as_deref(),
+            Some(hash)
+        );
+        assert_eq!(
+            find_expected_sha256(&sums, "NetShift-Linux-x86_64.tar.gz").as_deref(),
+            Some(hash)
+        );
+        assert!(find_expected_sha256(&sums, "short.exe").is_none());
+        assert!(find_expected_sha256(&sums, "missing.zip").is_none());
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }

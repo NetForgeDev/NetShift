@@ -18,7 +18,6 @@ use super::inspect::{WinAdapterInfo, list_adapters_with_luids};
 use crate::domain::matcher::{AdapterKind, classify_adapter, is_local_engine_dns};
 use crate::domain::profile::{DnsEndpointKind, DnsPair, NetworkProfile, ProfileMode};
 use crate::platform::{AdapterSnapshot, PlatformError};
-use crate::storage::{clear_emergency_snapshot, load_emergency_snapshot};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -273,15 +272,12 @@ pub fn reset_dangling_local_dns(recorded_adapter: Option<&str>) {
 }
 
 pub fn restore_emergency_or_reset(config_path: &Path, recorded_adapter: Option<&str>) {
-    if let Some(em) = load_emergency_snapshot(config_path) {
-        let snap = AdapterSnapshot {
-            adapter_name: em.adapter_name,
-            previous_state: em.previous_state,
-        };
-        let _ = restore_snapshot(&snap);
-        clear_emergency_snapshot(config_path);
-    }
-    reset_dangling_local_dns(recorded_adapter);
+    crate::platform::restore_emergency_or_reset_with(
+        config_path,
+        recorded_adapter,
+        restore_snapshot,
+        reset_dangling_local_dns,
+    );
 }
 
 pub fn reset_adapter(

@@ -31,6 +31,18 @@ pub fn suggestions_for(
     kind: DnsEndpointKind,
     learned: &LearnedHistory,
 ) -> Vec<String> {
+    if matches!(field, SuggestField::DnsTarget | SuggestField::DnsSecondary) {
+        let mut items =
+            learned.endpoint_suggestions(kind, matches!(field, SuggestField::DnsSecondary), query);
+        let limit = if items.iter().any(|s| s.len() > 22) {
+            2
+        } else {
+            4
+        };
+        items.truncate(limit);
+        return items;
+    }
+
     let (learned_slice, defaults): (&[String], &[&str]) = match field {
         SuggestField::Mask4 => (
             &learned.subnets,
@@ -47,70 +59,7 @@ pub fn suggestions_for(
         ),
         SuggestField::Prefix6 => (&[], &["64", "48", "56", "128"]),
         SuggestField::Gw6 => (&[], &["fe80::1", "2001:db8::1"]),
-        SuggestField::DnsTarget => match kind {
-            DnsEndpointKind::Plain => (
-                &learned.dns4,
-                &[
-                    "1.1.1.1",
-                    "1.0.0.1",
-                    "8.8.8.8",
-                    "8.8.4.4",
-                    "9.9.9.9",
-                    "94.140.14.14",
-                ],
-            ),
-            DnsEndpointKind::DoH => (
-                &learned.doh_urls,
-                &[
-                    "https://cloudflare-dns.com/dns-query",
-                    "https://dns.google/dns-query",
-                    "https://dns.quad9.net/dns-query",
-                    "https://dns.adguard-dns.com/dns-query",
-                ],
-            ),
-            DnsEndpointKind::DoT | DnsEndpointKind::DoQ => (
-                &learned.dot_hosts,
-                &[
-                    "one.one.one.one:853",
-                    "dns.google:853",
-                    "dns.quad9.net:853",
-                    "dns.adguard-dns.com:853",
-                ],
-            ),
-            DnsEndpointKind::Proxy => (
-                &learned.proxies,
-                &[
-                    "socks5://127.0.0.1:2080",
-                    "socks5://127.0.0.1:3080",
-                    "socks5://127.0.0.1:10808",
-                    "http://127.0.0.1:10809",
-                ],
-            ),
-        },
-        SuggestField::DnsSecondary => match kind {
-            DnsEndpointKind::Proxy => (
-                &learned.doh_urls,
-                &[
-                    "https://1.1.1.1/dns-query",
-                    "https://cloudflare-dns.com/dns-query",
-                    "8.8.8.8:53",
-                    "1.1.1.1:53",
-                ],
-            ),
-            DnsEndpointKind::DoH | DnsEndpointKind::DoT | DnsEndpointKind::DoQ => (
-                &learned.dns4,
-                &["1.1.1.1", "8.8.8.8", "9.9.9.9", "94.140.14.14"],
-            ),
-            DnsEndpointKind::Plain => (
-                &learned.dns6,
-                &[
-                    "2606:4700:4700::1111",
-                    "2606:4700:4700::1001",
-                    "2001:4860:4860::8888",
-                    "2620:fe::fe",
-                ],
-            ),
-        },
+        SuggestField::DnsTarget | SuggestField::DnsSecondary => unreachable!(),
     };
 
     let q = query.trim().to_ascii_lowercase();

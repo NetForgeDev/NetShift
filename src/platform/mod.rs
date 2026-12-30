@@ -59,6 +59,27 @@ pub struct AdapterSnapshot {
     pub previous_state: AdapterState,
 }
 
+/// Shared emergency recovery flow across Windows, Linux, and macOS backends.
+pub fn restore_emergency_or_reset_with<F, G>(
+    config_path: &std::path::Path,
+    recorded_adapter: Option<&str>,
+    restore_fn: F,
+    reset_dangling_fn: G,
+) where
+    F: FnOnce(&AdapterSnapshot) -> Result<(), PlatformError>,
+    G: FnOnce(Option<&str>),
+{
+    if let Some(em) = crate::storage::load_emergency_snapshot(config_path) {
+        let snap = AdapterSnapshot {
+            adapter_name: em.adapter_name,
+            previous_state: em.previous_state,
+        };
+        let _ = restore_fn(&snap);
+        crate::storage::clear_emergency_snapshot(config_path);
+    }
+    reset_dangling_fn(recorded_adapter);
+}
+
 pub trait NetworkBackend: Send + Sync {
     fn is_elevated(&self) -> bool;
     fn list_adapters(&self) -> Result<Vec<AdapterState>, PlatformError>;
