@@ -4,9 +4,44 @@ use std::process::Command;
 
 use crate::platform::PlatformError;
 
-pub fn current_wifi_ssid() -> Option<String> {
+fn sh_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+fn applescript_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn wifi_device_name() -> Option<String> {
     let out = Command::new("networksetup")
-        .args(["-getairportnetwork", "en0"])
+        .args(["-listallhardwareports"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut is_wifi = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(port) = t.strip_prefix("Hardware Port:") {
+            let low = port.trim().to_ascii_lowercase();
+            is_wifi = low.contains("wi-fi") || low.contains("airport");
+        } else if is_wifi && let Some(dev) = t.strip_prefix("Device:") {
+            let d = dev.trim();
+            if !d.is_empty() {
+                return Some(d.to_string());
+            }
+            is_wifi = false;
+        }
+    }
+    None
+}
+
+pub fn current_wifi_ssid() -> Option<String> {
+    let dev = wifi_device_name().unwrap_or_else(|| "en0".into());
+    let out = Command::new("networksetup")
+        .args(["-getairportnetwork", &dev])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -33,9 +68,13 @@ pub fn open_adapter_settings(_adapter_name: &str) -> Result<(), PlatformError> {
 
 pub fn relaunch_as_admin() -> Result<(), PlatformError> {
     let exe = std::env::current_exe()?;
+    let cmd = format!(
+        "{} >/dev/null 2>&1 &",
+        sh_single_quote(&exe.to_string_lossy())
+    );
     let script = format!(
-        "do shell script \"'{}' >/dev/null 2>&1 &\" with administrator privileges",
-        exe.display()
+        "do shell script \"{}\" with administrator privileges",
+        applescript_escape(&cmd)
     );
     Command::new("osascript").args(["-e", &script]).spawn()?;
     Ok(())
@@ -110,7 +149,8 @@ pub fn set_gui_autostart(enabled: bool) -> Result<(), PlatformError> {
 
 pub fn pick_save_json_file(default_name: &str) -> Option<PathBuf> {
     let script = format!(
-        "POSIX path of (choose file name with prompt \"Export NetShift Backup\" default name \"{default_name}\")"
+        "POSIX path of (choose file name with prompt \"Export NetShift Backup\" default name \"{}\")",
+        applescript_escape(default_name)
     );
     let out = Command::new("osascript")
         .args(["-e", &script])

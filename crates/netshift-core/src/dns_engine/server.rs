@@ -774,10 +774,12 @@ async fn query_candidates_async(
             tokio::spawn(async move {
                 let ek = ep_key(&ep);
                 let tag = ep.kind.tag();
+                let t0 = Instant::now();
                 let res = match query_endpoint_async(&ep, &q).await {
                     Ok(resp) => match validate_upstream_response(resp, &poison, tag) {
                         Ok(ok) => {
                             mark_ok(&sh, &ek);
+                            record_ewma(&sh, &ek, t0.elapsed().as_millis().max(1) as f32);
                             Ok((tag, ok))
                         }
                         Err(err) => Err(err),
@@ -1072,17 +1074,7 @@ async fn resolve_query_core(
             return (pkt, pref_tag, "OK", elapsed);
         }
         let (route, res) = match action {
-            GroupAction::Bypass => ("LIST-BYP", resolve_direct_bypass_async(&cfg, query).await),
-            GroupAction::ForwardDns { server } => {
-                ("LIST-DNS", forward_custom_dns_async(server, query).await)
-            }
-            GroupAction::ForwardProxy {
-                proxy_url,
-                upstream,
-            } => (
-                "LIST-PRX",
-                forward_via_proxy_async(proxy_url, upstream, query).await,
-            ),
+            GroupAction::Block => ("ADBLOCK", Ok(build_block_response(query, &q))),
             GroupAction::ResolveAlias { targets } => (
                 "LIST-ALIAS",
                 resolve_alias_targets_async(
@@ -1096,7 +1088,27 @@ async fn resolve_query_core(
                 )
                 .await,
             ),
-            GroupAction::Block => ("ADBLOCK", Ok(build_block_response(query, &q))),
+            other => {
+                let tag = match other {
+                    GroupAction::Bypass => "LIST-BYP",
+                    GroupAction::ForwardDns { .. } => "LIST-DNS",
+                    GroupAction::ForwardProxy { .. } => "LIST-PRX",
+                    _ => "ENGINE",
+                };
+                let mut ecs_buf = Vec::new();
+                let up_q = prepare_upstream_query(&cfg, query, &mut ecs_buf);
+                (
+                    tag,
+                    resolve_with_route_override(
+                        &shared,
+                        &cfg,
+                        grp_route.as_ref(),
+                        up_q,
+                        skip_proxy_req,
+                    )
+                    .await,
+                )
+            }
         };
         let elapsed = ms();
         return match res {
@@ -1393,7 +1405,11 @@ fn spawn_async_tcp(
                 {
                     return;
                 }
-                let mut pkt = vec![0u8; u16::from_be_bytes(lb) as usize];
+                let qlen = u16::from_be_bytes(lb) as usize;
+                if !(12..=4096).contains(&qlen) {
+                    return;
+                }
+                let mut pkt = vec![0u8; qlen];
                 if tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut pkt))
                     .await
                     .is_err()

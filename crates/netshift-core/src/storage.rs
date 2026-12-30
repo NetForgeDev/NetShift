@@ -415,6 +415,14 @@ pub fn is_portable_mode() -> bool {
     dir.join(".portable").exists() || dir.join("netshift.json").exists()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_unix_root() -> bool {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() == 0 }
+}
+
 pub fn default_config_path() -> PathBuf {
     if is_portable_mode()
         && let Ok(exe) = std::env::current_exe()
@@ -430,9 +438,9 @@ pub fn default_config_path() -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
-        let sys = PathBuf::from("/Library/Application Support/NetShift");
-        if sys.exists() || std::fs::create_dir_all(&sys).is_ok() {
-            return sys.join("config.json");
+        let sys_cfg = PathBuf::from("/Library/Application Support/NetShift/config.json");
+        if sys_cfg.exists() || is_unix_root() {
+            return sys_cfg;
         }
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home)
@@ -444,9 +452,9 @@ pub fn default_config_path() -> PathBuf {
     }
     #[cfg(target_os = "linux")]
     {
-        let sys = PathBuf::from("/var/lib/netshift");
-        if sys.exists() || std::fs::create_dir_all(&sys).is_ok() {
-            return sys.join("config.json");
+        let sys_cfg = PathBuf::from("/var/lib/netshift/config.json");
+        if sys_cfg.exists() || is_unix_root() {
+            return sys_cfg;
         }
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
             return PathBuf::from(xdg).join("netshift").join("config.json");
@@ -467,6 +475,7 @@ pub fn emergency_snapshot_path(config_path: &Path) -> PathBuf {
 
 pub fn load_store(path: &Path) -> Result<ProfileStore, StorageError> {
     if !path.exists() {
+        #[cfg(windows)]
         if !is_portable_mode()
             && let Some(ad) = std::env::var_os("APPDATA")
         {

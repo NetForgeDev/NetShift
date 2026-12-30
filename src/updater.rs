@@ -214,7 +214,10 @@ pub fn download_and_apply_update(
         if bytes.len() < 2 || &bytes[0..2] != b"MZ" {
             return Err("Downloaded installer is not a valid Windows executable.".into());
         }
-        let installer = std::env::temp_dir().join("NetShift-Setup.exe");
+        let tmp_dir = std::env::temp_dir().join(format!("netshift-setup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+        let installer = tmp_dir.join("NetShift-Setup.exe");
         fs::write(&installer, &bytes).map_err(|e| e.to_string())?;
         Command::new(&installer)
             .arg("/S")

@@ -78,7 +78,13 @@ fn read_arp_table() -> HashMap<(u32, Ipv4Addr), String> {
         return map;
     }
     let tbl = unsafe { &*buf.as_ptr().cast::<MIB_IPNETTABLE>() };
-    let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+    let hdr_offset = (tbl.table.as_ptr() as usize).saturating_sub(buf.as_ptr() as usize);
+    let max_rows = (size as usize)
+        .min(std::mem::size_of_val(&buf))
+        .saturating_sub(hdr_offset)
+        / std::mem::size_of_val(&tbl.table[0]);
+    let row_count = (tbl.dwNumEntries as usize).min(max_rows);
+    let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), row_count) };
     for row in rows {
         let len = (row.dwPhysAddrLen as usize).min(row.bPhysAddr.len());
         if let Some(mac) = format_mac(&row.bPhysAddr[..len]) {
@@ -140,7 +146,7 @@ fn read_static_dns<T: FromStr>(service: &str, guid: &str) -> (bool, Vec<T>) {
 
 pub fn list_adapters_with_luids() -> Result<Vec<WinAdapterInfo>, PlatformError> {
     let mut len = 16 * 1024u32;
-    let mut buf = vec![0u8; len as usize];
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
     let flags = GAA_FLAG_INCLUDE_GATEWAYS;
     let mut ret = unsafe {
         GetAdaptersAddresses(
@@ -152,7 +158,7 @@ pub fn list_adapters_with_luids() -> Result<Vec<WinAdapterInfo>, PlatformError> 
         )
     };
     if ret == ERROR_BUFFER_OVERFLOW.0 {
-        buf.resize(len as usize, 0);
+        buf.resize((len as usize).div_ceil(8), 0);
         ret = unsafe {
             GetAdaptersAddresses(
                 AF_UNSPEC.0 as u32,
@@ -285,7 +291,7 @@ pub fn default_active_from(adapters: &[WinAdapterInfo]) -> Option<String> {
         sin_port: 80u16.to_be(),
         ..Default::default()
     };
-    dst.sin_addr.S_un.S_addr = u32::from(Ipv4Addr::new(8, 8, 8, 8)).to_be();
+    dst.sin_addr.S_un.S_addr = u32::from_ne_bytes(Ipv4Addr::new(8, 8, 8, 8).octets());
     let mut best_idx = 0u32;
     if unsafe { GetBestInterfaceEx((&dst as *const SOCKADDR_IN).cast(), &mut best_idx) }
         == ERROR_SUCCESS.0

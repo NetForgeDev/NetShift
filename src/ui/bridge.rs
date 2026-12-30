@@ -1027,7 +1027,7 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                     });
                 }
                 PendingConfirm::RestoreBackup(restored) => {
-                    let missing_jobs: Vec<(usize, String, String)> = if let Ok(mut st) =
+                    let missing_jobs: Vec<(String, String, String)> = if let Ok(mut st) =
                         st_arc.lock()
                     {
                         let active_p = st.store.active_local_profile.clone();
@@ -1048,19 +1048,18 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                         st.store
                             .rule_groups
                             .iter()
-                            .enumerate()
-                            .filter(|(_, g)| {
+                            .filter(|g| {
                                 g.enabled
                                     && !g.source_url.trim().is_empty()
                                     && !blocklist_file_path(&st.config_path, &g.id).exists()
                             })
-                            .map(|(i, g)| {
+                            .map(|g| {
                                 let gid = if g.id.is_empty() {
                                     sanitize_group_id(&g.name)
                                 } else {
                                     g.id.clone()
                                 };
-                                (i, gid, g.source_url.clone())
+                                (gid, g.name.clone(), g.source_url.clone())
                             })
                             .collect()
                     } else {
@@ -1088,17 +1087,19 @@ fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<Mutex<AppSta
                         std::thread::spawn(move || {
                             let proxy = non_empty_proxy(&app_proxy);
                             let mut synced = Vec::new();
-                            for (i, gid, url) in missing_jobs {
+                            for (gid, gname, url) in missing_jobs {
                                 if let Ok((u, c, stamp)) =
                                     fetch_and_store_blocklist(&cfg_path, &gid, &url, proxy)
                                 {
-                                    synced.push((i, gid, u, c, stamp));
+                                    synced.push((gid, gname, u, c, stamp));
                                 }
                             }
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Ok(mut st) = s2.lock() {
-                                    for (i, gid, u, c, stamp) in synced {
-                                        if let Some(g) = st.store.rule_groups.get_mut(i) {
+                                    for (gid, gname, u, c, stamp) in synced {
+                                        if let Some(g) = st.store.rule_groups.iter_mut().find(|x| {
+                                            x.id == gid || (x.id.is_empty() && x.name == gname)
+                                        }) {
                                             g.id = gid;
                                             g.source_url = u;
                                             g.rule_count = c;
@@ -1569,7 +1570,17 @@ fn save_editor_profile(weak: &Weak<AppWindow>, st_arc: &Arc<Mutex<AppState>>) {
                 drop(st);
                 return show_toast(weak, st_arc, 2, e);
             }
-            dns_list.push(ep);
+            if let Some(edit_idx) = st.ed_editing_dns_idx.take()
+                && let Some(slot) = dns_list.get_mut(edit_idx)
+            {
+                let keep_enabled = slot.enabled;
+                *slot = DnsEndpoint {
+                    enabled: keep_enabled,
+                    ..ep
+                };
+            } else {
+                dns_list.push(ep);
+            }
         }
 
         let target = match app.get_ed_adapter_idx() {
@@ -2274,27 +2285,11 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
         let weak = app.as_weak();
         let st_arc = state.clone();
         app.on_update_all_rule_groups(move || {
-            let (cfg_path, app_proxy, jobs) = match st_arc.lock() {
-                Ok(st) => (
-                    st.config_path.clone(),
-                    st.store.settings.app_proxy.clone(),
-                    st.store
-                        .rule_groups
-                        .iter()
-                        .enumerate()
-                        .map(|(i, g)| {
-                            let gid = if g.id.is_empty() {
-                                sanitize_group_id(&g.name)
-                            } else {
-                                g.id.clone()
-                            };
-                            (i, gid, g.source_url.clone())
-                        })
-                        .collect::<Vec<_>>(),
-                ),
+            let (cfg_path, has_groups) = match st_arc.lock() {
+                Ok(st) => (st.config_path.clone(), !st.store.rule_groups.is_empty()),
                 Err(_) => return,
             };
-            if jobs.is_empty() {
+            if !has_groups {
                 return;
             }
             if let Some(app) = weak.upgrade() {
@@ -2303,37 +2298,30 @@ fn wire_hosts_and_inspector_callbacks(app: &AppWindow, state: &Arc<Mutex<AppStat
             let w2 = weak.clone();
             let s2 = st_arc.clone();
             std::thread::spawn(move || {
-                let proxy = non_empty_proxy(&app_proxy);
-                let mut updated = Vec::new();
-                for (i, gid, url) in jobs {
-                    if let Ok((new_url, count, stamp)) =
-                        fetch_and_store_blocklist(&cfg_path, &gid, &url, proxy)
-                    {
-                        updated.push((i, gid, new_url, count, stamp));
-                    }
-                }
-                let ok_count = updated.len();
+                let res = crate::storage::update_all_blocklists(&cfg_path, false);
+                let fresh = load_store(&cfg_path).ok();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = w2.upgrade() {
                         app.set_blocklists_busy(false);
                     }
-                    if let Ok(mut st) = s2.lock() {
-                        for (i, gid, new_url, count, stamp) in updated {
-                            if let Some(g) = st.store.rule_groups.get_mut(i) {
-                                g.id = gid;
-                                g.source_url = new_url;
-                                g.rule_count = count;
-                                g.last_updated = stamp;
-                                g.rules.clear();
+                    match res {
+                        Ok((updated, total)) => {
+                            if let (Some(store), Ok(mut st)) = (fresh, s2.lock()) {
+                                st.store = store;
+                                if let Some(app) = w2.upgrade() {
+                                    sync_all_ui(&app, &st);
+                                }
                             }
+                            notify_engine_reload();
+                            show_toast(
+                                &w2,
+                                &s2,
+                                1,
+                                format!("Updated {updated} of {total} blocklist(s)"),
+                            );
                         }
-                        let _ = st.save();
-                        if let Some(app) = w2.upgrade() {
-                            sync_all_ui(&app, &st);
-                        }
+                        Err(e) => show_toast(&w2, &s2, 3, format!("Update failed: {e}")),
                     }
-                    notify_engine_reload();
-                    show_toast(&w2, &s2, 1, format!("Updated {ok_count} blocklist(s)"));
                 });
             });
         });

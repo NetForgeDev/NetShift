@@ -347,11 +347,13 @@ impl HostState {
         if !needs_local {
             match CurrentBackend.apply_profile(&profile, &target, skip_dns) {
                 Ok(()) => {
-                    self.persist_live_stats();
-                    self.server = None;
-                    self.store.active_local_profile = None;
-                    self.store.active_local_adapter = None;
-                    let _ = save_store(&self.config_path, &self.store);
+                    if !skip_dns {
+                        self.persist_live_stats();
+                        self.server = None;
+                        self.store.active_local_profile = None;
+                        self.store.active_local_adapter = None;
+                        let _ = save_store(&self.config_path, &self.store);
+                    }
                     record_profile_usage(&self.config_path, &profile.name);
                     return Ok(if skip_dns {
                         format!("Applied '{}' IP (DNS preserved)", profile.name)

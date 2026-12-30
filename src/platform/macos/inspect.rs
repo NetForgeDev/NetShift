@@ -194,7 +194,7 @@ pub fn list_adapters_with_luids() -> Result<Vec<MacAdapterInfo>, PlatformError> 
         }
 
         let gateway_mac = gateway.and_then(arp_mac_for_ip);
-        let is_primary = def_dev.as_deref() == Some(dev.as_str()) && idx == 0;
+        let is_primary = def_dev.as_deref() == Some(dev.as_str());
 
         result.push(MacAdapterInfo {
             device: dev.clone(),

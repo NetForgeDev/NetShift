@@ -23,6 +23,19 @@ fn alloc_and_query_table(mut call: impl FnMut(*mut u8, &mut u32) -> u32) -> Vec<
     if ret == NO_ERROR.0 { buf } else { Vec::new() }
 }
 
+unsafe fn bounded_table_rows<T>(buf: &[u32], rows_ptr: *const T, count: u32) -> &[T] {
+    let base = buf.as_ptr() as usize;
+    let offset = (rows_ptr as usize).saturating_sub(base);
+    let avail = std::mem::size_of_val(buf).saturating_sub(offset);
+    let max_rows = avail / std::mem::size_of::<T>().max(1);
+    let len = (count as usize).min(max_rows);
+    if len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(rows_ptr, len) }
+    }
+}
+
 fn query_tcp_table(family: u32, class: TCP_TABLE_CLASS) -> Vec<u32> {
     alloc_and_query_table(|ptr, sz| unsafe {
         GetExtendedTcpTable(Some(ptr.cast()), sz, false, family, class, 0)
@@ -39,10 +52,9 @@ pub fn find_tcp_listener_pids(port: u16) -> Vec<u32> {
     let mut pids = Vec::new();
 
     let buf4 = query_tcp_table(AF_INET.0 as u32, TCP_TABLE_OWNER_PID_LISTENER);
-    if !buf4.is_empty() {
+    if std::mem::size_of_val(&buf4[..]) >= std::mem::size_of::<MIB_TCPTABLE_OWNER_PID>() {
         let tbl = unsafe { &*buf4.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
-        let rows =
-            unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+        let rows = unsafe { bounded_table_rows(&buf4, tbl.table.as_ptr(), tbl.dwNumEntries) };
         for r in rows {
             if u16::from_be(r.dwLocalPort as u16) == port && !pids.contains(&r.dwOwningPid) {
                 pids.push(r.dwOwningPid);
@@ -51,10 +63,9 @@ pub fn find_tcp_listener_pids(port: u16) -> Vec<u32> {
     }
 
     let buf6 = query_tcp_table(AF_INET6.0 as u32, TCP_TABLE_OWNER_PID_LISTENER);
-    if !buf6.is_empty() {
+    if std::mem::size_of_val(&buf6[..]) >= std::mem::size_of::<MIB_TCP6TABLE_OWNER_PID>() {
         let tbl = unsafe { &*buf6.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>() };
-        let rows =
-            unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+        let rows = unsafe { bounded_table_rows(&buf6, tbl.table.as_ptr(), tbl.dwNumEntries) };
         for r in rows {
             if u16::from_be(r.dwLocalPort as u16) == port && !pids.contains(&r.dwOwningPid) {
                 pids.push(r.dwOwningPid);
@@ -69,25 +80,22 @@ pub fn sender_pid_for_peer(peer: SocketAddr, is_tcp: bool) -> Option<u32> {
     if peer.is_ipv4() {
         if !is_tcp {
             let buf = query_udp_table(AF_INET.0 as u32);
-            if buf.is_empty() {
+            if std::mem::size_of_val(&buf[..]) < std::mem::size_of::<MIB_UDPTABLE_OWNER_PID>() {
                 return None;
             }
             let tbl = unsafe { &*buf.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>() };
-            let rows = unsafe {
-                std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize)
-            };
+            let rows = unsafe { bounded_table_rows(&buf, tbl.table.as_ptr(), tbl.dwNumEntries) };
             return rows
                 .iter()
                 .find(|r| u16::from_be(r.dwLocalPort as u16) == port)
                 .map(|r| r.dwOwningPid);
         }
         let buf = query_tcp_table(AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL);
-        if buf.is_empty() {
+        if std::mem::size_of_val(&buf[..]) < std::mem::size_of::<MIB_TCPTABLE_OWNER_PID>() {
             return None;
         }
         let tbl = unsafe { &*buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
-        let rows =
-            unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+        let rows = unsafe { bounded_table_rows(&buf, tbl.table.as_ptr(), tbl.dwNumEntries) };
         return rows
             .iter()
             .find(|r| {
@@ -99,23 +107,22 @@ pub fn sender_pid_for_peer(peer: SocketAddr, is_tcp: bool) -> Option<u32> {
 
     if !is_tcp {
         let buf = query_udp_table(AF_INET6.0 as u32);
-        if buf.is_empty() {
+        if std::mem::size_of_val(&buf[..]) < std::mem::size_of::<MIB_UDP6TABLE_OWNER_PID>() {
             return None;
         }
         let tbl = unsafe { &*buf.as_ptr().cast::<MIB_UDP6TABLE_OWNER_PID>() };
-        let rows =
-            unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+        let rows = unsafe { bounded_table_rows(&buf, tbl.table.as_ptr(), tbl.dwNumEntries) };
         return rows
             .iter()
             .find(|r| u16::from_be(r.dwLocalPort as u16) == port)
             .map(|r| r.dwOwningPid);
     }
     let buf = query_tcp_table(AF_INET6.0 as u32, TCP_TABLE_OWNER_PID_ALL);
-    if buf.is_empty() {
+    if std::mem::size_of_val(&buf[..]) < std::mem::size_of::<MIB_TCP6TABLE_OWNER_PID>() {
         return None;
     }
     let tbl = unsafe { &*buf.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>() };
-    let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+    let rows = unsafe { bounded_table_rows(&buf, tbl.table.as_ptr(), tbl.dwNumEntries) };
     rows.iter()
         .find(|r| {
             u16::from_be(r.dwLocalPort as u16) == port && u16::from_be(r.dwRemotePort as u16) == 53

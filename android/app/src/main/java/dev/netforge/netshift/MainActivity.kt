@@ -41,6 +41,13 @@ private fun NetShiftRoot(vm: NetShiftViewModel, activity: Activity) {
     var activeTab by remember { mutableStateOf(0) }
     var pendingProfileToConnect by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val appVer = remember(activity) {
+        try {
+            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "0.0.0"
+        } catch (_: Throwable) {
+            "0.0.0"
+        }
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -127,7 +134,7 @@ private fun NetShiftRoot(vm: NetShiftViewModel, activity: Activity) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("NetShift", fontWeight = FontWeight.Bold, color = p.textPrimary)
-                            Text("v2.9.2", color = p.textMuted, style = MaterialTheme.typography.labelMedium)
+                            Text("v$appVer", color = p.textMuted, style = MaterialTheme.typography.labelMedium)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = p.bgSurface),

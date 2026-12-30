@@ -64,14 +64,14 @@ object ServiceHelper {
     fun hasActiveIpv6Route(ctx: Context): Boolean {
         return try {
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
-            val net = cm.activeNetwork ?: return true
-            val lp: LinkProperties = cm.getLinkProperties(net) ?: return true
+            val net = cm.activeNetwork ?: return false
+            val lp: LinkProperties = cm.getLinkProperties(net) ?: return false
             lp.linkAddresses.any { la ->
                 val addr = la.address
                 addr is Inet6Address && !addr.isLinkLocalAddress && !addr.isLoopbackAddress
             }
         } catch (_: Throwable) {
-            true
+            false
         }
     }
 

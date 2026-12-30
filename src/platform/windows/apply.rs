@@ -466,20 +466,25 @@ pub fn set_default_internet_metric(adapter: Option<&str>) -> Result<(), Platform
 pub fn renew_dhcp_lease(target_adapter: &str) -> Result<(), PlatformError> {
     let info = find_adapter(target_adapter)?;
     let mut size = 4096u32;
-    let mut buf = vec![0u8; size as usize];
+    let mut buf = vec![0u32; (size as usize).div_ceil(4)];
     let mut ret = unsafe { GetInterfaceInfo(Some(buf.as_mut_ptr().cast()), &mut size) };
     if ret == ERROR_INSUFFICIENT_BUFFER.0 {
-        buf.resize(size as usize, 0);
+        buf.resize((size as usize).div_ceil(4), 0);
         ret = unsafe { GetInterfaceInfo(Some(buf.as_mut_ptr().cast()), &mut size) };
     }
-    if ret != NO_ERROR.0 {
+    if ret != NO_ERROR.0 || (size as usize) < std::mem::size_of::<IP_INTERFACE_INFO>() {
         return Err(PlatformError::Win32 {
             context: "GetInterfaceInfo",
             code: ret,
         });
     }
     let table = unsafe { &*buf.as_ptr().cast::<IP_INTERFACE_INFO>() };
-    let count = table.NumAdapters.max(0) as usize;
+    let hdr_offset = (table.Adapter.as_ptr() as usize).saturating_sub(buf.as_ptr() as usize);
+    let max_rows = (size as usize)
+        .min(std::mem::size_of_val(&buf[..]))
+        .saturating_sub(hdr_offset)
+        / std::mem::size_of::<windows::Win32::NetworkManagement::IpHelper::IP_ADAPTER_INDEX_MAP>();
+    let count = (table.NumAdapters.max(0) as usize).min(max_rows);
     let rows = unsafe { std::slice::from_raw_parts(table.Adapter.as_ptr(), count) };
     let row = rows
         .iter()

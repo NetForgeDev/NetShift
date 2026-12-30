@@ -18,6 +18,14 @@ pub fn query_service_status() -> ServiceStatusInfo {
     ServiceStatusInfo { installed, running }
 }
 
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 pub fn install_and_start(autostart: bool) -> Result<(), PlatformError> {
     let exe = std::env::current_exe()?;
     let run_at_load = if autostart { "<true/>" } else { "<false/>" };
@@ -37,7 +45,7 @@ pub fn install_and_start(autostart: bool) -> Result<(), PlatformError> {
 </dict>
 </plist>
 "#,
-        exe.display()
+        xml_escape(&exe.to_string_lossy())
     );
     fs::write(PLIST_PATH, plist).map_err(|_| PlatformError::ElevationRequired)?;
     let _ = Command::new("launchctl")

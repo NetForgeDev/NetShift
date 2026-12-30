@@ -6,14 +6,14 @@ body:
     id: version
     attributes:
       label: NetShift Version & Edition
-      placeholder: "e.g., v2.0.0 (Installed / Portable)"
+      placeholder: "e.g., v2.9.2 (Installed / Portable / APK)"
     validations:
       required: true
   - type: input
     id: os
     attributes:
-      label: Windows Version & Build
-      placeholder: "e.g., Windows 11 24H2 (Build 26100)"
+      label: OS / Platform & Version
+      placeholder: "e.g., Windows 11 24H2 / Ubuntu 24.04 / macOS 15 / Android 15"
     validations:
       required: true
   - type: textarea
@@ -27,5 +27,5 @@ body:
     id: logs
     attributes:
       label: Relevant Logs or CLI Output
-      description: Output of `NetShift.exe status` or contents of `service.log` (sanitize personal IPs if needed).
+      description: Output of `NetShift status` or contents of `service.log` (sanitize personal IPs if needed).
       render: text

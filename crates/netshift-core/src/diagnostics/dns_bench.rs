@@ -60,7 +60,8 @@ pub fn ping_icmp_v4(ip: Ipv4Addr) -> Option<u32> {
     };
     let handle = unsafe { IcmpCreateFile() }.ok()?;
     let payload = b"NetShift";
-    let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + payload.len() + 16];
+    let byte_len = std::mem::size_of::<ICMP_ECHO_REPLY>() + payload.len() + 16;
+    let mut reply = vec![0u64; byte_len.div_ceil(8)];
     let dest = u32::from_ne_bytes(ip.octets());
     let count = unsafe {
         IcmpSendEcho(
@@ -70,7 +71,7 @@ pub fn ping_icmp_v4(ip: Ipv4Addr) -> Option<u32> {
             payload.len() as u16,
             None,
             reply.as_mut_ptr().cast(),
-            reply.len() as u32,
+            (reply.len() * 8) as u32,
             900,
         )
     };
@@ -96,7 +97,8 @@ fn ping_icmp_df(ip: Ipv4Addr, payload_size: usize) -> bool {
         return false;
     };
     let payload = vec![0x4Eu8; payload_size];
-    let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + payload_size + 32];
+    let byte_len = std::mem::size_of::<ICMP_ECHO_REPLY>() + payload_size + 32;
+    let mut reply = vec![0u64; byte_len.div_ceil(8)];
     let opt = IP_OPTION_INFORMATION {
         Ttl: 64,
         Flags: 0x02, // IP_FLAG_DF (Don't Fragment)
@@ -111,7 +113,7 @@ fn ping_icmp_df(ip: Ipv4Addr, payload_size: usize) -> bool {
             payload.len() as u16,
             Some(&opt),
             reply.as_mut_ptr().cast(),
-            reply.len() as u32,
+            (reply.len() * 8) as u32,
             900,
         )
     };

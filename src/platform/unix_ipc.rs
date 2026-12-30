@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,6 +25,11 @@ pub fn send_request(req: &IpcRequest) -> Result<IpcResponse, String> {
                 let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
                 stream = Some(s);
                 break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(format!(
+                    "Engine IPC permission denied (run NetShift as root): {e}"
+                ));
             }
             Err(_) if attempt < 3 => std::thread::sleep(Duration::from_millis(35)),
             Err(e) => return Err(format!("Engine IPC unavailable: {e}")),
@@ -63,13 +68,18 @@ where
     Fut: std::future::Future<Output = IpcResponse> + Send + 'static,
 {
     let sock_path = Path::new(SOCKET_PATH);
-    if sock_path.exists() {
+    if let Ok(meta) = std::fs::symlink_metadata(sock_path) {
+        if !meta.file_type().is_socket() {
+            return Err(format!(
+                "Refusing to overwrite non-socket file at {SOCKET_PATH}"
+            ));
+        }
         let _ = std::fs::remove_file(sock_path);
     }
     let listener = UnixListener::bind(sock_path)
         .map_err(|e| format!("Failed to bind IPC socket {SOCKET_PATH}: {e}"))?;
-    // Allow non-root GUI user to communicate with root systemd/launchd service
-    let _ = std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o666));
+    // Restrict socket to daemon owner so unprivileged local users cannot issue privileged commands
+    let _ = std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600));
 
     loop {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {

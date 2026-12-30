@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :---: |
-| `2.8.x` | ✅ Active |
-| `<= 2.7.x` | ❌ Superseded by `2.8.x` |
+| `2.9.x` | ✅ Active |
+| `<= 2.8.x` | ❌ Superseded by `2.9.x` |
 
 ## Integrity & Privacy Guarantees
 
@@ -20,4 +20,4 @@ If you discover a security issue (such as a DNS parsing crash, privilege escalat
 Instead, report it privately via **GitHub Security Advisories**:
 - `https://github.com/NetForgeDev/NetShift/security/advisories/new`
 
-Please include steps to reproduce, affected version, and Windows build number. We aim to acknowledge reports within 48 hours.
+Please include steps to reproduce, affected version, and OS / build / Android version. We aim to acknowledge reports within 48 hours.

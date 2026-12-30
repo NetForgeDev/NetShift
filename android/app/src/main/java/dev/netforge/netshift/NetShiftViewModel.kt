@@ -202,10 +202,16 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun persistStore() {
+    private fun appVersionName(): String = try {
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "0.0.0"
+    } catch (_: Throwable) {
+        "0.0.0"
+    }
+
+    private fun persistStore(updateGroups: Boolean = false, onSaved: (() -> Unit)? = null) {
         val pArr = JSONArray().apply { profiles.forEach { put(it.toJson()) } }
         val hArr = JSONArray().apply { hostRules.forEach { put(it.toJson()) } }
-        val gArr = JSONArray().apply { ruleGroups.forEach { put(it.toJson()) } }
+        val gArr = if (updateGroups) JSONArray().apply { ruleGroups.forEach { put(it.toJson()) } } else null
         val stObj = rawStoreObj.optJSONObject("settings") ?: JSONObject()
         stObj.put("theme", settings.theme)
         stObj.put("optimize_fastest_ip", settings.optimizeFastestIp)
@@ -223,12 +229,26 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
 
         rawStoreObj.put("profiles", pArr)
         rawStoreObj.put("host_rules", hArr)
-        rawStoreObj.put("rule_groups", gArr)
+        if (gArr != null) rawStoreObj.put("rule_groups", gArr)
         rawStoreObj.put("settings", stObj)
 
         val serialized = rawStoreObj.toString()
         viewModelScope.launch(Dispatchers.IO) {
-            NativeBridge.saveStoreJson(serialized)
+            if (!updateGroups) {
+                try {
+                    val fresh = JSONObject(NativeBridge.getStoreJson())
+                    val merged = JSONObject(serialized)
+                    fresh.optJSONArray("rule_groups")?.let { merged.put("rule_groups", it) }
+                    NativeBridge.saveStoreJson(merged.toString())
+                } catch (_: Throwable) {
+                    NativeBridge.saveStoreJson(serialized)
+                }
+            } else {
+                NativeBridge.saveStoreJson(serialized)
+            }
+            if (onSaved != null) {
+                withContext(Dispatchers.Main) { onSaved() }
+            }
         }
     }
 
@@ -278,10 +298,8 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
         val idx = originalName?.let { o -> list.indexOfFirst { it.name == o } } ?: -1
         if (idx >= 0) list[idx] = profile else list.add(profile)
         profiles = list
-        persistStore()
-        if (status.running && status.activeProfile == (originalName ?: profile.name)) {
-            startEngine(profile.name)
-        }
+        val shouldRestart = status.running && status.activeProfile == (originalName ?: profile.name)
+        persistStore(onSaved = if (shouldRestart) { { startEngine(profile.name) } } else null)
         showToast("Saved '${profile.name}'")
     }
 
@@ -377,13 +395,13 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleGroup(idx: Int, enabled: Boolean) {
         ruleGroups = ruleGroups.mapIndexed { i, g -> if (i == idx) g.copy(enabled = enabled) else g }
-        persistStore()
+        persistStore(updateGroups = true)
     }
 
     fun deleteGroup(idx: Int) {
         val g = ruleGroups.getOrNull(idx) ?: return
         ruleGroups = ruleGroups.filterIndexed { i, _ -> i != idx }
-        persistStore()
+        persistStore(updateGroups = true)
         viewModelScope.launch(Dispatchers.IO) { NativeBridge.deleteBlocklistFile(g.id) }
         showToast("Removed '${g.name}'")
     }
@@ -611,7 +629,7 @@ class NetShiftViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     updateVersion = null
                     updateDownloadUrl = null
-                    updateInfoText = "You are on the latest version (v${res.optString("current", "2.9.2")})."
+                    updateInfoText = "You are on the latest version (v${res.optString("current", appVersionName())})."
                 }
             }
         }

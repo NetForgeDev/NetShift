@@ -251,6 +251,14 @@ private fun SettingsTab(
     var poisonText by remember(vm.settings.poisonIps) { mutableStateOf(vm.settings.poisonIps.joinToString("\n")) }
     var showBypassAppsSheet by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val appVer = remember(ctx) {
+        try {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "0.0.0"
+        } catch (_: Throwable) {
+            "0.0.0"
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -418,7 +426,7 @@ private fun SettingsTab(
                         }
                     }
                     HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-                    Text("NetShift Android v2.9.2 · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("NetShift Android v$appVer · GPL-3.0-only", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     Text("Shared Pure-Async Rust Core + Jetpack Compose Material 3", color = p.textMuted, fontSize = 11.5.sp)
                     OutlinedButton(
                         onClick = { uriHandler.openUri("https://github.com/NetForgeDev/NetShift") },
