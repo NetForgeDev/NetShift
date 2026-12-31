@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Install Linux Display/Font Headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev \
+            libwayland-dev
+
+      - name: Lint & Test Workspace (Linux)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test
+
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lint & Test Workspace (Windows)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test
+
+  check-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-android-ndk
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.14.9"
+
+      - name: Build Native Rust Library (arm64-v8a)
+        run: |
+          if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -n "${ANDROID_HOME:-}" ]; then
+            export ANDROID_NDK_HOME=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)
+          fi
+          cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build -p netshift-android
+
+      - name: Compile Android Debug APK
+        run: gradle -p android assembleDebug --console=plain

@@ -26,70 +26,12 @@ use crate::storage::{
     record_profile_usage, save_emergency_snapshot, save_stats, save_store,
 };
 pub use crate::storage::{fetch_and_store_blocklist, run_due_blocklist_updates};
-#[cfg(windows)]
-use std::net::SocketAddr;
-#[cfg(windows)]
-use std::time::Instant;
-
-#[cfg(windows)]
-struct WinProxyPidGuard {
-    cache: Mutex<(Instant, Vec<u32>)>,
-}
-
-#[cfg(windows)]
-impl Default for WinProxyPidGuard {
-    fn default() -> Self {
-        Self {
-            cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
-        }
-    }
-}
-
-#[cfg(windows)]
-impl ProxyPidGuard for WinProxyPidGuard {
-    fn is_proxy_sender(
-        &self,
-        peer: SocketAddr,
-        is_tcp: bool,
-        endpoints: &[crate::domain::profile::DnsEndpoint],
-    ) -> bool {
-        let Some(pid) = crate::platform::windows::pid_probe::sender_pid_for_peer(peer, is_tcp)
-        else {
-            return false;
-        };
-        let cached_ports = if let Ok(mut g) = self.cache.lock() {
-            if g.0.elapsed() > Duration::from_secs(3) {
-                let mut pids = Vec::new();
-                for ep in endpoints
-                    .iter()
-                    .filter(|e| e.enabled && e.kind == DnsEndpointKind::Proxy)
-                {
-                    if let Some(port) = ep
-                        .target
-                        .trim()
-                        .rsplit(':')
-                        .next()
-                        .and_then(|s| s.trim_end_matches('/').parse::<u16>().ok())
-                    {
-                        pids.extend(crate::platform::windows::pid_probe::find_tcp_listener_pids(
-                            port,
-                        ));
-                    }
-                }
-                *g = (Instant::now(), pids);
-            }
-            g.1.clone()
-        } else {
-            Vec::new()
-        };
-        crate::platform::windows::pid_probe::is_vpn_or_proxy_pid(pid, &cached_ports)
-    }
-}
-
 fn platform_pid_guard() -> Option<Arc<dyn ProxyPidGuard>> {
     #[cfg(windows)]
     {
-        Some(Arc::new(WinProxyPidGuard::default()))
+        Some(Arc::new(
+            crate::platform::windows::pid_probe::WinProxyPidGuard::default(),
+        ))
     }
     #[cfg(not(windows))]
     {

@@ -12,8 +12,15 @@ use super::cache::{CacheLookup, DnsCache, FlightAcquire, Singleflight};
 use super::codec::{
     DnsQuestion, build_block_response, build_query, build_servfail, build_static_response,
     extract_answer_ips, extract_answer_strings, extract_min_ttl, format_answer_summary,
-    inject_edns_client_subnet, is_poisoned_ip, parse_ecs_v4, parse_question, rcode,
-    reorder_a_records_in_place, reorder_aaaa_records_in_place, rewrite_tx_id,
+    inject_edns_client_subnet, is_poisoned_ip, parse_ecs_v4, parse_question, rcode, rewrite_tx_id,
+};
+use super::fastest_ip::{
+    FASTEST_IP_TTL, FastestIpCache, lookup_cached as cached_fastest_ip_raw, reorder_by_winner,
+    select_diverse_ips,
+};
+use super::ipv6_probe::{
+    IPV6_PROBE_HEALTHY_INTERVAL, IPV6_PROBE_RETRY_INTERVAL, collect_ipv6_probe_targets,
+    probe_ipv6_reachable,
 };
 use super::log::{DnsLogEntry, RingLog, ServiceFileLogger, qtype_label};
 use super::proxy::{forward_via_proxy_async, parse_host_port};
@@ -72,95 +79,6 @@ pub struct EngineStats {
 
 type HealthMap = Mutex<HashMap<String, (u8, Option<Instant>)>>;
 type LatencyMap = Mutex<HashMap<String, f32>>;
-type FastestIpCache = Mutex<HashMap<(String, u16), (IpAddr, Instant)>>;
-
-const IPV6_PROBE_TARGETS: [Ipv6Addr; 2] = [
-    Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
-    Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888),
-];
-const IPV6_PROBE_HEALTHY_INTERVAL: Duration = Duration::from_secs(90);
-const IPV6_PROBE_RETRY_INTERVAL: Duration = Duration::from_secs(20);
-const IPV6_PROBE_TIMEOUT: Duration = Duration::from_millis(750);
-
-fn collect_ipv6_probe_targets(cfg: &EngineConfig) -> Vec<(IpAddr, u16, bool)> {
-    // Prefer profile/ISP IPv6 DNS targets first so intranet & domestic IPv6 work accurately
-    let mut out = Vec::with_capacity(4);
-    let mut push = |ip: Ipv6Addr, port: u16, is_udp: bool| {
-        if !ip.is_loopback() && !ip.is_unspecified() && out.len() < 4 {
-            let entry = (IpAddr::V6(ip), port, is_udp);
-            if !out.contains(&entry) {
-                out.push(entry);
-            }
-        }
-    };
-    for ep in cfg.endpoints.iter().filter(|e| e.enabled) {
-        match ep.kind {
-            DnsEndpointKind::Plain => {
-                for raw in [ep.target.trim(), ep.secondary.trim()] {
-                    if let Ok(v6) = raw.parse::<Ipv6Addr>() {
-                        push(v6, 53, true);
-                    }
-                }
-            }
-            DnsEndpointKind::DoH => {
-                if let Ok(v6) = ep.secondary.trim().parse::<Ipv6Addr>() {
-                    push(v6, 443, false);
-                }
-            }
-            DnsEndpointKind::DoT | DnsEndpointKind::DoQ => {
-                if let Ok(v6) = ep.secondary.trim().parse::<Ipv6Addr>() {
-                    push(v6, 853, false);
-                }
-            }
-            DnsEndpointKind::Proxy => {}
-        }
-    }
-    if let Some(IpAddr::V6(fb)) = cfg.fallback_dns {
-        push(fb, 53, true);
-    }
-    for ip in IPV6_PROBE_TARGETS {
-        push(ip, 443, false);
-    }
-    out
-}
-
-async fn probe_single_v6(ip: IpAddr, port: u16, is_udp: bool) -> bool {
-    let addr = SocketAddr::new(ip, port);
-    if is_udp {
-        let q = build_query(".", 2, 0x4E57);
-        forward_udp_async(addr, &q, 750).await.is_ok()
-    } else {
-        tokio::time::timeout(IPV6_PROBE_TIMEOUT, TcpStream::connect(addr))
-            .await
-            .is_ok_and(|r| r.is_ok())
-    }
-}
-
-async fn probe_ipv6_reachable(targets: Vec<(IpAddr, u16, bool)>) -> bool {
-    if targets.is_empty() {
-        return false;
-    }
-    let (tx, mut rx) = tokio::sync::mpsc::channel(targets.len());
-    for (ip, port, is_udp) in targets {
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            if probe_single_v6(ip, port, is_udp).await {
-                let _ = tx.send(()).await;
-            }
-        });
-    }
-    drop(tx);
-    if rx.recv().await.is_some() {
-        return true;
-    }
-    // Intranet / international blackout guard: if global IPv4 is ALSO unreachable,
-    // keep trusting OS IPv6 route state instead of falsely disabling IPv6.
-    let v4_global = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443);
-    let v4_ok = tokio::time::timeout(IPV6_PROBE_TIMEOUT, TcpStream::connect(v4_global))
-        .await
-        .is_ok_and(|r| r.is_ok());
-    !v4_ok
-}
 
 const fn companion_qtype(
     pref: IpPriority,
@@ -179,6 +97,7 @@ const fn companion_qtype(
 
 struct SharedEngine {
     cfg: RwLock<Arc<EngineConfig>>,
+    config_gen: AtomicU64,
     cache: DnsCache,
     flight: Arc<Singleflight>,
     fastest_cache: FastestIpCache,
@@ -575,16 +494,7 @@ fn cached_fastest_ip(
     qtype: u16,
     ips: &[IpAddr],
 ) -> Option<IpAddr> {
-    let g = shared.fastest_cache.lock().ok()?;
-    let (ip, ts) = g.get(&(qname.to_string(), qtype))?;
-    (ts.elapsed() < Duration::from_secs(300) && ips.contains(ip)).then_some(*ip)
-}
-
-fn reorder_by_winner(pkt: &mut [u8], winner: IpAddr) {
-    match winner {
-        IpAddr::V4(v4) => reorder_a_records_in_place(pkt, v4),
-        IpAddr::V6(v6) => reorder_aaaa_records_in_place(pkt, v6),
-    }
+    cached_fastest_ip_raw(&shared.fastest_cache, qname, qtype, ips)
 }
 
 /// Zero-latency background prober supporting both IPv4 (distinct `/24`) and IPv6 (distinct `/64`).
@@ -594,31 +504,9 @@ fn spawn_background_fastest_probe(
     cache_key: (String, u16, u16),
     mut cached_pkt: Vec<u8>,
     ips: Vec<IpAddr>,
+    cfg_gen: u64,
 ) {
-    let mut selected = Vec::with_capacity(4);
-    let mut seen_prefix: Vec<[u8; 8]> = Vec::with_capacity(4);
-    for &ip in &ips {
-        let key: [u8; 8] = match ip {
-            IpAddr::V4(v4) => {
-                let o = v4.octets();
-                [4, o[0], o[1], o[2], 0, 0, 0, 0]
-            }
-            IpAddr::V6(v6) => {
-                let o = v6.octets();
-                [o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]]
-            }
-        };
-        if !seen_prefix.contains(&key) {
-            seen_prefix.push(key);
-            selected.push(ip);
-            if selected.len() >= 4 {
-                break;
-            }
-        }
-    }
-    if selected.len() < 2 {
-        selected = ips.into_iter().take(4).collect();
-    }
+    let selected = select_diverse_ips(&ips);
     if selected.len() < 2 {
         return;
     }
@@ -641,10 +529,12 @@ fn spawn_background_fastest_probe(
             });
         }
         drop(tx);
-        if let Some(winner) = rx.recv().await {
+        if let Some(winner) = rx.recv().await
+            && shared.config_gen.load(Ordering::Acquire) == cfg_gen
+        {
             if let Ok(mut g) = shared.fastest_cache.lock() {
                 if g.len() >= 512 {
-                    g.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(300));
+                    g.retain(|_, (_, ts)| ts.elapsed() < FASTEST_IP_TTL);
                 }
                 g.insert((qname, qtype), (winner, Instant::now()));
             }
@@ -679,6 +569,7 @@ async fn domain_preferred_ip_summary(
         return matches_family(&pkt).then(|| format_answer_summary(&pkt));
     }
 
+    let cfg_gen = shared.config_gen.load(Ordering::Acquire);
     let sub_q = build_query(qname, want_qtype, 0x4E56);
     let mut ecs_buf = Vec::new();
     let up_q = prepare_upstream_query(cfg, &sub_q, &mut ecs_buf);
@@ -712,8 +603,10 @@ async fn domain_preferred_ip_summary(
         reorder_by_winner(&mut resp, best);
     }
     let summary = has_it.then(|| format_answer_summary(&resp));
-    let ttl = extract_min_ttl(&resp);
-    shared.cache.insert(key, u64::from(ttl), resp);
+    if shared.config_gen.load(Ordering::Acquire) == cfg_gen {
+        let ttl = extract_min_ttl(&resp);
+        shared.cache.insert(key, u64::from(ttl), resp);
+    }
     summary
 }
 
@@ -851,6 +744,7 @@ async fn refresh_cache_background(
     let Some(q) = parse_question(&query) else {
         return;
     };
+    let cfg_gen = shared.config_gen.load(Ordering::Acquire);
     let cfg = shared
         .cfg
         .read()
@@ -886,10 +780,12 @@ async fn refresh_cache_background(
                 reorder_by_winner(&mut resp, best);
             }
         }
-        let ttl = extract_min_ttl(&resp);
-        shared
-            .cache
-            .insert((q.qname, q.qtype, q.qclass), u64::from(ttl), resp.clone());
+        if shared.config_gen.load(Ordering::Acquire) == cfg_gen {
+            let ttl = extract_min_ttl(&resp);
+            shared
+                .cache
+                .insert((q.qname, q.qtype, q.qclass), u64::from(ttl), resp.clone());
+        }
         leader.complete(resp);
     }
 }
@@ -908,6 +804,7 @@ async fn resolve_query_core(
     let Some(q) = parse_question(query) else {
         return (build_servfail(query), "PARSE", "ERR", ms());
     };
+    let cfg_gen = shared.config_gen.load(Ordering::Acquire);
     let cfg = shared
         .cfg
         .read()
@@ -1293,18 +1190,21 @@ async fn resolve_query_core(
                     }
                 }
             }
-            let ttl = extract_min_ttl(&resp);
-            shared
-                .cache
-                .insert(cache_key.clone(), u64::from(ttl), resp.clone());
-            if let Some(ips) = need_bg_probe {
-                spawn_background_fastest_probe(
-                    shared.clone(),
-                    q.qname.clone(),
-                    cache_key,
-                    resp.clone(),
-                    ips,
-                );
+            if shared.config_gen.load(Ordering::Acquire) == cfg_gen {
+                let ttl = extract_min_ttl(&resp);
+                shared
+                    .cache
+                    .insert(cache_key.clone(), u64::from(ttl), resp.clone());
+                if let Some(ips) = need_bg_probe {
+                    spawn_background_fastest_probe(
+                        shared.clone(),
+                        q.qname.clone(),
+                        cache_key,
+                        resp.clone(),
+                        ips,
+                        cfg_gen,
+                    );
+                }
             }
             if let Some(l) = leader {
                 l.complete(resp.clone());
@@ -1492,6 +1392,7 @@ impl LocalDnsServer {
         ring_log.set_max_entries(max_logs);
         let shared = Arc::new(SharedEngine {
             cfg: RwLock::new(Arc::new(cfg)),
+            config_gen: AtomicU64::new(0),
             cache: DnsCache::default(),
             flight: Arc::new(Singleflight::default()),
             fastest_cache: Mutex::new(HashMap::new()),
@@ -1586,6 +1487,7 @@ impl LocalDnsServer {
 
     pub fn update_config(&self, cfg: EngineConfig) {
         self.shared.ring_log.set_max_entries(cfg.max_log_entries);
+        self.shared.config_gen.fetch_add(1, Ordering::AcqRel);
         if !cfg.has_ipv6 {
             self.shared.ipv6_reachable.store(false, Ordering::Relaxed);
         }

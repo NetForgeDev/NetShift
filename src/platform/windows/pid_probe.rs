@@ -1,4 +1,9 @@
 use std::net::SocketAddr;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use crate::dns_engine::server::ProxyPidGuard;
+use crate::domain::profile::{DnsEndpoint, DnsEndpointKind};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -164,4 +169,49 @@ pub fn is_vpn_or_proxy_pid(pid: u32, proxy_pids: &[u32]) -> bool {
     ]
     .iter()
     .any(|k| name.contains(k))
+}
+
+/// Windows PID-based loop guard preventing proxy/TUN DNS requests from re-entering Proxy upstreams.
+pub struct WinProxyPidGuard {
+    cache: Mutex<(Instant, Vec<u32>)>,
+}
+
+impl Default for WinProxyPidGuard {
+    fn default() -> Self {
+        Self {
+            cache: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
+        }
+    }
+}
+
+impl ProxyPidGuard for WinProxyPidGuard {
+    fn is_proxy_sender(&self, peer: SocketAddr, is_tcp: bool, endpoints: &[DnsEndpoint]) -> bool {
+        let Some(pid) = sender_pid_for_peer(peer, is_tcp) else {
+            return false;
+        };
+        let cached_ports = if let Ok(mut g) = self.cache.lock() {
+            if g.0.elapsed() > Duration::from_secs(3) {
+                let mut pids = Vec::new();
+                for ep in endpoints
+                    .iter()
+                    .filter(|e| e.enabled && e.kind == DnsEndpointKind::Proxy)
+                {
+                    if let Some(port) = ep
+                        .target
+                        .trim()
+                        .rsplit(':')
+                        .next()
+                        .and_then(|s| s.trim_end_matches('/').parse::<u16>().ok())
+                    {
+                        pids.extend(find_tcp_listener_pids(port));
+                    }
+                }
+                *g = (Instant::now(), pids);
+            }
+            g.1.clone()
+        } else {
+            Vec::new()
+        };
+        is_vpn_or_proxy_pid(pid, &cached_ports)
+    }
 }
