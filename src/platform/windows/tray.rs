@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -29,18 +29,14 @@ pub fn notify_tray_sync() {
 }
 
 use super::{extras, ipc};
-use crate::storage::{default_config_path, load_store};
+use crate::storage::{ProfileStore, default_config_path, load_store};
 
 fn make_icon() -> Option<Icon> {
     let rgba = crate::ui::icon::render_rgba(16);
     Icon::from_rgba(rgba, 16, 16).ok()
 }
 
-pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
-    TRAY_THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
-    let store = load_store(&default_config_path()).unwrap_or_default();
-    let active_name = store.active_local_profile.clone().unwrap_or_default();
-
+fn build_tray_menu(store: &ProfileStore, active_name: &str) -> (Menu, Vec<(String, String)>) {
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "Open NetShift", true, None);
     let _ = menu.append(&open);
@@ -48,14 +44,12 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
 
     let switch_sub = Submenu::new("Quick Switch Profile", true);
     let mut profile_ids: Vec<(String, String)> = Vec::new();
-    let mut check_items: Vec<(String, CheckMenuItem)> = Vec::new();
     for (idx, prof) in store.profiles.iter().enumerate() {
         let id = format!("prof:{idx}");
         let is_active = prof.name == active_name;
         let item = CheckMenuItem::with_id(&id, &prof.name, true, is_active, None);
         let _ = switch_sub.append(&item);
         profile_ids.push((id, prof.name.clone()));
-        check_items.push((prof.name.clone(), item));
     }
     if !profile_ids.is_empty() {
         let _ = menu.append(&switch_sub);
@@ -76,6 +70,15 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
         &PredefinedMenuItem::separator(),
         &quit,
     ]);
+    (menu, profile_ids)
+}
+
+pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
+    TRAY_THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    let store = load_store(&default_config_path()).unwrap_or_default();
+    let active_name = store.active_local_profile.clone().unwrap_or_default();
+    let (menu, init_ids) = build_tray_menu(&store, &active_name);
+    let profile_ids = Arc::new(Mutex::new(init_ids));
 
     let format_tooltip = |name: &str| {
         if name.is_empty() {
@@ -96,6 +99,7 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
     };
 
     let stop_menu = stop.clone();
+    let profile_ids_menu = profile_ids.clone();
     MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
         let id = ev.id.0.as_str();
         match id {
@@ -135,9 +139,13 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
                 unsafe { PostQuitMessage(0) };
             }
             other => {
-                if let Some((_, name)) = profile_ids.iter().find(|(k, _)| k == other) {
-                    let _ =
-                        ipc::send_request(&ipc::IpcRequest::ApplyProfile { name: name.clone() });
+                let target = profile_ids_menu.lock().ok().and_then(|list| {
+                    list.iter()
+                        .find(|(k, _)| k == other)
+                        .map(|(_, n)| n.clone())
+                });
+                if let Some(name) = target {
+                    let _ = ipc::send_request(&ipc::IpcRequest::ApplyProfile { name });
                 }
             }
         }
@@ -163,13 +171,13 @@ pub fn run_tray_ui_loop(stop: Arc<AtomicBool>) {
                 break;
             }
             if msg.message == WM_APP_SYNC {
-                let latest_active = load_store(&default_config_path())
-                    .ok()
-                    .and_then(|s| s.active_local_profile)
-                    .unwrap_or_default();
-                for (name, item) in &check_items {
-                    item.set_checked(name == &latest_active);
+                let fresh = load_store(&default_config_path()).unwrap_or_default();
+                let latest_active = fresh.active_local_profile.clone().unwrap_or_default();
+                let (new_menu, new_ids) = build_tray_menu(&fresh, &latest_active);
+                if let Ok(mut guard) = profile_ids.lock() {
+                    *guard = new_ids;
                 }
+                tray.set_menu(Some(Box::new(new_menu)));
                 let _ = tray.set_tooltip(Some(format_tooltip(&latest_active)));
                 continue;
             }

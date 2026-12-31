@@ -790,41 +790,31 @@ async fn refresh_cache_background(
     }
 }
 
-async fn resolve_query_core(
-    shared: Arc<SharedEngine>,
+type CoreResolveResult = (Vec<u8>, &'static str, &'static str, u32);
+
+fn elapsed_ms(started: Instant) -> u32 {
+    started.elapsed().as_millis().max(1) as u32
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_host_policy_async(
+    shared: &Arc<SharedEngine>,
+    cfg: &EngineConfig,
     query: &[u8],
-    peer: Option<SocketAddr>,
-    is_tcp: bool,
-    bypass_cache: bool,
-) -> (Vec<u8>, &'static str, &'static str, u32) {
-    let started = Instant::now();
-    shared.stats.total_queries.fetch_add(1, Ordering::Relaxed);
-    let ms = || started.elapsed().as_millis().max(1) as u32;
-
-    let Some(q) = parse_question(query) else {
-        return (build_servfail(query), "PARSE", "ERR", ms());
-    };
-    let cfg_gen = shared.config_gen.load(Ordering::Acquire);
-    let cfg = shared
-        .cfg
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_else(|e| e.into_inner().clone());
-
-    // 1. Composable Split-DNS Policy Pipeline (Terminal vs Alias + Route + IP Priority)
-    let policy = resolve_domain_policy(&cfg.host_rules, &q.qname, cfg.ip_priority);
-    let has_v6 = shared.effective_has_ipv6(&cfg);
-    let effective_ip_pref = policy.ip_priority;
-    let skip_proxy_req = compute_skip_proxy(&shared, &cfg, peer, is_tcp, &q.qname);
-
+    q: &DnsQuestion,
+    policy: &crate::domain::hosts::ResolvedDomainPolicy<'_>,
+    has_v6: bool,
+    skip_proxy_req: bool,
+    started: Instant,
+) -> Option<CoreResolveResult> {
     if let Some(term) = &policy.terminal {
         shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
-        return match term {
+        return Some(match term {
             TerminalDecision::StaticIps { ipv4, ipv6 } => {
-                let pkt = build_static_response(query, &q, ipv4, ipv6);
-                let elapsed = ms();
+                let pkt = build_static_response(query, q, ipv4, ipv6);
+                let elapsed = elapsed_ms(started);
                 shared.ring_log.push(
-                    q.qname,
+                    q.qname.clone(),
                     q.qtype,
                     "HOSTS",
                     "OK",
@@ -835,99 +825,120 @@ async fn resolve_query_core(
             }
             TerminalDecision::Block => {
                 shared.stats.blocked_hits.fetch_add(1, Ordering::Relaxed);
-                let pkt = build_block_response(query, &q);
-                let elapsed = ms();
-                shared
-                    .ring_log
-                    .push(q.qname, q.qtype, "BLOCK", "BLK", elapsed, "Blocked".into());
+                let pkt = build_block_response(query, q);
+                let elapsed = elapsed_ms(started);
+                shared.ring_log.push(
+                    q.qname.clone(),
+                    q.qtype,
+                    "BLOCK",
+                    "BLK",
+                    elapsed,
+                    "Blocked".into(),
+                );
                 (pkt, "BLOCK", "BLK", elapsed)
             }
-        };
+        });
     }
 
-    if policy.alias_targets.is_some() || policy.route.is_some() {
-        shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
-        if let Some((alt_qt, pref_tag)) = companion_qtype(effective_ip_pref, q.qtype, has_v6)
-            && let Some(ip_summary) = check_companion_family_async(
-                &shared,
-                &cfg,
-                &q,
-                alt_qt,
-                policy.alias_targets,
-                policy.route.as_ref(),
-                skip_proxy_req,
-            )
-            .await
-        {
-            let pkt = build_static_response(query, &q, &[], &[]);
-            let elapsed = ms();
+    if policy.alias_targets.is_none() && policy.route.is_none() {
+        return None;
+    }
+
+    shared.stats.hosts_hits.fetch_add(1, Ordering::Relaxed);
+    if let Some((alt_qt, pref_tag)) = companion_qtype(policy.ip_priority, q.qtype, has_v6)
+        && let Some(ip_summary) = check_companion_family_async(
+            shared,
+            cfg,
+            q,
+            alt_qt,
+            policy.alias_targets,
+            policy.route.as_ref(),
+            skip_proxy_req,
+        )
+        .await
+    {
+        let pkt = build_static_response(query, q, &[], &[]);
+        let elapsed = elapsed_ms(started);
+        shared.ring_log.push(
+            q.qname.clone(),
+            q.qtype,
+            pref_tag,
+            "OK",
+            elapsed,
+            ip_summary,
+        );
+        return Some((pkt, pref_tag, "OK", elapsed));
+    }
+
+    let route_tag = composed_route_tag(policy.alias_targets.is_some(), policy.route.as_ref());
+    let res = if let Some(targets) = policy.alias_targets {
+        resolve_alias_targets_async(
+            shared,
+            cfg,
+            targets,
+            policy.route.as_ref(),
+            query,
+            q,
+            skip_proxy_req,
+        )
+        .await
+    } else {
+        let mut ecs_buf = Vec::new();
+        let up_q = prepare_upstream_query(cfg, query, &mut ecs_buf);
+        resolve_with_route_override(shared, cfg, policy.route.as_ref(), up_q, skip_proxy_req).await
+    };
+    let elapsed = elapsed_ms(started);
+    Some(match res {
+        Ok(mut r) => {
+            rewrite_tx_id(&mut r, q.tx_id);
+            shared.ring_log.push(
+                q.qname.clone(),
+                q.qtype,
+                route_tag,
+                "OK",
+                elapsed,
+                format_answer_summary(&r),
+            );
+            (r, route_tag, "OK", elapsed)
+        }
+        Err(e) => {
+            if let Some(fl) = &shared.file_logger {
+                fl.log_error(route_tag, &format!("{}: {e}", q.qname));
+            }
             shared
                 .ring_log
-                .push(q.qname, q.qtype, pref_tag, "OK", elapsed, ip_summary);
-            return (pkt, pref_tag, "OK", elapsed);
+                .push(q.qname.clone(), q.qtype, route_tag, "ERR", elapsed, e);
+            (build_servfail(query), route_tag, "ERR", elapsed)
         }
+    })
+}
 
-        let route_tag = composed_route_tag(policy.alias_targets.is_some(), policy.route.as_ref());
-        let res = if let Some(targets) = policy.alias_targets {
-            resolve_alias_targets_async(
-                &shared,
-                &cfg,
-                targets,
-                policy.route.as_ref(),
-                query,
-                &q,
-                skip_proxy_req,
-            )
-            .await
-        } else {
-            let mut ecs_buf = Vec::new();
-            let up_q = prepare_upstream_query(&cfg, query, &mut ecs_buf);
-            resolve_with_route_override(&shared, &cfg, policy.route.as_ref(), up_q, skip_proxy_req)
-                .await
-        };
-        let elapsed = ms();
-        return match res {
-            Ok(mut r) => {
-                rewrite_tx_id(&mut r, q.tx_id);
-                shared.ring_log.push(
-                    q.qname,
-                    q.qtype,
-                    route_tag,
-                    "OK",
-                    elapsed,
-                    format_answer_summary(&r),
-                );
-                (r, route_tag, "OK", elapsed)
-            }
-            Err(e) => {
-                if let Some(fl) = &shared.file_logger {
-                    fl.log_error(route_tag, &format!("{}: {e}", q.qname));
-                }
-                shared
-                    .ring_log
-                    .push(q.qname, q.qtype, route_tag, "ERR", elapsed, e);
-                (build_servfail(query), route_tag, "ERR", elapsed)
-            }
-        };
-    }
-
-    // 1b. High-Speed Compact Adblock (Custom Bypass/Host rules above act as Whitelist)
+#[allow(clippy::too_many_arguments)]
+async fn resolve_lists_and_guards_async(
+    shared: &Arc<SharedEngine>,
+    cfg: &EngineConfig,
+    query: &[u8],
+    q: &DnsQuestion,
+    effective_ip_pref: IpPriority,
+    has_v6: bool,
+    skip_proxy_req: bool,
+    started: Instant,
+) -> Option<CoreResolveResult> {
     if cfg.blocked_domains.contains_domain(&q.qname) {
         shared.stats.blocked_hits.fetch_add(1, Ordering::Relaxed);
-        let pkt = build_block_response(query, &q);
-        let elapsed = ms();
+        let pkt = build_block_response(query, q);
+        let elapsed = elapsed_ms(started);
         shared.ring_log.push(
-            q.qname,
+            q.qname.clone(),
             q.qtype,
             "ADBLOCK",
             "BLK",
             elapsed,
             "Blocklist".into(),
         );
-        return (pkt, "ADBLOCK", "BLK", elapsed);
+        return Some((pkt, "ADBLOCK", "BLK", elapsed));
     }
 
-    // 1c. Compact O(1) Split-DNS Routing Lists
     if let Some((action, _)) = cfg
         .routing_groups
         .iter()
@@ -953,9 +964,9 @@ async fn resolve_query_core(
         if !matches!(action, GroupAction::Block)
             && let Some((alt_qt, pref_tag)) = companion_qtype(effective_ip_pref, q.qtype, has_v6)
             && let Some(ip_summary) = check_companion_family_async(
-                &shared,
-                &cfg,
-                &q,
+                shared,
+                cfg,
+                q,
                 alt_qt,
                 grp_alias,
                 grp_route.as_ref(),
@@ -963,27 +974,24 @@ async fn resolve_query_core(
             )
             .await
         {
-            let pkt = build_static_response(query, &q, &[], &[]);
-            let elapsed = ms();
-            shared
-                .ring_log
-                .push(q.qname, q.qtype, pref_tag, "OK", elapsed, ip_summary);
-            return (pkt, pref_tag, "OK", elapsed);
+            let pkt = build_static_response(query, q, &[], &[]);
+            let elapsed = elapsed_ms(started);
+            shared.ring_log.push(
+                q.qname.clone(),
+                q.qtype,
+                pref_tag,
+                "OK",
+                elapsed,
+                ip_summary,
+            );
+            return Some((pkt, pref_tag, "OK", elapsed));
         }
         let (route, res) = match action {
-            GroupAction::Block => ("ADBLOCK", Ok(build_block_response(query, &q))),
+            GroupAction::Block => ("ADBLOCK", Ok(build_block_response(query, q))),
             GroupAction::ResolveAlias { targets } => (
                 "LIST-ALIAS",
-                resolve_alias_targets_async(
-                    &shared,
-                    &cfg,
-                    targets,
-                    None,
-                    query,
-                    &q,
-                    skip_proxy_req,
-                )
-                .await,
+                resolve_alias_targets_async(shared, cfg, targets, None, query, q, skip_proxy_req)
+                    .await,
             ),
             other => {
                 let tag = match other {
@@ -993,12 +1001,12 @@ async fn resolve_query_core(
                     _ => "ENGINE",
                 };
                 let mut ecs_buf = Vec::new();
-                let up_q = prepare_upstream_query(&cfg, query, &mut ecs_buf);
+                let up_q = prepare_upstream_query(cfg, query, &mut ecs_buf);
                 (
                     tag,
                     resolve_with_route_override(
-                        &shared,
-                        &cfg,
+                        shared,
+                        cfg,
                         grp_route.as_ref(),
                         up_q,
                         skip_proxy_req,
@@ -1007,12 +1015,12 @@ async fn resolve_query_core(
                 )
             }
         };
-        let elapsed = ms();
-        return match res {
+        let elapsed = elapsed_ms(started);
+        return Some(match res {
             Ok(mut r) => {
                 rewrite_tx_id(&mut r, q.tx_id);
                 shared.ring_log.push(
-                    q.qname,
+                    q.qname.clone(),
                     q.qtype,
                     route,
                     "OK",
@@ -1024,102 +1032,124 @@ async fn resolve_query_core(
             Err(e) => {
                 shared
                     .ring_log
-                    .push(q.qname, q.qtype, route, "ERR", elapsed, e);
+                    .push(q.qname.clone(), q.qtype, route, "ERR", elapsed, e);
                 (build_servfail(query), route, "ERR", elapsed)
             }
-        };
+        });
     }
 
-    // 2a. Optional Fast-Skip HTTPS/SVCB (QTYPE 65)
     if q.qtype == 65 && cfg.skip_https_svcb {
-        let pkt = build_static_response(query, &q, &[], &[]);
-        let elapsed = ms();
+        let pkt = build_static_response(query, q, &[], &[]);
+        let elapsed = elapsed_ms(started);
         shared.ring_log.push(
-            q.qname,
+            q.qname.clone(),
             q.qtype,
             "NO-HTTPS",
             "OK",
             elapsed,
             "HTTPS skipped".into(),
         );
-        return (pkt, "NO-HTTPS", "OK", elapsed);
+        return Some((pkt, "NO-HTTPS", "OK", elapsed));
     }
 
-    // 2b. IPv6 Auto-Guard when OS lacks IPv6 or modem WAN IPv6 is unreachable
     if q.qtype == 28 && !has_v6 {
-        let pkt = build_static_response(query, &q, &[], &[]);
-        let elapsed = ms();
+        let pkt = build_static_response(query, q, &[], &[]);
+        let elapsed = elapsed_ms(started);
         shared.ring_log.push(
-            q.qname,
+            q.qname.clone(),
             q.qtype,
             "NO-V6",
             "OK",
             elapsed,
             "IPv6 skipped".into(),
         );
-        return (pkt, "NO-V6", "OK", elapsed);
+        return Some((pkt, "NO-V6", "OK", elapsed));
     }
 
-    // 2c. Smart IPv4/IPv6 Priority (logs actual preferred IP; falls back cleanly if WAN v6 drops)
     if let Some((alt_qt, pref_tag)) = companion_qtype(effective_ip_pref, q.qtype, has_v6)
         && let Some(ip_summary) =
-            domain_preferred_ip_summary(&shared, &cfg, &q.qname, alt_qt, q.qclass, skip_proxy_req)
+            domain_preferred_ip_summary(shared, cfg, &q.qname, alt_qt, q.qclass, skip_proxy_req)
                 .await
     {
-        let pkt = build_static_response(query, &q, &[], &[]);
-        let elapsed = ms();
-        shared
-            .ring_log
-            .push(q.qname, q.qtype, pref_tag, "OK", elapsed, ip_summary);
-        return (pkt, pref_tag, "OK", elapsed);
+        let pkt = build_static_response(query, q, &[], &[]);
+        let elapsed = elapsed_ms(started);
+        shared.ring_log.push(
+            q.qname.clone(),
+            q.qtype,
+            pref_tag,
+            "OK",
+            elapsed,
+            ip_summary,
+        );
+        return Some((pkt, pref_tag, "OK", elapsed));
     }
 
-    // 3. TTL Cache Lookup with Serve-Stale + Background Prefetch (RFC 8767)
-    let cache_key = (q.qname.clone(), q.qtype, q.qclass);
-    if !bypass_cache {
-        match shared
-            .cache
-            .get_with_stale(&cache_key, cfg.serve_stale_cache)
-        {
-            CacheLookup::Fresh(mut cached) => {
-                shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
-                rewrite_tx_id(&mut cached, q.tx_id);
-                let elapsed = ms();
-                shared.ring_log.push(
-                    q.qname,
-                    q.qtype,
-                    "CACHE",
-                    "OK",
-                    elapsed,
-                    format_answer_summary(&cached),
-                );
-                return (cached, "CACHE", "OK", elapsed);
-            }
-            CacheLookup::ServeAndRefresh(mut cached) => {
-                shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
-                rewrite_tx_id(&mut cached, q.tx_id);
-                let elapsed = ms();
-                shared.ring_log.push(
-                    q.qname,
-                    q.qtype,
-                    "PREFETCH",
-                    "OK",
-                    elapsed,
-                    format_answer_summary(&cached),
-                );
-                let bg_sh = shared.clone();
-                let bg_query = query.to_vec();
-                let skip_bg = check_proxy_sender(&cfg, peer, is_tcp);
-                tokio::spawn(refresh_cache_background(bg_sh, bg_query, skip_bg));
-                return (cached, "PREFETCH", "OK", elapsed);
-            }
-            CacheLookup::Miss => {}
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_serve_from_cache(
+    shared: &Arc<SharedEngine>,
+    cfg: &EngineConfig,
+    query: &[u8],
+    q: &DnsQuestion,
+    peer: Option<SocketAddr>,
+    is_tcp: bool,
+    cache_key: &(String, u16, u16),
+    started: Instant,
+) -> Option<CoreResolveResult> {
+    match shared
+        .cache
+        .get_with_stale(cache_key, cfg.serve_stale_cache)
+    {
+        CacheLookup::Fresh(mut cached) => {
+            shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+            rewrite_tx_id(&mut cached, q.tx_id);
+            let elapsed = elapsed_ms(started);
+            shared.ring_log.push(
+                q.qname.clone(),
+                q.qtype,
+                "CACHE",
+                "OK",
+                elapsed,
+                format_answer_summary(&cached),
+            );
+            Some((cached, "CACHE", "OK", elapsed))
         }
+        CacheLookup::ServeAndRefresh(mut cached) => {
+            shared.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+            rewrite_tx_id(&mut cached, q.tx_id);
+            let elapsed = elapsed_ms(started);
+            shared.ring_log.push(
+                q.qname.clone(),
+                q.qtype,
+                "PREFETCH",
+                "OK",
+                elapsed,
+                format_answer_summary(&cached),
+            );
+            let bg_sh = shared.clone();
+            let bg_query = query.to_vec();
+            let skip_bg = check_proxy_sender(cfg, peer, is_tcp);
+            tokio::spawn(refresh_cache_background(bg_sh, bg_query, skip_bg));
+            Some((cached, "PREFETCH", "OK", elapsed))
+        }
+        CacheLookup::Miss => None,
     }
+}
 
-    // 4. Proxy Loop Protection + Singleflight Request Coalescing
-    let skip_proxy = compute_skip_proxy(&shared, &cfg, peer, is_tcp, &q.qname);
-
+#[allow(clippy::too_many_arguments)]
+async fn resolve_upstream_and_cache_async(
+    shared: Arc<SharedEngine>,
+    cfg: Arc<EngineConfig>,
+    query: &[u8],
+    q: DnsQuestion,
+    cache_key: (String, u16, u16),
+    skip_proxy: bool,
+    bypass_cache: bool,
+    cfg_gen: u64,
+    started: Instant,
+) -> CoreResolveResult {
     let leader = if !bypass_cache {
         match shared
             .flight
@@ -1140,7 +1170,7 @@ async fn resolve_query_core(
                     && !resp.is_empty()
                 {
                     rewrite_tx_id(&mut resp, q.tx_id);
-                    let elapsed = ms();
+                    let elapsed = elapsed_ms(started);
                     shared.ring_log.push(
                         q.qname,
                         q.qtype,
@@ -1210,7 +1240,7 @@ async fn resolve_query_core(
                 l.complete(resp.clone());
             }
             let status = if rc == 3 { "NXD" } else { "OK" };
-            let elapsed = ms();
+            let elapsed = elapsed_ms(started);
             shared.ring_log.push(
                 q.qname,
                 q.qtype,
@@ -1223,19 +1253,93 @@ async fn resolve_query_core(
             (resp, route, status, elapsed)
         }
         Err((route, msg)) => {
-            if let Some(l) = leader {
-                drop(l);
-            }
+            drop(leader);
             if let Some(fl) = &shared.file_logger {
                 fl.log_error(route, &format!("{}: {msg}", q.qname));
             }
-            let elapsed = ms();
+            let elapsed = elapsed_ms(started);
             shared
                 .ring_log
                 .push(q.qname, q.qtype, route, "FAIL", elapsed, msg);
             (build_servfail(query), route, "FAIL", elapsed)
         }
     }
+}
+
+async fn resolve_query_core(
+    shared: Arc<SharedEngine>,
+    query: &[u8],
+    peer: Option<SocketAddr>,
+    is_tcp: bool,
+    bypass_cache: bool,
+) -> CoreResolveResult {
+    let started = Instant::now();
+    shared.stats.total_queries.fetch_add(1, Ordering::Relaxed);
+
+    let Some(q) = parse_question(query) else {
+        return (build_servfail(query), "PARSE", "ERR", elapsed_ms(started));
+    };
+    let cfg_gen = shared.config_gen.load(Ordering::Acquire);
+    let cfg = shared
+        .cfg
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|e| e.into_inner().clone());
+
+    let policy = resolve_domain_policy(&cfg.host_rules, &q.qname, cfg.ip_priority);
+    let has_v6 = shared.effective_has_ipv6(&cfg);
+    let skip_proxy_req = compute_skip_proxy(&shared, &cfg, peer, is_tcp, &q.qname);
+
+    if let Some(hit) = resolve_host_policy_async(
+        &shared,
+        &cfg,
+        query,
+        &q,
+        &policy,
+        has_v6,
+        skip_proxy_req,
+        started,
+    )
+    .await
+    {
+        return hit;
+    }
+
+    if let Some(hit) = resolve_lists_and_guards_async(
+        &shared,
+        &cfg,
+        query,
+        &q,
+        policy.ip_priority,
+        has_v6,
+        skip_proxy_req,
+        started,
+    )
+    .await
+    {
+        return hit;
+    }
+
+    let cache_key = (q.qname.clone(), q.qtype, q.qclass);
+    if !bypass_cache
+        && let Some(hit) =
+            try_serve_from_cache(&shared, &cfg, query, &q, peer, is_tcp, &cache_key, started)
+    {
+        return hit;
+    }
+
+    resolve_upstream_and_cache_async(
+        shared,
+        cfg,
+        query,
+        q,
+        cache_key,
+        skip_proxy_req,
+        bypass_cache,
+        cfg_gen,
+        started,
+    )
+    .await
 }
 
 async fn resolve_with_limit(

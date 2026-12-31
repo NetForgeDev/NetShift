@@ -132,7 +132,7 @@ export component SettingsView inherits VerticalLayout {
                             horizontal-stretch: 1;
                             preferred-width: 0px;
                             height: Theme.h-ctrl;
-                            model: ["Lightweight Tray Worker (~4 MB RAM)", "Windows Service (Headless IPC)"];
+                            model: ["Lightweight Tray Worker (~4 MB RAM)", "System Service (Headless IPC)"];
                             current-index <=> root.bg-mode-idx;
                             selected => { root.bg-mode-changed(self.current-index); }
                         }
@@ -154,7 +154,7 @@ export component SettingsView inherits VerticalLayout {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "Win Service:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
+                        Text { text: "Sys Service:"; color: Theme.text-muted; font-size: Theme.fs-base; vertical-alignment: center; width: 118px; }
                         VerticalLayout {
                             alignment: center;
                             NsBadge {
@@ -181,8 +181,8 @@ export component SettingsView inherits VerticalLayout {
                     }
                     CheckBox {
                         text: root.bg-mode-idx == 1
-                            ? "Start Local DNS Windows Service automatically on boot"
-                            : "Start NetShift headless Tray Worker automatically on Windows logon";
+                            ? "Start Local DNS System Service automatically on boot"
+                            : "Start NetShift headless Background Worker automatically on logon";
                         checked <=> root.start-with-windows;
                         toggled => { root.toggle-autostart(self.checked); }
                     }

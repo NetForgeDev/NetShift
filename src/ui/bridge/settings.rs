@@ -148,7 +148,7 @@ pub(super) fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<M
                         let _ = ipc::send_request(&IpcRequest::HandoffStop);
                         std::thread::sleep(Duration::from_millis(300));
                         service::install_and_start(autostart)
-                            .map(|()| "Switched to Windows Service (seamless handoff)".to_string())
+                            .map(|()| "Switched to System Service (seamless handoff)".to_string())
                             .map_err(|e| e.to_string())
                     }
                     BackgroundMode::TrayWorker => {
@@ -356,7 +356,7 @@ pub(super) fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<M
                 let res = service::install_and_start(auto);
                 let _ = slint::invoke_from_event_loop(move || {
                     match res {
-                        Ok(()) => show_toast(&w2, &s2, 1, "Windows Service installed & started"),
+                        Ok(()) => show_toast(&w2, &s2, 1, "System service installed & started"),
                         Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
                     }
                     refresh_snapshot_async(w2, s2);
@@ -372,7 +372,7 @@ pub(super) fn wire_settings_and_overlay_callbacks(app: &AppWindow, state: &Arc<M
                 &weak,
                 &st_arc,
                 PendingConfirm::RemoveService,
-                "Stop & Remove Windows Service",
+                "Stop & Remove System Service",
                 "Stop and uninstall the NetShiftDns Windows Service?".into(),
                 "Stop & Remove",
                 true,

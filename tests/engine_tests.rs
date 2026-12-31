@@ -1,5 +1,13 @@
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use netshift::dns_engine::server::{EngineConfig, LocalDnsServer};
+use netshift::domain::hosts::{CompactBlocklist, HostAction, HostRule};
+use netshift::domain::profile::IpPriority;
 
 use netshift::dns_engine::cache::{CacheLookup, DnsCache, FlightAcquire, Singleflight};
 use netshift::dns_engine::codec::{
@@ -284,4 +292,171 @@ fn shared_semver_enum_indices_and_suggestions_work() {
     let proxy_sugs = learned.endpoint_suggestions(DnsEndpointKind::Proxy, false, "");
     assert!(!proxy_sugs.is_empty());
     assert!(proxy_sugs.iter().any(|s| s.starts_with("socks5://")));
+}
+
+fn start_test_dns_server(cfg: EngineConfig) -> (LocalDnsServer, u16) {
+    for port in 25353..25450 {
+        if let Ok(srv) = LocalDnsServer::start_on_port(Ipv4Addr::LOCALHOST, port, cfg.clone(), None)
+        {
+            return (srv, port);
+        }
+    }
+    panic!("no free test port found for LocalDnsServer");
+}
+
+fn send_udp_dns(addr: SocketAddr, query: &[u8]) -> Vec<u8> {
+    let sock = UdpSocket::bind("127.0.0.1:0").expect("bind udp client");
+    sock.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("set timeout");
+    sock.send_to(query, addr).expect("send udp");
+    let mut buf = [0u8; 2048];
+    let n = sock.recv(&mut buf).expect("recv udp");
+    buf[..n].to_vec()
+}
+
+fn send_tcp_dns(addr: SocketAddr, query: &[u8]) -> Vec<u8> {
+    let mut stream = TcpStream::connect(addr).expect("connect tcp");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("set timeout");
+    let qlen = (query.len() as u16).to_be_bytes();
+    stream.write_all(&qlen).expect("write len");
+    stream.write_all(query).expect("write query");
+    let mut rlen_buf = [0u8; 2];
+    stream.read_exact(&mut rlen_buf).expect("read rlen");
+    let rlen = u16::from_be_bytes(rlen_buf) as usize;
+    let mut out = vec![0u8; rlen];
+    stream.read_exact(&mut out).expect("read body");
+    out
+}
+
+#[test]
+fn local_dns_server_e2e_udp_tcp_rules_forward_and_hot_reload() {
+    // Tiny offline UDP mock upstream server for ForwardDns testing
+    let mock_sock = UdpSocket::bind("127.0.0.1:0").expect("bind mock dns");
+    mock_sock
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("mock timeout");
+    let mock_port = mock_sock.local_addr().expect("mock addr").port();
+    let mock_stop = Arc::new(AtomicBool::new(false));
+    let mock_stop_bg = mock_stop.clone();
+    let mock_handle = std::thread::spawn(move || {
+        let mut buf = [0u8; 1024];
+        while !mock_stop_bg.load(Ordering::Relaxed) {
+            if let Ok((n, peer)) = mock_sock.recv_from(&mut buf)
+                && let Some(q) = parse_question(&buf[..n])
+            {
+                let resp =
+                    build_static_response(&buf[..n], &q, &[Ipv4Addr::new(203, 0, 113, 77)], &[]);
+                let _ = mock_sock.send_to(&resp, peer);
+            }
+        }
+    });
+
+    let cfg = EngineConfig {
+        profile_name: "E2E Test".into(),
+        host_rules: vec![
+            HostRule {
+                pattern: "static.test".into(),
+                action: HostAction::StaticIps {
+                    ipv4: vec![Ipv4Addr::new(10, 20, 30, 40)],
+                    ipv6: vec![],
+                },
+                enabled: true,
+                note: String::new(),
+            },
+            HostRule {
+                pattern: "alias.test".into(),
+                action: HostAction::ResolveAlias {
+                    targets: vec!["static.test".into()],
+                },
+                enabled: true,
+                note: String::new(),
+            },
+            HostRule {
+                pattern: "blocked.test".into(),
+                action: HostAction::Block,
+                enabled: true,
+                note: String::new(),
+            },
+            HostRule {
+                pattern: "custom.test".into(),
+                action: HostAction::ForwardDns {
+                    server: format!("127.0.0.1:{mock_port}"),
+                },
+                enabled: true,
+                note: String::new(),
+            },
+            HostRule {
+                pattern: "allowed.ad.test".into(),
+                action: HostAction::ForwardDns {
+                    server: format!("127.0.0.1:{mock_port}"),
+                },
+                enabled: true,
+                note: String::new(),
+            },
+        ],
+        blocked_domains: Arc::new(CompactBlocklist::from_domains(["ad.test"])),
+        ip_priority: IpPriority::Auto,
+        ..Default::default()
+    };
+
+    let (srv, port) = start_test_dns_server(cfg.clone());
+    srv.set_log_enabled(true);
+    let addr = SocketAddr::new(IpAddr::V4(srv.bound_ip), port);
+
+    // 1. Static IP via real UDP
+    let resp_static = send_udp_dns(addr, &build_query("static.test", 1, 0x1001));
+    assert_eq!(
+        extract_answer_ips(&resp_static),
+        vec![IpAddr::V4(Ipv4Addr::new(10, 20, 30, 40))]
+    );
+
+    // 2. ResolveAlias via real TCP
+    let resp_alias = send_tcp_dns(addr, &build_query("alias.test", 1, 0x1002));
+    assert_eq!(
+        extract_answer_ips(&resp_alias),
+        vec![IpAddr::V4(Ipv4Addr::new(10, 20, 30, 40))]
+    );
+
+    // 3. Blocklist blocking vs custom HostRule override
+    let resp_ad = send_udp_dns(addr, &build_query("tracker.ad.test", 1, 0x1003));
+    assert_eq!(
+        extract_answer_ips(&resp_ad),
+        vec![IpAddr::V4(Ipv4Addr::UNSPECIFIED)]
+    );
+    let resp_allowed = send_udp_dns(addr, &build_query("allowed.ad.test", 1, 0x1004));
+    assert_eq!(
+        extract_answer_ips(&resp_allowed),
+        vec![IpAddr::V4(Ipv4Addr::new(203, 0, 113, 77))]
+    );
+
+    // 4. ForwardDns to mock UDP server & lookup_domain_blocking
+    let out = srv.lookup_domain_blocking("custom.test", 1);
+    assert_eq!(out.route, "HOST-DNS");
+    assert_eq!(out.answers, vec!["203.0.113.77".to_string()]);
+
+    // 5. Ring log & stats
+    assert!(!srv.recent_logs().is_empty());
+    let (total, hosts, _, blocked) = srv.stats();
+    assert!(total >= 5 && hosts >= 4 && blocked >= 1);
+
+    // 6. Hot-reload via update_config
+    let mut updated_cfg = cfg;
+    updated_cfg.host_rules[0].action = HostAction::StaticIps {
+        ipv4: vec![Ipv4Addr::new(10, 20, 30, 99)],
+        ipv6: vec![],
+    };
+    srv.update_config(updated_cfg);
+    let resp_updated = send_udp_dns(addr, &build_query("static.test", 1, 0x1005));
+    assert_eq!(
+        extract_answer_ips(&resp_updated),
+        vec![IpAddr::V4(Ipv4Addr::new(10, 20, 30, 99))]
+    );
+
+    srv.reset_stats();
+    assert_eq!(srv.stats(), (0, 0, 0, 0));
+
+    mock_stop.store(true, Ordering::Relaxed);
+    let _ = mock_handle.join();
 }

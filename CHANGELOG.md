@@ -2,6 +2,24 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [2.9.4] - 2026-12-31
+
+### Added
+- **Android Live Network Watcher (`ConnectivityManager.NetworkCallback`):** Automatically flushes stale pooled DoH/DoT/DoQ/SOCKS5 sockets and refreshes live IPv6 reachability when switching between Wi-Fi and mobile data.
+- **Dynamic Windows Tray Quick-Switch Menu:** Rebuilds the Tray profile submenu and tooltip live whenever profiles are added, renamed, deleted, or switched in the GUI/CLI.
+- **Engine & Updater Unit/E2E Test Suite (`tests/engine_tests.rs`):** Added comprehensive offline tests for `LocalDnsServer` (UDP/TCP, `StaticIps`, `Block`, `CompactBlocklist`, `ResolveAlias`, `ForwardDns`, hot-reload), `codec`, `cache`, `Singleflight`, `tun_dns`, and SHA-256 manifest verification.
+- **Automated Push/PR CI (`.github/workflows/ci.yml`):** Runs `cargo fmt`, `clippy --workspace`, Rust tests, and Android Debug APK compilation (`arm64-v8a`) on pushes and pull requests.
+
+### Fixed
+- **Static IP + Active Local DNS Preservation:** Applying a `StaticIpAndDns` profile while a local-engine `DnsOnly` profile is active now preserves both the local DNS server and `active_local_profile` instead of shutting down the engine.
+- **Unix `config.json` Path & Socket Security:** Aligned `default_config_path()` between root daemon and non-root clients on Linux/macOS, restricted `/tmp/netshift-engine.sock` to owner-only (`0o600`) with symlink protection, enabled `reject_remote_clients(true)` on Windows Named Pipes, and properly escaped `osascript`/plist strings on macOS.
+- **Win32 Buffer Alignment & Bounds Safety:** Switched `GetAdaptersAddresses`, `GetInterfaceInfo`, `IcmpSendEcho`, ARP, and TCP/UDP owner-PID buffers to properly aligned `Vec<u64>`/`Vec<u32>` slices with row bounds checks and endian-safe `GetBestInterfaceEx` probing.
+- **Zero-CPU IPC Shutdown & Parallel Race Cancellation:** Replaced periodic `500ms`/`750ms` IPC stop polling with `tokio::sync::Notify`, added `JoinSet` cancellation to `Parallel` upstream racing, and guarded cache writes with `config_gen` across hot-reloads.
+- **Desktop & Android Editor Consistency:** Fixed duplicate DNS row creation on Desktop direct save, prevented Android `persistStore()` from racing with `saveProfile` / background blocklist syncs, unified Desktop `Update All` onto `storage::update_all_blocklists`, and replaced hardcoded Android version strings with live package metadata.
+
+### Changed
+- **Modular SRP Refactoring:** Split Desktop UI callbacks into `src/ui/bridge/{mod, overview, profiles, rules_inspector, settings}.rs`, extracted `ipv6_probe.rs`, `fastest_ip.rs`, and `WinProxyPidGuard` from `server.rs`/`engine_host.rs`, and deduplicated `parse_semver`, enum index helpers, `suggestions.rs`, and `restore_emergency_or_reset_with`.
+
 ## [2.9.2] - 2026-12-21
 
 ### Fixed

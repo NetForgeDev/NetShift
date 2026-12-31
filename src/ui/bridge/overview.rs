@@ -220,7 +220,7 @@ pub(super) fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<M
                 &st_arc,
                 PendingConfirm::FlushDns,
                 "Flush DNS Cache",
-                "Clear the Windows system DNS resolver cache now?".into(),
+                "Clear the system DNS resolver cache now?".into(),
                 "Flush DNS",
                 false,
             );
@@ -467,7 +467,7 @@ pub(super) fn wire_overview_and_confirm_callbacks(app: &AppWindow, state: &Arc<M
                         let res = service::stop_and_uninstall();
                         let _ = slint::invoke_from_event_loop(move || {
                             match res {
-                                Ok(()) => show_toast(&w2, &s2, 1, "Windows Service removed"),
+                                Ok(()) => show_toast(&w2, &s2, 1, "System service removed"),
                                 Err(e) => show_toast(&w2, &s2, 3, e.to_string()),
                             }
                             refresh_snapshot_async(w2, s2);

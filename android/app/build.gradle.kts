@@ -12,8 +12,8 @@ android {
         applicationId = "dev.netforge.netshift"
         minSdk = 26
         targetSdk = 35
-        versionCode = 292
-        versionName = "2.9.2"
+        versionCode = 294
+        versionName = "2.9.4"
     }
 
     splits {
